@@ -101,6 +101,7 @@ impl DbCraftApp {
             ConfirmedAction::Connect(config) => self.connect_now(*config),
             ConfirmedAction::Disconnect => self.disconnect_now(),
             ConfirmedAction::DeleteConnection(id) => self.delete_connection_now(id),
+            ConfirmedAction::ForgetSshHost { host, port } => self.forget_ssh_host_now(host, port),
             ConfirmedAction::ClearHistory => self.clear_history_now(),
             ConfirmedAction::CloseApp => {
                 self.close_confirmed = true;

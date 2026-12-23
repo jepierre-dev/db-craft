@@ -4,7 +4,7 @@ use dbcraft_storage::QueryHistoryEntry;
 
 use crate::app::{ActiveConnection, DbCraftApp};
 use crate::runtime::{AppEvent, Epoch};
-use crate::state::{BottomTab, Confirmation, ConfirmedAction, Level, Run};
+use crate::state::{BottomTab, Confirmation, ConfirmedAction, Level, Run, SshRetry};
 use crate::views::count;
 
 impl DbCraftApp {
@@ -17,12 +17,7 @@ impl DbCraftApp {
     fn process_event(&mut self, event: AppEvent, ctx: &egui::Context) {
         match event {
             AppEvent::TestConnectionResult { test_id, result } => {
-                if self.conn_form.test_id == Some(test_id) {
-                    self.conn_form.test_id = None;
-                    self.conn_form.test_status = Some(result.map(|info| {
-                        format!("Conexión correcta: {} ({})", info.version, info.database)
-                    }));
-                }
+                self.finish_test(test_id, result);
             }
             AppEvent::Connected {
                 epoch,
@@ -31,6 +26,9 @@ impl DbCraftApp {
             } => {
                 self.connecting = None;
                 self.failed_connection = None;
+                if let Some(attempt) = self.ssh_attempt.take() {
+                    self.remember_passphrase(attempt);
+                }
                 self.messages.log(
                     Level::Success,
                     format!("Conectado a «{}»: {}", config.name, info.version),
@@ -52,9 +50,13 @@ impl DbCraftApp {
                     Level::Error,
                     format!("No se pudo conectar a «{}»: {error}", config.name),
                 );
+                if let Some(attempt) = self.ssh_attempt.take() {
+                    self.ask_about_ssh(attempt.config, SshRetry::Connect, &error);
+                }
                 self.failed_connection = Some((config, error));
                 self.bottom_tab = BottomTab::Results;
             }
+            AppEvent::HostTrusted { result } => self.finish_trust(result),
             AppEvent::Disconnected => {
                 self.active_connection = None;
                 self.reset_explorer();

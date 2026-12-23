@@ -32,13 +32,13 @@ impl SshHostKeys {
     }
 
     /// Forgets a server whose key has changed for a legitimate reason. The next connection asks
-    /// again whether to trust it.
-    pub fn forget(&self, host: &str, port: u16) -> Result<(), StorageError> {
-        self.open()?.execute(
+    /// again whether to trust it. Returns whether there was anything to forget.
+    pub fn forget(&self, host: &str, port: u16) -> Result<bool, StorageError> {
+        let deleted = self.open()?.execute(
             "DELETE FROM ssh_host_keys WHERE host = ?1 AND port = ?2",
             params![normalized(host), port],
         )?;
-        Ok(())
+        Ok(deleted > 0)
     }
 
     fn open(&self) -> Result<Connection, StorageError> {
@@ -133,7 +133,8 @@ mod tests {
         assert_eq!(hosts.trusted("BASTION", 22).unwrap(), [key("SHA256:uno")]);
         assert_eq!(hosts.trusted("bastion", 2222).unwrap(), []);
 
-        hosts.forget("bastion", 22).unwrap();
+        assert!(hosts.forget("Bastion", 22).unwrap());
+        assert!(!hosts.forget("bastion", 22).unwrap());
         hosts.trust("bastion", 22, &key("SHA256:dos")).unwrap();
         assert_eq!(hosts.trusted("bastion", 22).unwrap(), [key("SHA256:dos")]);
 

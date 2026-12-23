@@ -21,6 +21,7 @@ pub mod results;
 pub mod results_grid;
 pub mod results_toolbar;
 pub mod sql_editor;
+pub mod ssh_dialog;
 pub mod status_bar;
 pub mod structure;
 pub mod toasts;
@@ -73,10 +74,20 @@ pub fn transport_warning(
     }
     match config.required_tls() {
         Some(TlsMode::Verify) if supports_tls => None,
+        Some(TlsMode::Encrypt) if supports_tls && config.ssh.is_some() => Some((
+            "SIN VERIFICAR",
+            "El túnel protege hasta el servidor SSH. De ahí a la base, la conexión va cifrada, \
+             pero sin comprobar quién es el servidor.",
+        )),
         Some(TlsMode::Encrypt) if supports_tls => Some((
             "SIN VERIFICAR",
             "Conexión cifrada, pero sin comprobar quién es el servidor: alguien podría hacerse \
              pasar por él y leer la contraseña.",
+        )),
+        _ if config.ssh.is_some() => Some((
+            "SIN CIFRAR",
+            "El túnel protege hasta el servidor SSH. De ahí a la base, la contraseña y los datos \
+             van sin cifrar: úsalo solo si esa red es de confianza.",
         )),
         _ => Some((
             "SIN CIFRAR",

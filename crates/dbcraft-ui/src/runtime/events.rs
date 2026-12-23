@@ -11,7 +11,7 @@ use crate::state::{DiagramSource, Level, SummaryKey};
 pub enum AppEvent {
     TestConnectionResult {
         test_id: Uuid,
-        result: Result<ServerInfo, String>,
+        result: Result<ServerInfo, DbError>,
     },
     /// `config` never carries the password.
     Connected {
@@ -21,7 +21,11 @@ pub enum AppEvent {
     },
     ConnectFailed {
         config: ConnectionConfig,
-        error: String,
+        error: DbError,
+    },
+    /// The fingerprint the user accepted is saved, or not.
+    HostTrusted {
+        result: Result<(), String>,
     },
     Disconnected,
     ChildrenLoaded {

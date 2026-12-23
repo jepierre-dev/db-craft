@@ -16,7 +16,7 @@ const SHIFT: Modifiers = Modifiers {
     ..Modifiers::COMMAND
 };
 
-fn run(h: &mut Harness, sql: &str) {
+pub(super) fn run(h: &mut Harness, sql: &str) {
     let id = h.app.active_tab().unwrap().id;
     h.app.start_statements(id, vec![sql.to_string()], None);
     settle(h);
@@ -66,7 +66,7 @@ fn in_front(h: &Harness) -> bool {
     h.app.diagram_in_front()
 }
 
-fn connect(h: &mut Harness, config: ConnectionConfig) {
+pub(super) fn connect(h: &mut Harness, config: ConnectionConfig) {
     h.app.connect_to_saved(config);
     h.wait_for("conexión", |app| {
         app.active_connection.is_some() && app.connecting.is_none()
@@ -75,7 +75,7 @@ fn connect(h: &mut Harness, config: ConnectionConfig) {
 }
 
 /// Reads the diagram with a result half read, and goes on with the result.
-fn check_open_read(h: &mut Harness, table: &str) {
+pub(super) fn check_open_read(h: &mut Harness, table: &str) {
     run(h, &format!("SELECT * FROM {table} ORDER BY id"));
     assert_eq!(rows_read(h), 100);
     let names = read_diagram(h);
@@ -96,7 +96,7 @@ fn check_open_read(h: &mut Harness, table: &str) {
     assert_eq!(rs.rows.value(199, 0), Some(expected), "no row is skipped");
 }
 
-fn fill(table: &str) -> String {
+pub(super) fn fill(table: &str) -> String {
     format!(
         "INSERT INTO {table} WITH RECURSIVE n(i) AS \
          (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250) SELECT i, 'x' FROM n"

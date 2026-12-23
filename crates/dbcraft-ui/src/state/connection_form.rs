@@ -1,5 +1,7 @@
-use dbcraft_core::{ConnectionConfig, EngineKind, SshConfig, TlsMode};
+use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
 use uuid::Uuid;
+
+use crate::state::SshForm;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormField {
@@ -28,10 +30,11 @@ pub struct ConnectionForm {
     pub color_tag: Option<String>,
     /// `None` lets the connection decide from its host and URL.
     pub tls: Option<TlsMode>,
-    /// Not editable yet. Kept so that saving the form never turns a tunnel into a direct connection.
-    pub ssh: Option<SshConfig>,
+    pub ssh: SshForm,
     pub error: Option<(FormField, &'static str)>,
     pub test_status: Option<Result<String, String>>,
+    /// What is being tested, secrets included: the form may change meanwhile.
+    pub tested: Option<ConnectionConfig>,
     /// Identifies the test in progress, so an answer for a form already closed is ignored.
     pub test_id: Option<Uuid>,
     pub focus_first_field: bool,
@@ -56,9 +59,10 @@ impl Default for ConnectionForm {
             group: "Local".to_string(),
             color_tag: Some("local".to_string()),
             tls: None,
-            ssh: None,
+            ssh: SshForm::default(),
             error: None,
             test_status: None,
+            tested: None,
             test_id: None,
             focus_first_field: true,
         }
@@ -95,7 +99,7 @@ impl ConnectionForm {
             group: cfg.group.clone().unwrap_or_default(),
             color_tag: cfg.color_tag.clone(),
             tls: cfg.tls,
-            ssh: cfg.ssh.clone(),
+            ssh: SshForm::from_config(cfg.ssh.as_ref()),
             ..Self::default()
         };
     }
@@ -108,7 +112,8 @@ impl ConnectionForm {
     /// Checks the fields in use and leaves the first problem in `error`.
     pub fn validate(&mut self) -> bool {
         self.error = self.first_error();
-        self.error.is_none()
+        let tunnel = self.engine != EngineKind::Postgres || self.ssh.validate();
+        self.error.is_none() && tunnel
     }
 
     fn first_error(&self) -> Option<(FormField, &'static str)> {
@@ -161,7 +166,8 @@ impl ConnectionForm {
                     c.move_url_password_to_secret();
                 }
                 c.tls = self.tls;
-                c.ssh = self.ssh.clone();
+                c.ssh = self.ssh.to_config();
+                c.ssh_secret = self.ssh.typed_secret();
                 c
             }
         };
@@ -178,7 +184,7 @@ impl ConnectionForm {
 
 #[cfg(test)]
 mod tests {
-    use dbcraft_core::SshAuthMethod;
+    use dbcraft_core::{SshAuthMethod, SshConfig};
 
     use super::*;
 

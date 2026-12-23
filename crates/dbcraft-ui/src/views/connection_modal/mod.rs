@@ -1,11 +1,10 @@
 mod fields;
+mod ssh_fields;
 
 use dbcraft_core::EngineKind;
 use egui::{Key, RichText};
-use uuid::Uuid;
 
 use crate::app::DbCraftApp;
-use crate::runtime::UiCommand;
 use crate::state::ConnectionForm;
 use crate::theme::{self, Palette};
 use crate::views::transport_warning;
@@ -17,6 +16,7 @@ enum Action {
     Test,
     Save,
     SaveAndConnect,
+    ForgetSshHost,
     Close,
 }
 
@@ -51,6 +51,12 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
                         .num_columns(2)
                         .spacing([16.0, 10.0])
                         .show(ui, |ui| fields::form_fields(app, ui, &p));
+                    if app.conn_form.engine == EngineKind::Postgres {
+                        let form = &mut app.conn_form;
+                        if ssh_fields::ssh_section(&mut form.ssh, ui, &p) {
+                            action = Some(Action::ForgetSshHost);
+                        }
+                    }
                     security_notes(app, ui, &p);
                 });
 
@@ -79,32 +85,27 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
 }
 
 fn run(app: &mut DbCraftApp, action: Action) {
-    if matches!(action, Action::Close) {
-        app.conn_form.close();
-        return;
+    match action {
+        Action::Close => return app.conn_form.close(),
+        Action::Test => return app.test_connection(),
+        Action::ForgetSshHost => {
+            let ssh = &app.conn_form.ssh;
+            if let Some(port) = ssh.server_port() {
+                app.request_forget_ssh_host(ssh.host.trim().to_string(), port);
+            }
+            return;
+        }
+        Action::Save | Action::SaveAndConnect => {}
     }
     app.conn_form.test_status = None;
     if !app.conn_form.validate() {
         return;
     }
     let config = app.conn_form.to_config();
-    match action {
-        Action::Test => {
-            let test_id = Uuid::new_v4();
-            app.conn_form.test_id = Some(test_id);
-            // While editing, an empty password field means "the one already stored".
-            let config = app.with_stored_password(config);
-            app.worker
-                .send(UiCommand::TestConnection { test_id, config });
-        }
-        Action::Save | Action::SaveAndConnect => {
-            app.save_connection_entry(&config);
-            app.conn_form.close();
-            if matches!(action, Action::SaveAndConnect) {
-                app.connect_to_saved(config);
-            }
-        }
-        Action::Close => {}
+    app.save_connection_entry(&config);
+    app.conn_form.close();
+    if matches!(action, Action::SaveAndConnect) {
+        app.connect_to_saved(config);
     }
 }
 
@@ -114,7 +115,7 @@ fn security_notes(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         return;
     }
     ui.add_space(8.0);
-    let text = "La contraseña se guarda en el llavero del sistema, nunca en un archivo.";
+    let text = "Las contraseñas se guardan en el llavero del sistema, nunca en un archivo.";
     ui.label(RichText::new(text).color(p.text_muted).small());
 
     let supports_tls = app

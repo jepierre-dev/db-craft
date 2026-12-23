@@ -27,10 +27,14 @@ pub(super) struct Harness {
 
 impl Harness {
     pub fn new(store: AppStore) -> Self {
-        let ctx = egui::Context::default();
         let mut registry = DriverRegistry::new();
         registry.register(SqliteDriver::new());
         registry.register(PostgresDriver::new());
+        Self::with_drivers(store, registry)
+    }
+
+    pub fn with_drivers(store: AppStore, registry: DriverRegistry) -> Self {
+        let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let app = DbCraftApp::new(&cc, registry, Ok(store), RowPool::new(usize::MAX, None));
         let mut harness = Self {

@@ -137,12 +137,32 @@ impl Sessions {
         }
     }
 
-    /// Forgets a session whose connection was lost, so the next run opens a new one.
-    pub async fn discard_tab(&self, epoch: Epoch, tab_id: Uuid) {
+    /// Forgets a session whose connection was lost, so the next run opens a new one. Nothing is
+    /// run again here: the server may have done it before the connection went away.
+    pub async fn check_lost<T>(
+        &self,
+        epoch: Epoch,
+        tab_id: Uuid,
+        result: Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let Err(DbError::Connection(reason)) = result else {
+            return result;
+        };
         let mut state = self.state.lock().await;
-        if state.epoch == epoch {
-            state.tabs.remove(&tab_id);
+        if state.epoch != epoch {
+            return Err(DbError::Connection(reason));
         }
+        state.tabs.remove(&tab_id);
+        let ssh = state.config.as_ref().and_then(|c| c.ssh.as_ref());
+        Err(DbError::Connection(match ssh {
+            Some(ssh) => format!(
+                "se cortó mientras pasaba por el túnel SSH de «{}» ({reason}).\nNo se ha \
+                 repetido nada. Si había una transacción abierta, se perdió lo que no estuviera \
+                 confirmado. Al ejecutar otra vez se abrirá un túnel nuevo.",
+                ssh.host
+            ),
+            None => reason,
+        }))
     }
 
     pub async fn close_tab(&self, tab_id: Uuid) {

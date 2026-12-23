@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::runtime::results;
 use crate::runtime::sessions::Sessions;
-use crate::runtime::{sql_files, AppEvent, Epoch, UiCommand};
+use crate::runtime::{host_keys, sql_files, AppEvent, Epoch, UiCommand};
 use crate::state::{DiagramSource, Level};
 
 /// Bridges the immediate-mode egui thread with an asynchronous Tokio runtime.
@@ -95,10 +95,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
     match cmd {
         UiCommand::TestConnection { test_id, config } => {
             let result = sessions.registry().test_connection(&config).await;
-            out.emit(AppEvent::TestConnectionResult {
-                test_id,
-                result: result.map_err(|e| e.to_string()),
-            });
+            out.emit(AppEvent::TestConnectionResult { test_id, result });
         }
         UiCommand::Connect { config } => connect(config, &sessions, &out).await,
         UiCommand::Disconnect => {
@@ -174,7 +171,9 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 Ok(session) => {
                     let mut session = session.lock().await;
                     let result = apply_row_edits(session.as_mut(), &statements).await;
-                    (result, session.tx_state())
+                    let tx_state = session.tx_state();
+                    drop(session);
+                    (sessions.check_lost(epoch, tab_id, result).await, tx_state)
                 }
                 Err(err) => (Err(err), TxState::Idle),
             };
@@ -197,6 +196,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 Err(e) => out.notice(Level::Error, format!("Error interno con el archivo: {e}")),
             }
         }
+        UiCommand::HostKey(command) => host_keys::run(command, &out).await,
         UiCommand::FetchMore {
             epoch,
             tab_id,
@@ -254,7 +254,7 @@ async fn connect(config: ConnectionConfig, sessions: &Sessions, out: &Emitter) {
         }
         Err(err) => out.emit(AppEvent::ConnectFailed {
             config: public_config,
-            error: err.to_string(),
+            error: err,
         }),
     }
 }
@@ -291,22 +291,18 @@ async fn execute(
         (result, session.tx_state())
     };
 
-    match (&mut result, source_table) {
-        (Ok(ExecutionOutcome::Rows(rs)), Some(path)) => {
-            // Drivers do not know which result columns form the key, and without it editing a
-            // row would have to match on every column. The lookup goes through the explorer
-            // session: if it failed here it would abort the transaction the user has open.
-            if let Ok(details) = sessions.table_details(epoch, &path).await {
-                for column in &mut rs.columns {
-                    if let Some(meta) = details.columns.iter().find(|c| c.name == column.name) {
-                        column.is_primary_key = meta.is_primary_key;
-                        column.nullable = meta.nullable;
-                    }
+    if let (Ok(ExecutionOutcome::Rows(rs)), Some(path)) = (&mut result, source_table) {
+        // Drivers do not know which result columns form the key, and without it editing a row
+        // would have to match on every column. The lookup goes through the explorer session: if
+        // it failed here it would abort the transaction the user has open.
+        if let Ok(details) = sessions.table_details(epoch, &path).await {
+            for column in &mut rs.columns {
+                if let Some(meta) = details.columns.iter().find(|c| c.name == column.name) {
+                    column.is_primary_key = meta.is_primary_key;
+                    column.nullable = meta.nullable;
                 }
             }
         }
-        (Err(DbError::Connection(_)), _) => sessions.discard_tab(epoch, tab_id).await,
-        _ => {}
     }
-    (result, tx_state)
+    (sessions.check_lost(epoch, tab_id, result).await, tx_state)
 }

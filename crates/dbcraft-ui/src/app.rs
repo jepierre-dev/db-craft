@@ -13,6 +13,10 @@ mod parameters;
 mod queries;
 pub(crate) mod results;
 mod shortcuts;
+pub(crate) mod ssh;
+#[cfg(test)]
+#[path = "app/ssh_tests/mod.rs"]
+mod ssh_tests;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -22,7 +26,9 @@ mod window;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, MetadataNode, ObjectPath};
+use dbcraft_core::{
+    ConnectionConfig, DbError, DriverRegistry, EngineKind, MetadataNode, ObjectPath,
+};
 use dbcraft_core::{RowPool, ServerInfo, TableDetails};
 use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
 
@@ -30,7 +36,7 @@ use crate::app::consoles::Autosave;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::{
     BottomTab, Confirmation, ConnectionForm, DiagramState, DiscardPrompt, FindBar, Level,
-    MessageLog, ParameterEntry, ParameterPrompt, QueryTab, DEFAULT_SQL,
+    MessageLog, ParameterEntry, ParameterPrompt, QueryTab, SshAttempt, SshPrompt, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -50,7 +56,8 @@ pub struct DbCraftApp {
     pub(crate) saved_connections: Vec<ConnectionConfig>,
     pub(crate) active_connection: Option<ActiveConnection>,
     pub(crate) connecting: Option<String>,
-    pub(crate) failed_connection: Option<(ConnectionConfig, String)>,
+    pub(crate) failed_connection: Option<(ConnectionConfig, DbError)>,
+    ssh_attempt: Option<SshAttempt>,
 
     // Lazy explorer tree state
     pub(crate) root_nodes: Vec<MetadataNode>,
@@ -91,6 +98,7 @@ pub struct DbCraftApp {
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
     pub(crate) confirmation: Option<Confirmation>,
+    pub(crate) ssh_prompt: Option<SshPrompt>,
     pub(crate) discard_prompt: Option<DiscardPrompt>,
     pub(crate) parameter_prompt: Option<ParameterPrompt>,
     /// Last value given to each parameter. Never written to disk.
@@ -194,6 +202,7 @@ impl DbCraftApp {
             active_connection: None,
             connecting: None,
             failed_connection: None,
+            ssh_attempt: None,
             root_nodes: Vec::new(),
             children_cache: HashMap::new(),
             loading_nodes: HashSet::new(),
@@ -220,6 +229,7 @@ impl DbCraftApp {
             diagram: None,
             conn_form: ConnectionForm::default(),
             confirmation: None,
+            ssh_prompt: None,
             discard_prompt: None,
             parameter_prompt: None,
             parameter_memory: HashMap::new(),
@@ -270,6 +280,7 @@ impl DbCraftApp {
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
         self.confirmation.is_some()
+            || self.ssh_prompt.is_some()
             || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
@@ -315,13 +326,16 @@ impl eframe::App for DbCraftApp {
             views::explorer::render_explorer_panel(self, ctx);
         }
         views::workspace::render_workspace_panel(self, ctx);
-        // A confirmation hides whatever dialog was open, which would also hear its keys.
-        if self.confirmation.is_none() {
+        // A question hides whatever dialog was open, which would also hear its keys.
+        if self.confirmation.is_none() && self.ssh_prompt.is_none() {
             views::connection_modal::render_connection_modal(self, ctx);
             views::diff_modal::render_diff_modal(self, ctx);
             views::command_palette::render_command_palette(self, ctx);
             views::parameter_dialog::render_parameter_dialog(self, ctx);
             views::discard_dialog::render_discard_dialog(self, ctx);
+        }
+        if self.confirmation.is_none() {
+            views::ssh_dialog::render_ssh_dialog(self, ctx);
         }
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         views::toasts::render_toasts(self, ctx);

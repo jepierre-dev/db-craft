@@ -35,6 +35,17 @@ pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
                     if active.config.read_only {
                         theme::compact_tag(ui, "SOLO LECTURA", p.warning, p.warning_bg);
                     }
+                    if let Some(ssh) = &active.config.ssh {
+                        let text = format!(
+                            "Conectado por un túnel SSH a través de {}@{}:{}",
+                            ssh.username, ssh.host, ssh.port
+                        );
+                        ui.scope(|ui| {
+                            theme::compact_tag(ui, "TÚNEL SSH", p.text_secondary, p.bg_elevated);
+                        })
+                        .response
+                        .on_hover_text(text);
+                    }
                     let supports_tls = app
                         .registry
                         .capabilities(active.config.engine)

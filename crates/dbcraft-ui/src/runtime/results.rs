@@ -33,10 +33,7 @@ pub(super) async fn fetch_more(
         let result = session.fetch_more(read_id, max_rows).await;
         (result, session.tx_state())
     };
-    if matches!(result, Err(DbError::Connection(_))) {
-        sessions.discard_tab(epoch, tab_id).await;
-    }
-    (result, tx_state)
+    (sessions.check_lost(epoch, tab_id, result).await, tx_state)
 }
 
 pub(super) async fn load_rows(rows: PendingRows, out: &Emitter) {
