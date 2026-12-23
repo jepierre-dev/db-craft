@@ -70,7 +70,7 @@ fn general_switch(access: &AccessView, ui: &mut egui::Ui, p: &Palette) -> Option
     // It shows what is stored, not what was just clicked.
     let mut enabled = access.enabled;
     let label = "Permitir el acceso de agentes de IA";
-    let clicked = theme::checkbox(ui, p, &mut enabled, label).clicked();
+    let clicked = theme::clicked_once(&theme::checkbox(ui, p, &mut enabled, label));
     wrapped(ui, &access.summary(), p.text_secondary);
     if !access.enabled && access.allowed() > 0 {
         wrapped(ui, "Los permisos de abajo se conservan.", p.text_muted);
@@ -141,7 +141,8 @@ fn connection_row(connection: &AgentConnection, ui: &mut egui::Ui, p: &Palette) 
                 });
                 let response = response.on_hover_text(access_help(level));
                 // Choosing what already applies withdraws the pending request.
-                if response.clicked() && (!selected || connection.needs_confirmation()) {
+                if theme::clicked_once(&response) && (!selected || connection.needs_confirmation())
+                {
                     chosen = Some(level);
                 }
             }
@@ -150,7 +151,7 @@ fn connection_row(connection: &AgentConnection, ui: &mut egui::Ui, p: &Palette) 
             wrapped(ui, access_help(connection.effective()), p.text_secondary);
             wrapped(ui, "Producción: falta confirmar la lectura.", p.warning);
             let button = theme::secondary_button(p, "Confirmar la lectura...");
-            if ui.add(button).clicked() {
+            if theme::clicked_once(&ui.add(button)) {
                 chosen = Some(AgentAccess::Read);
             }
             return;

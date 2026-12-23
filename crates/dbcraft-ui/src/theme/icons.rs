@@ -23,6 +23,7 @@ pub enum Icon {
     History,
     Structure,
     Agent,
+    Diagram,
     Sun,
     Moon,
 }
@@ -302,6 +303,29 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 let eye = Pos2::new(c.x + s * x, head.center().y);
                 painter.circle_filled(eye, s * 0.075, color);
             }
+        }
+        Icon::Diagram => {
+            // One table joined to two others.
+            let half = Vec2::new(s * 0.15, s * 0.12);
+            let left = Pos2::new(c.x - s * 0.26, c.y);
+            let thin = Stroke::new((sw * 0.85).max(1.0), color);
+            let bend = c.x + s * 0.02;
+            for side in [-1.0_f32, 1.0] {
+                let right = Pos2::new(c.x + s * 0.27, c.y + side * s * 0.25);
+                painter.add(Shape::line(
+                    vec![
+                        Pos2::new(left.x + half.x, left.y),
+                        Pos2::new(bend, left.y),
+                        Pos2::new(bend, right.y),
+                        Pos2::new(right.x - half.x, right.y),
+                    ],
+                    thin,
+                ));
+                let table = Rect::from_center_size(right, half * 2.0);
+                painter.rect_stroke(table, CornerRadius::same(1), thin, egui::StrokeKind::Inside);
+            }
+            let table = Rect::from_center_size(left, half * 2.0);
+            painter.rect_filled(table, CornerRadius::same(1), color);
         }
         Icon::Sun => {
             // Solid core and detached rays: an outlined core reads as a gear at 15px.

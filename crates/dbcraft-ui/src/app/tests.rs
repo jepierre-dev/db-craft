@@ -56,14 +56,17 @@ impl Harness {
 
     pub fn frame_with(&mut self, input: egui::RawInput) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+        let mut input = egui::RawInput {
+            screen_rect: input
+                .screen_rect
+                .or_else(|| Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)))),
             time: Some(self.time),
             focused: true,
             ..input
         };
         let mut frame = eframe::Frame::_new_kittest();
         let app = &mut self.app;
+        app.raw_input_hook(&self.ctx, &mut input);
         self.ctx.run(input, |ctx| app.update(ctx, &mut frame))
     }
 
@@ -74,15 +77,31 @@ impl Harness {
         layers.iter().any(|layer| layer.id == id)
     }
 
+    /// Presses a key and lets it go.
     pub fn key(&mut self, modifiers: Modifiers, key: Key) {
-        let event = Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        };
-        self.frame(vec![event], modifiers);
+        let events = vec![
+            key_event(key, modifiers, true),
+            key_event(key, modifiers, false),
+        ];
+        self.frame(events, modifiers);
+    }
+
+    /// Presses a key without letting it go. Again, it is what the system sends while it is held.
+    pub fn press(&mut self, modifiers: Modifiers, key: Key) {
+        self.frame(vec![key_event(key, modifiers, true)], modifiers);
+    }
+
+    pub fn release(&mut self, key: Key) {
+        self.frame(
+            vec![key_event(key, Modifiers::NONE, false)],
+            Modifiers::NONE,
+        );
+    }
+
+    /// Lets time pass, for what depends on the clock of the interface.
+    pub fn pause(&mut self, seconds: f64) {
+        self.time += seconds;
+        self.frame(Vec::new(), Modifiers::NONE);
     }
 
     pub fn type_text(&mut self, text: &str) {
@@ -128,6 +147,17 @@ impl Harness {
             ExecutionOutcome::Rows(rs) => rs.rows.value(0, 0),
             ExecutionOutcome::Affected { .. } => None,
         }
+    }
+}
+
+pub(super) fn key_event(key: Key, modifiers: Modifiers, pressed: bool) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        // As the window sends it: whoever receives it has to find out.
+        repeat: false,
+        modifiers,
     }
 }
 

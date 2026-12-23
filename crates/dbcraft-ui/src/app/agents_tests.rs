@@ -88,10 +88,23 @@ impl Panel {
         self.click_and_get_copied(text);
     }
 
-    fn click_and_get_copied(&mut self, text: &str) -> Option<String> {
+    /// Where the last control with exactly this text is.
+    fn place(&mut self, text: &str) -> Pos2 {
         let texts = self.texts();
         let found = texts.iter().rfind(|(t, _)| t == text);
-        let (_, pos) = *found.unwrap_or_else(|| panic!("no «{text}» in {texts:?}"));
+        found
+            .unwrap_or_else(|| panic!("no «{text}» in {texts:?}"))
+            .1
+    }
+
+    fn click_and_get_copied(&mut self, text: &str) -> Option<String> {
+        // Two different clicks, not a double one.
+        self.h.pause(1.0);
+        let pos = self.place(text);
+        self.click_at(pos)
+    }
+
+    fn click_at(&mut self, pos: Pos2) -> Option<String> {
         self.h
             .frame(vec![Event::PointerMoved(pos)], Modifiers::NONE);
         let mut copied = None;
@@ -278,6 +291,79 @@ fn closing_with_unsaved_work_replaces_the_question_without_accepting_it() {
     panel.h.key(Modifiers::NONE, Key::Escape);
     settle(&mut panel);
     assert_eq!(panel.grant(prod.id), AgentGrant::default());
+}
+
+#[test]
+fn a_held_key_or_a_double_click_gives_one_order() {
+    let prod = connection("ventas", "prod");
+    let mut panel = Panel::open(&[&prod]);
+    let hold = |panel: &mut Panel, modifiers, key| {
+        for _ in 0..5 {
+            panel.h.press(modifiers, key);
+            settle(panel);
+        }
+        panel.h.release(key);
+    };
+
+    // As if the first click had opened the question under the pointer.
+    panel.click("Lectura");
+    let accept = panel.place("Permitir la lectura");
+    panel.h.key(Modifiers::NONE, Key::Escape);
+    panel.h.pause(1.0);
+    panel.click_at(accept);
+    panel.h.app.request_agent_access(prod.id, AgentAccess::Read);
+    panel.click_at(accept);
+    assert!(panel.h.app.confirmation.is_some());
+    panel.h.key(Modifiers::NONE, Key::Escape);
+    settle(&mut panel);
+    assert_eq!(panel.grant(prod.id), AgentGrant::default());
+
+    // Tab goes on moving while it is held, and Enter opens the question without answering it.
+    let level = panel.place("Lectura");
+    for key in [Key::Enter, Key::Space] {
+        hold_tab_until(&mut panel, level);
+        for _ in 0..5 {
+            panel.h.press(Modifiers::NONE, key);
+            panel.h.frame(Vec::new(), Modifiers::NONE);
+        }
+        assert!(panel.h.app.confirmation.is_some(), "{key:?}");
+        panel.h.release(key);
+        panel.h.key(Modifiers::NONE, Key::Escape);
+        assert_eq!(panel.grant(prod.id), AgentGrant::default());
+    }
+
+    // It would open and close the panel over and over.
+    hold(&mut panel, Modifiers::COMMAND, Key::B);
+    assert!(!panel.h.app.agents.open);
+}
+
+/// Holds Tab until the control at that place has the keyboard.
+fn hold_tab_until(panel: &mut Panel, at: Pos2) {
+    for _ in 0..80 {
+        let id = panel.h.ctx.memory(|m| m.focused());
+        let response = id.and_then(|id| panel.h.ctx.read_response(id));
+        if response.is_some_and(|r| r.rect.contains(at)) {
+            panel.h.release(Key::Tab);
+            return;
+        }
+        panel.h.press(Modifiers::NONE, Key::Tab);
+        panel.h.frame(Vec::new(), Modifiers::NONE);
+    }
+    panic!("Tab does not reach {at:?}");
+}
+
+#[test]
+fn holding_a_key_goes_on_writing_in_the_filter() {
+    let all: Vec<_> = (1..=9)
+        .map(|n| connection(&format!("Base {n}"), "dev"))
+        .collect();
+    let mut panel = Panel::open(&all.iter().collect::<Vec<_>>());
+    panel.click("Filtrar conexiones...");
+    panel.h.type_text("abcde");
+    for _ in 0..4 {
+        panel.h.press(Modifiers::NONE, Key::Backspace);
+    }
+    assert_eq!(panel.h.app.agents.filter.text, "a");
 }
 
 #[test]

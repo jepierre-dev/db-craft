@@ -267,3 +267,63 @@ fn disconnecting_stops_the_read_in_progress() {
         assert_eq!(engine.cancels(), 1);
     });
 }
+
+#[test]
+fn cancelling_or_closing_a_console_that_waits_does_not_touch_the_read_in_front() {
+    run(async {
+        for close in [false, true] {
+            let engine = Engine::new();
+            let sessions = sessions(&engine);
+            let epoch = connect(&sessions).await;
+            let reading = read(&sessions, epoch, 1);
+            engine.wait_until_busy().await;
+
+            let tab = Uuid::new_v4();
+            let console = sessions.for_tab(epoch, tab).await.unwrap();
+            let turn = sessions.start(tab).await;
+            let waiting = turn.take(&console);
+            let cancel = async {
+                tokio::task::yield_now().await;
+                if close {
+                    sessions.close_tab(tab).await;
+                } else {
+                    assert!(matches!(sessions.cancel_tab(tab).await, Some(Ok(()))));
+                }
+            };
+            let (waited, ()) = tokio::join!(waiting, cancel);
+            // At once, without waiting for the read to end.
+            assert!(matches!(waited, Err(DbError::Cancelled)));
+            sessions.finish(tab, &turn).await;
+            assert_eq!(engine.cancels(), 0);
+            engine.let_go();
+            assert!(reading.await.unwrap().is_ok());
+        }
+    });
+}
+
+#[test]
+fn cancelling_a_console_stops_what_it_is_doing_and_nothing_after() {
+    run(async {
+        let engine = Engine::new();
+        let sessions = sessions(&engine);
+        let epoch = connect(&sessions).await;
+        let tab = Uuid::new_v4();
+        assert!(sessions.cancel_tab(tab).await.is_none());
+        let console = sessions.for_tab(epoch, tab).await.unwrap();
+        let turn = sessions.start(tab).await;
+        let working = async {
+            let mut session = turn.take(&console).await.unwrap();
+            let result = session.read_schema().await;
+            let left = turn.leave().await;
+            (result.is_err(), left.is_err())
+        };
+        let cancel = async {
+            engine.wait_until_busy().await;
+            sessions.cancel_tab(tab).await.unwrap().unwrap();
+        };
+        assert_eq!(tokio::join!(working, cancel).0, (true, true));
+        sessions.finish(tab, &turn).await;
+        assert!(sessions.cancel_tab(tab).await.is_none());
+        assert_eq!(engine.cancels(), 1);
+    });
+}

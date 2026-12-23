@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -51,3 +51,9 @@ dbcraft-schema-diagram = { path = "crates/dbcraft-schema-diagram" }
 dbcraft-storage = { path = "crates/dbcraft-storage" }
 dbcraft-sqlite = { path = "crates/dbcraft-sqlite" }
 dbcraft-postgres = { path = "crates/dbcraft-postgres" }
+
+# Less than half the size of the default release build, in exchange for a slower compilation.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"

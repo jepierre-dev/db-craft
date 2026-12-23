@@ -37,7 +37,7 @@ pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let button = theme::secondary_button(p, "Borrar registro");
-                    clear = ui.add(button).clicked();
+                    clear = theme::clicked_once(&ui.add(button));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let text = "Se guardan las últimas 2.000 llamadas, nunca los datos leídos.";
                         let text = RichText::new(text).color(p.text_muted).small();

@@ -903,7 +903,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "dbcraft-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -914,11 +914,11 @@ dependencies = [
 
 [[package]]
 name = "dbcraft-diagram"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "dbcraft-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dbcraft-core",
  "dbcraft-diagram",
@@ -938,7 +938,7 @@ dependencies = [
 
 [[package]]
 name = "dbcraft-postgres"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -958,14 +958,14 @@ dependencies = [
 
 [[package]]
 name = "dbcraft-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dbcraft-core",
 ]
 
 [[package]]
 name = "dbcraft-schema-diagram"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dbcraft-core",
  "dbcraft-diagram",
@@ -973,7 +973,7 @@ dependencies = [
 
 [[package]]
 name = "dbcraft-sqlite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "dbcraft-core",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "dbcraft-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "chrono",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "dbcraft-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",

@@ -60,7 +60,7 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                 } else {
                     theme::danger_button(&p, confirmation.accept_label, true)
                 };
-                accepted = ui.add(accept).clicked();
+                accepted = theme::clicked_once(&ui.add(accept));
                 let cancel = ui.add(theme::secondary_button(
                     &p,
                     confirmation.action.cancel_label(),
@@ -69,11 +69,11 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                 if ui.memory(|m| m.focused().is_none()) {
                     cancel.request_focus();
                 }
-                cancelled = cancel.clicked();
+                cancelled = theme::clicked_once(&cancel);
             });
         });
 
-    if cancelled || modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if cancelled || theme::dismissed(&modal) || ctx.input(|i| i.key_pressed(Key::Escape)) {
         app.cancel_confirmation();
     } else if accepted {
         if let Some(confirmation) = app.confirmation.take() {

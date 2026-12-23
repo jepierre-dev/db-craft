@@ -86,7 +86,7 @@ fn app_row(
             ui.spacing_mut().item_spacing.x = 4.0;
             let mut offer = |label, enabled, action| {
                 let button = theme::secondary_button(p, label);
-                if ui.add_enabled(enabled && is_idle, button).clicked() {
+                if theme::clicked_once(&ui.add_enabled(enabled && is_idle, button)) {
                     asked = Some(action);
                 }
             };
@@ -125,7 +125,7 @@ fn app_row(
     }
     if app.can_undo {
         let button = theme::secondary_button(p, "Deshacer el último cambio");
-        if ui.add_enabled(is_idle, button).clicked() {
+        if theme::clicked_once(&ui.add_enabled(is_idle, button)) {
             asked = Some(Action::Undo);
         }
     }

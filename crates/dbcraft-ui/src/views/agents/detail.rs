@@ -69,7 +69,7 @@ pub fn render_call_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                 }
             });
         });
-    if close || modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if close || theme::dismissed(&modal) || ctx.input(|i| i.key_pressed(Key::Escape)) {
         app.agents.detail = None;
     }
 }
