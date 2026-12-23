@@ -5,7 +5,8 @@
 #   server.sh PUBLISHED_PORT POSTGRES_ADDRESS
 #
 # Then copy /srv/dbcraft-ssh out, point DBCRAFT_TEST_SSH_DIR at the copy and set
-# DBCRAFT_TEST_SSH_PORT to the published port.
+# DBCRAFT_TEST_SSH_PORT to the published port. On Windows, the port forwarding of podman hangs with
+# large transfers both ways, also with the official client: run that test inside the container.
 set -eu
 published=$1
 postgres=$2
@@ -34,8 +35,10 @@ for user in ana bea carla dani; do
     chown "$user:$user" "/home/$user/.ssh/authorized_keys"
 done
 
-cat >/etc/ssh/sshd_config <<'CONFIG'
+# Also on the published port, so that the same known_hosts works from inside the container.
+cat >/etc/ssh/sshd_config <<CONFIG
 Port 22
+Port $published
 UsePAM yes
 PasswordAuthentication yes
 KbdInteractiveAuthentication yes
