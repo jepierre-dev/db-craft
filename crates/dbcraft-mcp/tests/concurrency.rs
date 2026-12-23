@@ -26,7 +26,7 @@ fn only_some_calls_run_at_once_and_only_some_wait() {
     let server = Server::new(folder.store(), engines, limits);
     let (input, to_server) = pipe().unwrap();
     let (from_server, output) = pipe().unwrap();
-    std::thread::spawn(move || {
+    let serving = std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -51,4 +51,7 @@ fn only_some_calls_run_at_once_and_only_some_wait() {
 
     client.cancel(running);
     client.call("run_read_query", quick).ok();
+    // The server closes the files before their folder is deleted.
+    drop(client);
+    serving.join().unwrap();
 }
