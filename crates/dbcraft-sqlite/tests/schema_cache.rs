@@ -40,7 +40,13 @@ impl File {
 
 impl Drop for File {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0.database);
+        // The thread of a session closes the file a little after the session is dropped.
+        for _ in 0..100 {
+            if std::fs::remove_file(&self.0.database).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
 
