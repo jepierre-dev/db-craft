@@ -47,6 +47,7 @@ pub fn render_call_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                                 .layouter(&mut layouter),
                         );
                     });
+                ui.add_space(6.0);
                 if entry.sql_is_cut() {
                     let text = "Es demasiado larga: solo se guardó el principio.";
                     wrapped(ui, text, p.warning);
