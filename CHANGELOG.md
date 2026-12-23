@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Text colors meet a 4.5:1 contrast ratio in both themes.
 
 ### Fixed
+- The Windows release no longer opens a console window next to the app.
 - `Ctrl+K` and `Ctrl+W` no longer delete text from the editor.
 - Line numbers stay aligned when a long line wraps, and long file paths no longer break the layout.
 - A truncated PostgreSQL result no longer delays the next statement.

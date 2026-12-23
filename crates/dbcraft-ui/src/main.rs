@@ -1,3 +1,6 @@
+// Without this, Windows opens a console window next to the app. Debug builds keep it for the logs.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod runtime;
 mod state;
