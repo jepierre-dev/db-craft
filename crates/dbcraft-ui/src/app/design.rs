@@ -191,7 +191,7 @@ impl DbCraftApp {
                         paths.join(", ")
                     ),
                 };
-                self.messages.notify(Level::Success, text);
+                self.tell(steps.is_some(), Level::Success, text);
                 let was_read = done.schema.is_some();
                 if let (Some(steps), Some(diagram)) = (steps, &mut self.diagram) {
                     let places = diagram.applied(done, steps);
@@ -203,14 +203,23 @@ impl DbCraftApp {
                 self.refresh_schema();
             }
             Err(error) => {
-                self.messages
-                    .notify(Level::Error, format!("No se aplicó el diseño: {error}"));
+                let text = format!("No se aplicó el diseño: {error}");
+                self.tell(steps.is_some(), Level::Error, text);
                 let editing = self.diagram.as_mut().and_then(|d| d.editing.as_mut());
                 let review = editing.and_then(|e| e.review.as_mut());
                 if let (Some(_), Some(review)) = (steps, review) {
                     review.failure = Some(Failure::new(error, &consoles));
                 }
             }
+        }
+    }
+
+    /// A notice would cover the buttons of the page that already says the same.
+    fn tell(&mut self, has_page: bool, level: Level, text: String) {
+        let is_in_view = has_page && self.diagram.as_ref().is_some_and(|d| d.visible);
+        match is_in_view {
+            true => self.messages.log(level, text),
+            false => self.messages.notify(level, text),
         }
     }
 

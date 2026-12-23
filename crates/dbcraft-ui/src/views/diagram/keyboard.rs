@@ -95,7 +95,7 @@ fn editing_keys(diagram: &mut DiagramState, ui: &Ui) {
     let selected = diagram.selected.filter(|&t| !diagram.is_removed(t));
     let table = selected.and_then(|t| diagram.drawn_table(t));
     let Some(table) = table.map(|t| t.id.clone()) else {
-        if insert && diagram.selected.is_none() {
+        if insert {
             create_table(diagram);
         }
         return;

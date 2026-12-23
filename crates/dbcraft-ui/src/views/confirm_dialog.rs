@@ -63,10 +63,12 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     let label = if is_saving {
                         "Guardando..."
                     } else {
-                        "Guardar script y seguir"
+                        "Guardar script"
                     };
                     let save = theme::secondary_button(&p, label);
-                    save_script = ui.add_enabled(!is_saving, save).clicked();
+                    let tip = "Guarda los cambios del diagrama como SQL y después continúa";
+                    let save = ui.add_enabled(!is_saving, save).on_hover_text(tip);
+                    save_script = save.clicked();
                 }
                 let cancel = ui.add(theme::secondary_button(&p, "Cancelar"));
                 // The safe answer holds the focus: a reflex Enter destroys nothing.
