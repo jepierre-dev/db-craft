@@ -3,8 +3,10 @@ name = "dbcraft-ssh"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
+async-trait.workspace = true
 aws-lc-rs.workspace = true
 dbcraft-core.workspace = true
 russh.workspace = true
@@ -14,7 +16,5 @@ tokio = { workspace = true, features = ["io-util"] }
 
 [dev-dependencies]
 futures-util.workspace = true
-rustls.workspace = true
-tokio-postgres.workspace = true
-tokio-postgres-rustls.workspace = true
-tokio-rustls = { version = "0.26", default-features = false }
+# Renamed because its own live tests run here against a driver that goes through a tunnel.
+postgres-driver = { path = "../dbcraft-postgres", package = "dbcraft-postgres" }

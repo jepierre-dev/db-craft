@@ -5,5 +5,5 @@ mod authentication;
 mod forwarding;
 mod host_keys;
 mod lifecycle;
-mod postgres;
+mod sharing;
 mod support;
