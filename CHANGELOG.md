@@ -44,7 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Scripts over 96 KB are shown without colors so that the editor stays responsive, and undo history has a memory limit.
 - The explorer filter also finds columns, and whole rows are clickable.
 - New logo: a database cylinder made of two pieces held by a dovetail joint.
-- The release binary takes less than half the space: 13 MB instead of 28.9 MB on Windows.
+- The release binary takes about half the space: 14.5 MB instead of 28.9 MB on Windows.
 - Text colors meet a 4.5:1 contrast ratio in both themes.
 
 ### Fixed

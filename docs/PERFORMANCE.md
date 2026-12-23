@@ -8,7 +8,7 @@ Release build of 2026-12-23, on Windows 11 with an Intel Core Ultra 7 255H and 6
 
 | Metric | Median | Range | Samples |
 |---|---|---|---|
-| Binary size | 13.0 MB | | 1 |
+| Binary size | 14.5 MB | | 1 |
 | Startup to first frame | 160 ms | 135–170 ms | 15 launches |
 | Private memory, idle | 64 MB | 64–65 MB | 3 launches |
 | Working set, idle | 97 MB | 97–98 MB | 3 launches |
@@ -92,6 +92,6 @@ cargo test --release --locked -p dbcraft-ui spill_cost_in_memory -- --ignored --
 ## Not measured yet
 
 - Long sessions and many open consoles.
-- Startup, idle memory and idle CPU again after the changes in large results. The binary went from 28.9 to 29.4 MB.
+- Startup, idle memory and idle CPU again after the changes in large results.
 - Linux and macOS.
 - Other database clients. Do not publish comparisons until they are measured on the same computer and with the same steps.
