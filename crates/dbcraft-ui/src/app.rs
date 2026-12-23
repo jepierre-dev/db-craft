@@ -1,4 +1,6 @@
 mod connections;
+#[cfg(test)]
+mod console_results_tests;
 mod consoles;
 mod discard;
 pub(crate) mod editing;
@@ -305,11 +307,14 @@ impl eframe::App for DbCraftApp {
             views::explorer::render_explorer_panel(self, ctx);
         }
         views::workspace::render_workspace_panel(self, ctx);
-        views::connection_modal::render_connection_modal(self, ctx);
-        views::diff_modal::render_diff_modal(self, ctx);
-        views::command_palette::render_command_palette(self, ctx);
-        views::parameter_dialog::render_parameter_dialog(self, ctx);
-        views::discard_dialog::render_discard_dialog(self, ctx);
+        // A confirmation hides whatever dialog was open, which would also hear its keys.
+        if self.confirmation.is_none() {
+            views::connection_modal::render_connection_modal(self, ctx);
+            views::diff_modal::render_diff_modal(self, ctx);
+            views::command_palette::render_command_palette(self, ctx);
+            views::parameter_dialog::render_parameter_dialog(self, ctx);
+            views::discard_dialog::render_discard_dialog(self, ctx);
+        }
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         views::toasts::render_toasts(self, ctx);
         self.autosave_consoles();

@@ -19,6 +19,6 @@ pub use connection_form::{ConnectionForm, FormField};
 pub use discard_prompt::{CopyState, DiscardPrompt};
 pub use find::FindBar;
 pub use message::{Level, MessageLog};
-pub use parameter_prompt::{ParameterEntry, ParameterKind, ParameterPrompt};
-pub use result_view::{selected_range, ResultView, SummaryKey};
+pub use parameter_prompt::{ParameterEntry, ParameterKind, ParameterPrompt, ParameterUse};
+pub use result_view::{selected_range, ResultView, SummaryKey, TableListing};
 pub use tab::{BottomTab, CellPos, ConnectionRef, QueryTab, Run, RunScope, TabMark, DEFAULT_SQL};

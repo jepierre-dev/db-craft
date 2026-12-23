@@ -313,6 +313,28 @@ fn a_result_larger_than_the_memory_is_exported_and_added_whole() {
     });
 }
 
+#[test]
+fn closing_the_program_with_an_open_read_is_quick_and_leaves_no_rows_on_disk() {
+    let folder = Folder::new();
+    let spill = folder.0.join("spill");
+    let mut program = Program::new(1_000, &spill);
+    program.connect(ConnectionConfig::sqlite_memory("x"));
+    program.run(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 90000) \
+         SELECT i, 'texto ' || i AS t, random() FROM n",
+    );
+    program.app.max_rows = 20_000;
+    program.app.read_more(false);
+    program.settle();
+    assert!(program.rows().more.is_some());
+    let files = || std::fs::read_dir(&spill).unwrap().count();
+    assert_eq!(files(), 1);
+    let start = Instant::now();
+    drop(program);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(files(), 0);
+}
+
 fn postgres() -> (Program, Folder, ObjectPath) {
     let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL is not set");
     let mut config = ConnectionConfig::postgres("live", "", 0, "", "", None);
@@ -352,6 +374,42 @@ fn postgres_tables_are_read_edited_and_never_left_locked() {
     assert!(program.rows().more.is_none());
     assert!(program.tab().view.paging.stopped.is_some());
     program.run(&format!("DROP TABLE {}", table.quoted('"')));
+}
+
+#[test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+fn postgres_forgets_the_reads_of_closed_consoles_and_programs() {
+    // Two programs at once: an open read would hold the table for a minute, and the other one
+    // gives up much earlier.
+    let (mut program, _folder, table) = postgres();
+    let (mut other, _other_folder, spare) = postgres();
+    let table = table.quoted('"');
+    other.run("SET lock_timeout = '5s'");
+
+    program.app.open_new_tab();
+    program.run(&format!("SELECT * FROM {table}"));
+    assert!(program.rows().more.is_some());
+    // The console of the preview is reading too.
+    program.app.activate_tab(0);
+    assert!(program.rows().more.is_some());
+    program.app.close_read();
+    let id = program.app.tabs[1].id;
+    program.app.close_tab(id);
+    program.frame();
+    other.run(&format!("ALTER TABLE {table} ADD COLUMN extra int"));
+
+    // Brought back, the console has a session of its own that lasts.
+    program.app.reopen_closed_tab();
+    program.run("BEGIN");
+    program.run(&format!("DELETE FROM {table} WHERE id > 1000"));
+    program.run(&format!("SELECT * FROM {table} ORDER BY id"));
+    assert_eq!(program.tab().tx_state, TxState::InTransaction);
+    program.app.read_more(false);
+    program.settle();
+    assert_eq!(program.rows().rows.len(), 200);
+    drop(program);
+    other.run(&format!("DROP TABLE {table}"));
+    other.run(&format!("DROP TABLE {}", spare.quoted('"')));
 }
 
 #[test]

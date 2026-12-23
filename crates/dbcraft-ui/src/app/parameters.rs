@@ -1,8 +1,8 @@
-use dbcraft_core::{parameter_names, substitute_parameters};
+use dbcraft_core::{parameter_names, substitute_parameters, TableQuery};
 use uuid::Uuid;
 
 use crate::app::DbCraftApp;
-use crate::state::{Level, ParameterPrompt};
+use crate::state::{Level, ParameterPrompt, ParameterUse, QueryTab};
 
 impl DbCraftApp {
     /// Runs the statements, asking first for the value of their `:name` parameters.
@@ -12,10 +12,14 @@ impl DbCraftApp {
         let running = self.tabs.iter().any(|t| t.id == tab_id && t.is_running());
         match epoch {
             Some(epoch) if !names.is_empty() && !running => {
+                let tab = self.tabs.iter().find(|t| t.id == tab_id);
+                let query = tab.and_then(|tab| listed_query(tab, &statements));
                 let remembered = &self.parameter_memory;
-                self.parameter_prompt = Some(ParameterPrompt::new(
-                    tab_id, epoch, statements, names, remembered,
-                ));
+                let mut prompt = ParameterPrompt::new(tab_id, epoch, statements, names, remembered);
+                if let Some(query) = query {
+                    prompt.purpose = ParameterUse::ListTable(query);
+                }
+                self.parameter_prompt = Some(prompt);
             }
             _ => self.request_run(tab_id, statements),
         }
@@ -37,6 +41,10 @@ impl DbCraftApp {
             );
             return;
         }
+        if let ParameterUse::ListTable(query) = prompt.purpose {
+            self.list_table(prompt.tab_id, query, values);
+            return;
+        }
         let engine = self.active_engine();
         let statements = prompt
             .statements
@@ -45,4 +53,13 @@ impl DbCraftApp {
             .collect();
         self.request_run(prompt.tab_id, statements);
     }
+}
+
+/// The table query these statements are, if the console still shows the one of its table. Running
+/// it from the editor is then the same as filtering: the result can still be edited and sorted.
+fn listed_query(tab: &QueryTab, statements: &[String]) -> Option<TableQuery> {
+    let [sql] = statements else {
+        return None;
+    };
+    (tab.preview.is_some() && *sql == tab.view.shown).then(|| tab.view.query.clone())
 }

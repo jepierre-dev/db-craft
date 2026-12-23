@@ -57,6 +57,7 @@ impl DbCraftApp {
         let statement = sql.trim_end_matches(';').to_string();
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             tab.preview = Some((path, statement.clone()));
+            tab.view.shown.clone_from(&statement);
         }
         self.start_statements(id, vec![statement], None);
     }

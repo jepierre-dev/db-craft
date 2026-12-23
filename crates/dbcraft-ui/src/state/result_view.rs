@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{CellRange, OpenRead, SelectionSummary, TableQuery};
+use dbcraft_core::{CellRange, OpenRead, ParameterValue, SelectionSummary, TableQuery};
 
 use crate::state::grid::GridState;
 use crate::state::CellPos;
@@ -25,6 +26,19 @@ pub struct ResultView {
     pub from_table: bool,
     pub query: TableQuery,
     pub filter_draft: String,
+    /// SQL of `query` as the console shows it, with its `:name` parameters.
+    pub shown: String,
+    /// Values given to those parameters. Only here: the console, which is saved, has the names.
+    pub values: HashMap<String, ParameterValue>,
+}
+
+/// A table about to be listed with some order and filter.
+pub struct TableListing {
+    pub query: TableQuery,
+    pub values: HashMap<String, ParameterValue>,
+    pub shown: String,
+    /// `shown` with the values in place, which is what runs.
+    pub sql: String,
 }
 
 impl ResultView {

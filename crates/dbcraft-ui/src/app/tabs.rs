@@ -101,7 +101,11 @@ impl DbCraftApp {
     /// Brings back the last closed console with its text, without its results nor its session.
     pub(crate) fn reopen_closed_tab(&mut self) {
         if let Some(saved) = self.closed_tabs.pop() {
-            self.push_tab(QueryTab::restored(saved));
+            let mut tab = QueryTab::restored(saved);
+            // The worker opens no lasting session for a closed console: a late command could
+            // leave it open forever. Coming back as another one, this gets its own.
+            tab.id = Uuid::new_v4();
+            self.push_tab(tab);
             self.focus_active_editor();
         }
     }

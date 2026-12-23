@@ -18,14 +18,14 @@ use crate::state::text_edit::Edited;
 use crate::state::{ParameterKind, RunScope};
 use crate::theme::sql_highlight::highlight_sql;
 
-struct Harness {
-    ctx: egui::Context,
-    app: DbCraftApp,
+pub(super) struct Harness {
+    pub ctx: egui::Context,
+    pub app: DbCraftApp,
     time: f64,
 }
 
 impl Harness {
-    fn new(store: AppStore) -> Self {
+    pub fn new(store: AppStore) -> Self {
         let ctx = egui::Context::default();
         let mut registry = DriverRegistry::new();
         registry.register(SqliteDriver::new());
@@ -40,26 +40,39 @@ impl Harness {
         harness
     }
 
-    fn in_memory() -> Self {
+    pub fn in_memory() -> Self {
         Self::new(AppStore::open_in_memory().unwrap())
     }
 
-    fn frame(&mut self, events: Vec<Event>, modifiers: Modifiers) -> egui::FullOutput {
+    pub fn frame(&mut self, events: Vec<Event>, modifiers: Modifiers) -> egui::FullOutput {
+        self.frame_with(egui::RawInput {
+            modifiers,
+            events,
+            ..egui::RawInput::default()
+        })
+    }
+
+    pub fn frame_with(&mut self, input: egui::RawInput) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
             time: Some(self.time),
             focused: true,
-            modifiers,
-            events,
-            ..egui::RawInput::default()
+            ..input
         };
         let mut frame = eframe::Frame::_new_kittest();
         let app = &mut self.app;
         self.ctx.run(input, |ctx| app.update(ctx, &mut frame))
     }
 
-    fn key(&mut self, modifiers: Modifiers, key: Key) {
+    /// Whether the dialog with that name was drawn in the last frame.
+    pub fn is_visible(&self, dialog: &str) -> bool {
+        let id = egui::Id::new(dialog);
+        let layers = self.ctx.memory(|m| m.areas().visible_layer_ids());
+        layers.iter().any(|layer| layer.id == id)
+    }
+
+    pub fn key(&mut self, modifiers: Modifiers, key: Key) {
         let event = Event::Key {
             key,
             physical_key: None,
@@ -70,14 +83,14 @@ impl Harness {
         self.frame(vec![event], modifiers);
     }
 
-    fn type_text(&mut self, text: &str) {
+    pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
             self.frame(vec![Event::Text(c.to_string())], Modifiers::NONE);
         }
     }
 
     /// Leaves the text in the active console with the cursor at the end of it.
-    fn write(&mut self, sql: &str) {
+    pub fn write(&mut self, sql: &str) {
         let tab = &mut self.app.tabs[self.app.active_tab_idx];
         tab.sql = sql.to_string();
         tab.touch();
@@ -88,12 +101,12 @@ impl Harness {
         self.frame(Vec::new(), Modifiers::NONE);
     }
 
-    fn sql(&self) -> &str {
+    pub fn sql(&self) -> &str {
         &self.app.active_tab().unwrap().sql
     }
 
     /// Draws frames until the background work gives the expected result.
-    fn wait_for(&mut self, what: &str, done: impl Fn(&DbCraftApp) -> bool) {
+    pub fn wait_for(&mut self, what: &str, done: impl Fn(&DbCraftApp) -> bool) {
         let start = Instant::now();
         while !done(&self.app) {
             assert!(start.elapsed() < Duration::from_secs(20), "{what}");
@@ -102,13 +115,13 @@ impl Harness {
         }
     }
 
-    fn connect(&mut self) {
+    pub fn connect(&mut self) {
         self.app
             .connect_to_saved(ConnectionConfig::sqlite_memory("memoria"));
         self.wait_for("conexión", |app| app.active_connection.is_some());
     }
 
-    fn first_cell(&self) -> Option<DbValue> {
+    pub fn first_cell(&self) -> Option<DbValue> {
         match self.app.active_tab()?.last_result.as_ref()? {
             ExecutionOutcome::Rows(rs) => rs.rows.value(0, 0),
             ExecutionOutcome::Affected { .. } => None,
@@ -116,10 +129,10 @@ impl Harness {
     }
 }
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub PathBuf);
 
 impl TempDir {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("dbcraft-app-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)

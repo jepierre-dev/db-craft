@@ -1,16 +1,19 @@
 //! Actions over the visible result: reading more rows, sorting, filtering, copying and adding.
+use std::collections::HashMap;
 use std::time::Duration;
 
 use dbcraft_core::{
-    assess_risk, build_table_query, DbError, ExecutionOutcome, ResultSet, RowPage, Selection,
-    SelectionSummary, TableQuery, TxState,
+    assess_risk, build_table_query, parameter_names, substitute_parameters, DbError,
+    ExecutionOutcome, ParameterValue, ResultSet, RowPage, Selection, SelectionSummary, TableQuery,
+    TxState,
 };
 use uuid::Uuid;
 
 use crate::app::DbCraftApp;
 use crate::runtime::{CopyFormat, UiCommand};
 use crate::state::{
-    selected_range, Confirmation, ConfirmedAction, Level, QueryTab, RunScope, SummaryKey,
+    selected_range, Confirmation, ConfirmedAction, Level, ParameterPrompt, ParameterUse, QueryTab,
+    RunScope, SummaryKey, TableListing,
 };
 use crate::views::count;
 
@@ -124,54 +127,105 @@ impl DbCraftApp {
         }
     }
 
-    /// Lists the table of the active tab with another order or filter.
+    /// Lists the table of the active tab with another order or filter, asking for the values of
+    /// a new filter that has `:name` parameters.
     pub(crate) fn request_table_query(&mut self, query: TableQuery) {
         let quote = self.active_identifier_quote();
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
-        let Some((path, _)) = tab.preview.as_ref().filter(|_| !tab.is_running()) else {
+        let (Some((path, _)), Some(active)) = (&tab.preview, &self.active_connection) else {
             return;
         };
-        let sql = match build_table_query(path, &query, quote) {
+        if tab.is_running() {
+            return;
+        }
+        let shown = match build_table_query(path, &query, quote) {
             Ok(sql) => sql,
             Err(err) => {
                 self.messages.notify(Level::Error, err.to_string());
                 return;
             }
         };
-        let tab_id = tab.id;
+        let names = parameter_names([shown.as_str()]);
+        if names.is_empty() {
+            self.list_table(tab.id, query, HashMap::new());
+            return;
+        }
+        // Another order keeps the values. Asking for the same again is how to change them.
+        let current = &tab.view.query;
+        if query.filter == current.filter && query.sort != current.sort {
+            self.list_table(tab.id, query, tab.view.values.clone());
+            return;
+        }
+        let remembered = &self.parameter_memory;
+        let mut prompt = ParameterPrompt::new(tab.id, active.epoch, vec![shown], names, remembered);
+        prompt.purpose = ParameterUse::ListTable(query);
+        self.parameter_prompt = Some(prompt);
+    }
+
+    /// Lists a table once the values of its filter are known, stopping to ask if that destroys
+    /// data or discards the draft.
+    pub(super) fn list_table(
+        &mut self,
+        tab_id: Uuid,
+        query: TableQuery,
+        values: HashMap<String, ParameterValue>,
+    ) {
+        let (quote, engine) = (self.active_identifier_quote(), self.active_engine());
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let Some((path, _)) = tab.preview.as_ref().filter(|_| !tab.is_running()) else {
+            return;
+        };
+        // Its filter was checked before asking for the values.
+        let Ok(shown) = build_table_query(path, &query, quote) else {
+            return;
+        };
+        let sql = substitute_parameters(&shown, &values, engine);
         let risk = assess_risk(&sql).map(|risk| risk.description().to_string());
         let reasons: Vec<String> = risk.into_iter().chain(tab.lost_edits()).collect();
+        let listing = TableListing {
+            query,
+            values,
+            shown,
+            sql,
+        };
         if reasons.is_empty() {
-            self.run_table_query(tab_id, query, sql);
+            self.run_table_query(tab_id, listing);
             return;
         }
         self.confirmation = Some(Confirmation {
             title: "¿Volver a consultar la tabla?".to_string(),
             reasons,
-            sql: Some(format!("{sql};")),
+            sql: Some(format!("{};", listing.sql)),
             accept_label: "Consultar",
-            action: ConfirmedAction::RunTableQuery { tab_id, query, sql },
+            action: ConfirmedAction::RunTableQuery {
+                tab_id,
+                listing: Box::new(listing),
+            },
         });
     }
 
-    pub(super) fn run_table_query(&mut self, tab_id: Uuid, query: TableQuery, sql: String) {
+    pub(super) fn run_table_query(&mut self, tab_id: Uuid, listing: TableListing) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
         let Some((_, listed)) = &mut tab.preview else {
             return;
         };
-        // The console keeps showing the real SQL, unless the user wrote something else there.
-        if tab.sql.trim().trim_end_matches(';') == listed {
-            tab.sql = format!("{sql};");
+        listed.clone_from(&listing.sql);
+        // The console keeps showing the real query, unless the user wrote something else there.
+        if tab.sql.trim().trim_end_matches(';') == tab.view.shown {
+            tab.sql = format!("{};", listing.shown);
+            tab.touch();
         }
-        listed.clone_from(&sql);
-        tab.touch();
-        tab.view.filter_draft.clone_from(&query.filter);
-        tab.view.query = query;
-        self.start_statements(tab_id, vec![sql], None);
+        tab.view.filter_draft.clone_from(&listing.query.filter);
+        tab.view.query = listing.query;
+        tab.view.shown = listing.shown;
+        tab.view.values = listing.values;
+        self.start_statements(tab_id, vec![listing.sql], None);
     }
 
     /// Runs the query of the visible result again, to go on after its read ended.
@@ -181,7 +235,8 @@ impl DbCraftApp {
         };
         let sql = tab.view.sql.clone();
         if tab.view.from_table {
-            self.request_table_query(tab.view.query.clone());
+            let (id, query, values) = (tab.id, tab.view.query.clone(), tab.view.values.clone());
+            self.list_table(id, query, values);
         } else if sql.is_empty() {
             self.run_active_tab(RunScope::Current);
         } else {

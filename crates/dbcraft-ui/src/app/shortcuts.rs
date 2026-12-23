@@ -92,8 +92,8 @@ impl DbCraftApp {
             ConfirmedAction::RunStatements { tab_id, statements } => {
                 self.start_statements(tab_id, statements, None);
             }
-            ConfirmedAction::RunTableQuery { tab_id, query, sql } => {
-                self.run_table_query(tab_id, query, sql);
+            ConfirmedAction::RunTableQuery { tab_id, listing } => {
+                self.run_table_query(tab_id, *listing);
             }
             ConfirmedAction::CloseTab(id) => self.close_tab(id),
             ConfirmedAction::OverwriteFile(id) => self.save_tab(id, true),

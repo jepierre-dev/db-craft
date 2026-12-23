@@ -1,5 +1,7 @@
-use dbcraft_core::{ConnectionConfig, TableQuery};
+use dbcraft_core::ConnectionConfig;
 use uuid::Uuid;
+
+use crate::state::TableListing;
 
 /// What happens once the user accepts a confirmation dialog.
 pub enum ConfirmedAction {
@@ -9,8 +11,7 @@ pub enum ConfirmedAction {
     },
     RunTableQuery {
         tab_id: Uuid,
-        query: TableQuery,
-        sql: String,
+        listing: Box<TableListing>,
     },
     CloseTab(Uuid),
     /// Writes the console over a file that another program has changed.
