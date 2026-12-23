@@ -1,7 +1,5 @@
 pub mod agent;
 pub mod keys;
-pub mod postgres_client;
-pub mod postgres_server;
 pub mod server;
 
 use std::path::{Path, PathBuf};

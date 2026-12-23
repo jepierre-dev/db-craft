@@ -9,17 +9,16 @@ use tokio::sync::Notify;
 use tokio_postgres_rustls::MakeRustlsConnect;
 use tokio_rustls::TlsAcceptor;
 
-/// Name in the certificate. Self-signed for a hundred years with `openssl req -x509`.
-pub const NAME: &str = "db.interna.test";
-const CERTIFICATE: &[u8] = include_bytes!("../../fixtures/db_interna_cert.der");
-const KEY: &[u8] = include_bytes!("../../fixtures/db_interna_key.der");
+/// Of `db.interna.test`. Self-signed for a hundred years with `openssl req -x509`.
+const CERTIFICATE: &[u8] = include_bytes!("../../tests/fixtures/db_interna_cert.der");
+const KEY: &[u8] = include_bytes!("../../tests/fixtures/db_interna_key.der");
 
 const SSL_REQUEST: u32 = 80_877_103;
 const CANCEL_REQUEST: u32 = 80_877_102;
 const BACKEND: [u8; 8] = [0, 0, 0, 7, 1, 2, 3, 4];
 
 /// TLS client that only trusts the certificate of this server.
-pub fn tls() -> MakeRustlsConnect {
+pub fn client_tls() -> MakeRustlsConnect {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from(CERTIFICATE)).unwrap();
     let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
