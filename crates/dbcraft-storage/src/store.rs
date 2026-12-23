@@ -14,6 +14,9 @@ use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 /// Older entries are pruned: history is a convenience, not an ever-growing log on disk.
 const MAX_HISTORY_ENTRIES: i64 = 5_000;
 
+/// Folder for the local data instead of the user's one: portable installs and measurements.
+const DATA_DIR_VAR: &str = "DBCRAFT_DATA_DIR";
+
 /// Bumped when existing local databases need a one-off data migration.
 const SCHEMA_VERSION: i64 = 1;
 
@@ -26,15 +29,13 @@ pub struct AppStore {
 }
 
 impl AppStore {
-    /// Opens (or creates) the default local database inside the OS user data directory
-    /// and pairs it with the native OS keyring.
+    /// Opens (or creates) the default local database inside the OS user data directory, or in
+    /// `DBCRAFT_DATA_DIR` if set, and pairs it with the native OS keyring.
     pub fn open_default() -> Result<Self, StorageError> {
-        let dirs = ProjectDirs::from("io", "dbcraft", "db-craft")
-            .ok_or(StorageError::DataDirUnavailable)?;
-        let data_dir = dirs.data_local_dir();
-        std::fs::create_dir_all(data_dir)?;
+        let data_dir = data_dir(std::env::var_os(DATA_DIR_VAR))?;
+        std::fs::create_dir_all(&data_dir)?;
         let db_path = data_dir.join("dbcraft.sqlite");
-        restrict_to_current_user(data_dir, &db_path)?;
+        restrict_to_current_user(&data_dir, &db_path)?;
         Self::open_at_path(&db_path, Arc::new(KeyringSecretStore::new()))
     }
 
@@ -479,6 +480,15 @@ impl AppStore {
     }
 }
 
+fn data_dir(custom: Option<std::ffi::OsString>) -> Result<PathBuf, StorageError> {
+    if let Some(dir) = custom.filter(|dir| !dir.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    ProjectDirs::from("io", "dbcraft", "db-craft")
+        .map(|dirs| dirs.data_local_dir().to_path_buf())
+        .ok_or(StorageError::DataDirUnavailable)
+}
+
 /// Local data holds hostnames, users and SQL history: other accounts must not read it.
 /// On Windows the per-user profile already enforces this through its ACL.
 #[cfg(unix)]
@@ -516,6 +526,15 @@ fn str_to_engine(raw: &str) -> Result<EngineKind, StorageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_custom_data_folder_replaces_the_default_one() {
+        assert_eq!(
+            data_dir(Some("otra/carpeta".into())).unwrap(),
+            PathBuf::from("otra/carpeta")
+        );
+        assert_eq!(data_dir(Some("".into())).unwrap(), data_dir(None).unwrap());
+    }
 
     #[test]
     fn saves_connections_without_plaintext_passwords_and_resolves_from_secret_store() {

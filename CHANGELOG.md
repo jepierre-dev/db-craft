@@ -23,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Ctrl+Shift+Enter` runs the whole script; `Ctrl+Tab` and `Ctrl+Shift+Tab` switch consoles.
 - Confirmation before statements that can destroy data and before discarding unsaved work.
 - Keyboard navigation in the command palette and in the results grid.
+- `DBCRAFT_DATA_DIR` keeps the local data in another folder, for example for a portable install.
+- `scripts/measure.ps1` measures size, startup, memory and idle CPU. Results in `docs/PERFORMANCE.md`.
 - Spreadsheet-safe CSV export, notifications, persistent preferences and a 10 s connection timeout.
 
 ### Changed
