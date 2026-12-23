@@ -241,7 +241,6 @@ fn handle_execute(
 
     let columns: Vec<ColumnMeta> = stmt
         .columns()
-        .iter()
         .map(|col| ColumnMeta {
             name: col.name().to_string(),
             data_type: col.decl_type().unwrap_or_default().to_string(),
