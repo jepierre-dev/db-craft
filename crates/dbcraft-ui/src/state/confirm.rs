@@ -8,6 +8,8 @@ pub enum ConfirmedAction {
         statements: Vec<String>,
     },
     CloseTab(Uuid),
+    /// Writes the console over a file that another program has changed.
+    OverwriteFile(Uuid),
     Connect(Box<ConnectionConfig>),
     Disconnect,
     DeleteConnection(Uuid),

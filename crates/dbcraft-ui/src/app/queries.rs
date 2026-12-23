@@ -3,6 +3,7 @@ use std::time::Instant;
 use dbcraft_core::{assess_risk, build_explain_sql, ObjectKind, ObjectPath};
 use uuid::Uuid;
 
+use crate::app::editing::place_cursor;
 use crate::app::DbCraftApp;
 use crate::runtime::UiCommand;
 use crate::state::{BottomTab, Confirmation, ConfirmedAction, ConnectionRef, Level, Run, RunScope};
@@ -21,7 +22,7 @@ impl DbCraftApp {
                 .notify(Level::Info, "No hay ninguna sentencia SQL que ejecutar.");
             return;
         }
-        self.request_run(id, statements);
+        self.run_with_parameters(id, statements);
     }
 
     pub(crate) fn explain_active_tab(&mut self) {
@@ -34,7 +35,7 @@ impl DbCraftApp {
         };
         let id = tab.id;
         if let Some(sql) = tab.statements_to_run(RunScope::Current).first() {
-            self.request_run(id, vec![build_explain_sql(engine, sql)]);
+            self.run_with_parameters(id, vec![build_explain_sql(engine, sql)]);
         }
     }
 
@@ -69,6 +70,7 @@ impl DbCraftApp {
     pub(crate) fn insert_text_into_editor(&mut self, snippet: &str) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
             tab.insert_at_cursor(snippet);
+            place_cursor(&self.ctx, tab);
         }
     }
 
@@ -80,7 +82,7 @@ impl DbCraftApp {
     }
 
     /// Runs statements, stopping to ask when they destroy data or discard the draft.
-    fn request_run(&mut self, tab_id: Uuid, statements: Vec<String>) {
+    pub(super) fn request_run(&mut self, tab_id: Uuid, statements: Vec<String>) {
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
             return;
         };
@@ -158,6 +160,7 @@ impl DbCraftApp {
         let run_id = self.next_run_id;
         self.next_run_id += 1;
 
+        tab.connection_id = Some(active.config.id);
         tab.queue = queue;
         tab.last_error = None;
         tab.changes.clear();

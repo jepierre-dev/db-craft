@@ -1,8 +1,12 @@
 use uuid::Uuid;
 
+use crate::app::editing::forget_editor;
 use crate::app::DbCraftApp;
 use crate::runtime::UiCommand;
 use crate::state::{Confirmation, ConfirmedAction, QueryTab};
+
+/// Closed consoles that can be reopened, in memory only.
+const MAX_CLOSED_TABS: usize = 20;
 
 impl DbCraftApp {
     pub(crate) fn active_tab(&self) -> Option<&QueryTab> {
@@ -28,6 +32,7 @@ impl DbCraftApp {
             let previous = &self.tabs[self.active_tab_idx];
             let mut tab = QueryTab::new(title.unwrap_or_else(|| previous.title.clone()), sql);
             tab.id = previous.id;
+            forget_editor(&self.ctx, tab.id);
             self.tabs[self.active_tab_idx] = tab;
         } else {
             let title = title.unwrap_or_else(|| {
@@ -48,7 +53,13 @@ impl DbCraftApp {
         let Some(tab) = self.tabs.get(idx) else {
             return;
         };
-        let reasons = tab.unsaved_work();
+        let mut reasons = tab.unsaved_work();
+        if tab.modified {
+            reasons.push(format!(
+                "«{}» tiene cambios sin guardar en su archivo.",
+                tab.title
+            ));
+        }
         if reasons.is_empty() {
             self.close_tab(tab.id);
             return;
@@ -69,7 +80,14 @@ impl DbCraftApp {
         if self.tabs.len() <= 1 {
             return;
         }
-        self.tabs.remove(idx);
+        let closed = self.tabs.remove(idx);
+        if closed.has_content() {
+            if self.closed_tabs.len() == MAX_CLOSED_TABS {
+                self.closed_tabs.remove(0);
+            }
+            self.closed_tabs.push(closed.to_saved());
+        }
+        forget_editor(&self.ctx, id);
         self.worker.send(UiCommand::CloseTab { tab_id: id });
         // Closing a tab on the left must not change which one the user is looking at.
         let active = if idx < self.active_tab_idx {
@@ -80,7 +98,15 @@ impl DbCraftApp {
         self.activate_tab(active);
     }
 
-    fn push_tab(&mut self, tab: QueryTab) {
+    /// Brings back the last closed console with its text, without its results nor its session.
+    pub(crate) fn reopen_closed_tab(&mut self) {
+        if let Some(saved) = self.closed_tabs.pop() {
+            self.push_tab(QueryTab::restored(saved));
+            self.focus_active_editor();
+        }
+    }
+
+    pub(super) fn push_tab(&mut self, tab: QueryTab) {
         self.tabs.push(tab);
         self.activate_tab(self.tabs.len() - 1);
     }

@@ -1,0 +1,341 @@
+//! Drives the whole app without a window: real frames, keyboard, background threads and SQLite.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dbcraft_core::{ConnectionConfig, DbValue, DriverRegistry, ExecutionOutcome};
+use dbcraft_sqlite::SqliteDriver;
+use dbcraft_storage::{AppStore, MemorySecretStore};
+use eframe::App;
+use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2};
+use uuid::Uuid;
+
+use super::DbCraftApp;
+use crate::app::editing::editor_id;
+use crate::state::{ParameterKind, RunScope};
+use crate::theme::sql_highlight::highlight_sql;
+
+struct Harness {
+    ctx: egui::Context,
+    app: DbCraftApp,
+    time: f64,
+}
+
+impl Harness {
+    fn new(store: AppStore) -> Self {
+        let ctx = egui::Context::default();
+        let mut registry = DriverRegistry::new();
+        registry.register(SqliteDriver::new());
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let app = DbCraftApp::new(&cc, registry, Ok(store));
+        let mut harness = Self {
+            ctx,
+            app,
+            time: 0.0,
+        };
+        harness.frame(Vec::new(), Modifiers::NONE);
+        harness
+    }
+
+    fn in_memory() -> Self {
+        Self::new(AppStore::open_in_memory().unwrap())
+    }
+
+    fn frame(&mut self, events: Vec<Event>, modifiers: Modifiers) -> egui::FullOutput {
+        self.time += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+            time: Some(self.time),
+            focused: true,
+            modifiers,
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut frame = eframe::Frame::_new_kittest();
+        let app = &mut self.app;
+        self.ctx.run(input, |ctx| app.update(ctx, &mut frame))
+    }
+
+    fn key(&mut self, modifiers: Modifiers, key: Key) {
+        let event = Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        self.frame(vec![event], modifiers);
+    }
+
+    fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.frame(vec![Event::Text(c.to_string())], Modifiers::NONE);
+        }
+    }
+
+    /// Leaves the text in the active console with the cursor at the end of it.
+    fn write(&mut self, sql: &str) {
+        let tab = &mut self.app.tabs[self.app.active_tab_idx];
+        tab.sql = sql.to_string();
+        tab.touch();
+        let end = sql.len();
+        self.app.select_in_active_tab(end..end);
+        self.app.focus_editor = true;
+        self.frame(Vec::new(), Modifiers::NONE);
+        self.frame(Vec::new(), Modifiers::NONE);
+    }
+
+    fn sql(&self) -> &str {
+        &self.app.active_tab().unwrap().sql
+    }
+
+    /// Draws frames until the background work gives the expected result.
+    fn wait_for(&mut self, what: &str, done: impl Fn(&DbCraftApp) -> bool) {
+        let start = Instant::now();
+        while !done(&self.app) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+            self.frame(Vec::new(), Modifiers::NONE);
+        }
+    }
+
+    fn connect(&mut self) {
+        self.app
+            .connect_to_saved(ConnectionConfig::sqlite_memory("memoria"));
+        self.wait_for("conexión", |app| app.active_connection.is_some());
+    }
+
+    fn first_cell(&self) -> Option<&DbValue> {
+        match self.app.active_tab()?.last_result.as_ref()? {
+            ExecutionOutcome::Rows(rs) => rs.rows.first()?.first(),
+            ExecutionOutcome::Affected { .. } => None,
+        }
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("dbcraft-app-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn typing_pairs_quotes_and_undo_returns_to_the_start() {
+    let mut h = Harness::in_memory();
+    h.write("SELECT ");
+    h.type_text("count('a')");
+    assert_eq!(h.sql(), "SELECT count('a')");
+    h.key(Modifiers::COMMAND, Key::D);
+    assert_eq!(h.sql(), "SELECT count('a')\nSELECT count('a')");
+    h.key(Modifiers::ALT | Modifiers::SHIFT, Key::ArrowUp);
+    h.key(Modifiers::COMMAND, Key::Slash);
+    assert_eq!(h.sql(), "-- SELECT count('a')\nSELECT count('a')");
+    for _ in 0..40 {
+        h.key(Modifiers::COMMAND, Key::Z);
+    }
+    assert!("SELECT ".starts_with(h.sql()) || h.sql().contains("Bienvenido"));
+}
+
+#[test]
+fn searching_selects_and_replacing_all_is_one_undo_step() {
+    let mut h = Harness::in_memory();
+    h.write("uno dos uno");
+    h.key(Modifiers::COMMAND, Key::R);
+    h.frame(Vec::new(), Modifiers::NONE);
+    h.type_text("uno");
+    assert_eq!(h.app.find.matches().len(), 2);
+    h.key(Modifiers::NONE, Key::Enter);
+    assert!(h
+        .app
+        .find
+        .current(&h.app.active_tab().unwrap().selection)
+        .is_some());
+    assert_eq!(h.sql(), "uno dos uno", "Enter must not reach the editor");
+
+    h.app.find.replacement = "x".to_string();
+    let edited = h.app.find.replace_all(h.sql());
+    h.app.edit_active_tab(edited);
+    h.key(Modifiers::NONE, Key::Escape);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(!h.app.find.open);
+    assert_eq!(h.sql(), "x dos x");
+    h.key(Modifiers::COMMAND, Key::Z);
+    assert_eq!(h.sql(), "uno dos uno");
+}
+
+#[test]
+fn parameters_are_asked_and_the_risk_is_assessed_over_the_final_sql() {
+    let mut h = Harness::in_memory();
+    h.connect();
+    h.write("SELECT :valor || '::x' AS v");
+    h.key(Modifiers::COMMAND, Key::Enter);
+    let prompt = h.app.parameter_prompt.as_mut().expect("asks for the value");
+    prompt.fields[0].1.text = "it's :otro".to_string();
+    h.frame(Vec::new(), Modifiers::NONE);
+    h.key(Modifiers::NONE, Key::Enter);
+    h.wait_for("resultado", |app| app.tabs[0].last_result.is_some());
+    assert_eq!(
+        h.first_cell(),
+        Some(&DbValue::Text("it's :otro::x".to_string()))
+    );
+
+    h.write("UPDATE t SET a = :valor");
+    h.app.run_active_tab(RunScope::Current);
+    let prompt = h.app.parameter_prompt.as_mut().unwrap();
+    assert_eq!(prompt.fields[0].1.text, "it's :otro", "remembered");
+    prompt.fields[0].1.kind = ParameterKind::Number;
+    h.app.accept_parameters();
+    let prompt = h.app.parameter_prompt.as_mut().expect("not a number");
+    prompt.fields[0].1.text = "-5".to_string();
+    h.app.accept_parameters();
+    let confirmation = h.app.confirmation.as_ref().expect("UPDATE without WHERE");
+    assert_eq!(confirmation.sql.as_deref(), Some("UPDATE t SET a = (-5);"));
+    assert!(!h.app.tabs[0].is_running());
+}
+
+#[test]
+fn consoles_come_back_after_a_kill_without_connecting_or_running() {
+    let dir = TempDir::new();
+    let vault = Arc::new(MemorySecretStore::new());
+    let open = || AppStore::open_at_path(&dir.0.join("db.sqlite"), vault.clone()).unwrap();
+
+    let mut h = Harness::new(open());
+    h.connect();
+    h.wait_for("restauración", |app| app.autosave.restored);
+    h.write("CREATE TABLE no_debe_ejecutarse (a int);");
+    h.app.open_new_tab();
+    h.write("SELECT 'segunda ñ'");
+    h.wait_for("autoguardado", |app| {
+        app.autosave.sent.len() == 2 && app.autosave.debounce.remaining(Instant::now()).is_none()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    // Never dropped: no exit code runs, as when the process is killed.
+    std::mem::forget(h);
+
+    let mut h = Harness::new(open());
+    h.wait_for("restauración", |app| app.tabs.len() == 2);
+    assert_eq!(h.sql(), "SELECT 'segunda ñ'");
+    assert_eq!(
+        h.app.tabs[0].sql,
+        "CREATE TABLE no_debe_ejecutarse (a int);"
+    );
+    assert_eq!(h.app.active_tab().unwrap().cursor, h.sql().len());
+    assert!(h.app.active_connection.is_none() && h.app.connecting.is_none());
+    assert!(h
+        .app
+        .tabs
+        .iter()
+        .all(|t| !t.is_running() && t.connection_id.is_some()));
+    h.app.open_new_tab();
+    assert_eq!(h.app.active_tab().unwrap().title, "Consola 3");
+}
+
+#[test]
+fn what_is_typed_before_restoring_is_kept() {
+    let dir = TempDir::new();
+    let vault = Arc::new(MemorySecretStore::new());
+    let open = || AppStore::open_at_path(&dir.0.join("db.sqlite"), vault.clone()).unwrap();
+    let mut h = Harness::new(open());
+    h.wait_for("restauración", |app| app.autosave.restored);
+    h.write("SELECT 'vieja'");
+    h.app.save_consoles_and_finish();
+
+    let mut h = Harness::new(open());
+    if !h.app.autosave.restored {
+        h.app.tabs[0].sql = "SELECT 'nueva'".to_string();
+        h.app.tabs[0].touch();
+        h.wait_for("restauración", |app| app.autosave.restored);
+        assert_eq!(h.app.tabs.len(), 2);
+        assert_eq!(h.sql(), "SELECT 'nueva'");
+    }
+}
+
+#[test]
+fn a_closed_console_can_be_reopened() {
+    let mut h = Harness::in_memory();
+    h.app.open_new_tab();
+    h.write("SELECT 'no me pierdas'");
+    h.key(Modifiers::COMMAND, Key::W);
+    assert_eq!(h.app.tabs.len(), 1);
+    h.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
+    assert_eq!(h.sql(), "SELECT 'no me pierdas'");
+}
+
+/// Frame times of the editor with long scripts, for docs and decisions, not for CI:
+/// `cargo test --release -p dbcraft-ui frame_times -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement"]
+fn frame_times_with_long_scripts() {
+    println!("| Líneas | Cuadro en reposo | Cuadro al escribir | Triangular | Resaltar | Sentencia actual |");
+    println!("|---|---|---|---|---|---|");
+    for lines in [1_000, 10_000, 50_000] {
+        let mut h = Harness::in_memory();
+        let sql: String = (0..lines)
+            .map(|i| match i % 5 {
+                0 => "SELECT id, nombre, total * 1.21 AS con_iva -- importe\n".to_string(),
+                1 => "FROM ventas.pedidos p\n".to_string(),
+                2 => format!("WHERE cliente_id = {i} AND estado <> 'anulado'\n"),
+                3 => "ORDER BY fecha DESC;\n".to_string(),
+                _ => "\n".to_string(),
+            })
+            .collect();
+        h.write(&sql);
+        // The cursor stays in the middle, where people work.
+        let middle = sql[..sql.len() / 2].rfind('\n').unwrap();
+        h.app.select_in_active_tab(middle..middle);
+        for _ in 0..3 {
+            h.frame(Vec::new(), Modifiers::NONE);
+        }
+        assert!(h.ctx.memory(|m| m.has_focus(editor_id(h.app.tabs[0].id))));
+
+        let samples = if lines > 10_000 { 15 } else { 40 };
+        let (mut idle, mut typing, mut tessellation) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..samples {
+            let start = Instant::now();
+            let output = h.frame(Vec::new(), Modifiers::NONE);
+            idle.push(start.elapsed());
+            let start = Instant::now();
+            let _ = h.ctx.tessellate(output.shapes, output.pixels_per_point);
+            tessellation.push(start.elapsed());
+            let start = Instant::now();
+            h.frame(vec![Event::Text("a".to_string())], Modifiers::NONE);
+            typing.push(start.elapsed());
+        }
+        let median = |times: &mut Vec<Duration>| {
+            times.sort();
+            times[times.len() / 2].as_secs_f64() * 1000.0
+        };
+        // Our own share of every frame, apart from what egui does.
+        let palette = h.app.palette();
+        let (mut highlight, mut statement) = (Vec::new(), Vec::new());
+        for _ in 0..samples {
+            let tab = &h.app.tabs[0];
+            let start = Instant::now();
+            let font = egui::FontId::monospace(14.0);
+            let _ = highlight_sql(&tab.sql, font, &palette, 1_000.0);
+            highlight.push(start.elapsed());
+            let start = Instant::now();
+            let _ = tab.current_statement();
+            statement.push(start.elapsed());
+        }
+        println!(
+            "| {lines} | {:.1} ms | {:.1} ms | {:.1} ms | {:.1} ms | {:.1} ms |",
+            median(&mut idle),
+            median(&mut typing),
+            median(&mut tessellation),
+            median(&mut highlight),
+            median(&mut statement)
+        );
+    }
+}

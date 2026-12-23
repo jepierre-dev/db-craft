@@ -128,6 +128,7 @@ impl DbCraftApp {
                 result,
                 tx_state,
             } => self.finish_row_edits(run_id, result, tx_state),
+            AppEvent::SqlFile(event) => self.handle_file_event(event),
             AppEvent::Notice { level, text } => self.messages.notify(level, text),
         }
     }

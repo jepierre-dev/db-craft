@@ -1,19 +1,27 @@
 mod connections;
+mod consoles;
+pub(crate) mod editing;
 mod events;
+mod files;
+mod parameters;
 mod queries;
 mod shortcuts;
 mod tabs;
+#[cfg(test)]
+mod tests;
 mod window;
 
 use std::collections::{HashMap, HashSet};
 
 use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, MetadataNode, ObjectPath};
 use dbcraft_core::{ServerInfo, TableDetails};
-use dbcraft_storage::{AppStore, QueryHistoryEntry, StorageError};
+use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
 
+use crate::app::consoles::Autosave;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::{
-    BottomTab, Confirmation, ConnectionForm, Level, MessageLog, QueryTab, DEFAULT_SQL,
+    BottomTab, Confirmation, ConnectionForm, FindBar, Level, MessageLog, ParameterEntry,
+    ParameterPrompt, QueryTab, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -26,6 +34,7 @@ pub struct ActiveConnection {
 }
 
 pub struct DbCraftApp {
+    pub(crate) ctx: egui::Context,
     pub(crate) registry: DriverRegistry,
     pub(crate) worker: BackendWorker,
     pub(crate) store: Option<AppStore>,
@@ -47,6 +56,11 @@ pub struct DbCraftApp {
     pub(crate) reveal_active_tab: bool,
     /// Gives the keyboard to the active editor on the next frame.
     pub(crate) focus_editor: bool,
+    /// Scrolls the active editor to its cursor on the next frame.
+    pub(crate) reveal_cursor: bool,
+    pub(crate) find: FindBar,
+    pub(crate) closed_tabs: Vec<SavedConsole>,
+    autosave: Autosave,
     pub(crate) next_tab_number: usize,
     pub(crate) next_run_id: u64,
     pub(crate) max_rows: usize,
@@ -65,6 +79,9 @@ pub struct DbCraftApp {
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
     pub(crate) confirmation: Option<Confirmation>,
+    pub(crate) parameter_prompt: Option<ParameterPrompt>,
+    /// Last value given to each parameter. Never written to disk.
+    pub(crate) parameter_memory: HashMap<String, ParameterEntry>,
     pub(crate) command_palette_open: bool,
     pub(crate) command_palette_query: String,
     pub(crate) command_palette_selected: usize,
@@ -102,7 +119,8 @@ impl DbCraftApp {
                     Level::Warning,
                     format!(
                         "No se pudo abrir el almacenamiento local ({err}). \
-                         Las conexiones y el historial no se guardarán en esta sesión."
+                         Las conexiones, las consolas y el historial no se guardarán en \
+                         esta sesión."
                     ),
                 );
                 None
@@ -151,8 +169,10 @@ impl DbCraftApp {
             .filter(|v| views::console_toolbar::ROW_LIMITS.contains(v))
             .unwrap_or(1_000);
         theme::apply_theme(&cc.egui_ctx, theme_mode);
+        let autosave = Autosave::start(store.as_ref(), &cc.egui_ctx, &mut messages);
 
         Self {
+            ctx: cc.egui_ctx.clone(),
             worker: BackendWorker::start(cc.egui_ctx.clone(), registry.clone()),
             registry,
             store,
@@ -169,6 +189,10 @@ impl DbCraftApp {
             active_tab_idx: 0,
             reveal_active_tab: false,
             focus_editor: false,
+            reveal_cursor: false,
+            find: FindBar::default(),
+            closed_tabs: Vec::new(),
+            autosave,
             next_tab_number: 2,
             next_run_id: 1,
             max_rows,
@@ -181,6 +205,8 @@ impl DbCraftApp {
             structure_error: None,
             conn_form: ConnectionForm::default(),
             confirmation: None,
+            parameter_prompt: None,
+            parameter_memory: HashMap::new(),
             command_palette_open: false,
             command_palette_query: String::new(),
             command_palette_selected: 0,
@@ -228,6 +254,7 @@ impl DbCraftApp {
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
         self.confirmation.is_some()
+            || self.parameter_prompt.is_some()
             || self.conn_form.open
             || self.command_palette_open
             || self
@@ -258,6 +285,7 @@ impl DbCraftApp {
 impl eframe::App for DbCraftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events();
+        self.process_console_events();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);
         self.handle_shortcuts(ctx);
@@ -272,7 +300,13 @@ impl eframe::App for DbCraftApp {
         views::connection_modal::render_connection_modal(self, ctx);
         views::diff_modal::render_diff_modal(self, ctx);
         views::command_palette::render_command_palette(self, ctx);
+        views::parameter_dialog::render_parameter_dialog(self, ctx);
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         views::toasts::render_toasts(self, ctx);
+        self.autosave_consoles();
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_consoles_and_finish();
     }
 }
