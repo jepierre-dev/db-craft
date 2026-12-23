@@ -57,6 +57,22 @@ fn saved_positions_are_restored_and_the_rest_keeps_the_automatic_place() {
 }
 
 #[test]
+fn a_saved_position_never_hides_another_table() {
+    let graph = sample::workshop();
+    let auto = DiagramScene::build(graph.clone());
+    let mut saved = vec![None; graph.tables.len()];
+    // Right on top of the third one.
+    saved[2] = Some(auto.table_rects()[3].min);
+    let scene = DiagramScene::build_at(graph, &saved);
+    let rects = scene.table_rects();
+    assert_eq!(Some(rects[2].min), saved[2]);
+    for (i, rect) in rects.iter().enumerate() {
+        assert!(rects[..i].iter().all(|other| !other.overlaps(rect)), "{i}");
+    }
+    assert_attached(&scene);
+}
+
+#[test]
 fn updating_without_changes_leaves_everything_as_it_was() {
     let mut scene = DiagramScene::build(sample::workshop());
     scene.move_table(4, Point::new(5_000.0, -700.0));

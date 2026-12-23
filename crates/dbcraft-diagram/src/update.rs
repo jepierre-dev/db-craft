@@ -26,7 +26,34 @@ impl DiagramScene {
                 scene.move_table(table, *corner);
             }
         }
+        scene.uncover(corners);
         scene
+    }
+
+    /// The database may have grown since those positions were chosen, and the automatic layout
+    /// knows nothing about them: whatever ended up under one of those tables goes next to it.
+    fn uncover(&mut self, corners: &[Option<Point>]) {
+        let is_fixed = |table: usize| corners.get(table).is_some_and(Option::is_some);
+        let covered: Vec<usize> = (0..self.table_rects().len())
+            .filter(|&table| !is_fixed(table))
+            .filter(|&table| {
+                let rect = self.table_rects()[table];
+                let mut over = self.tables_in(rect).into_iter().filter(|&t| is_fixed(t));
+                over.any(|other| self.table_rects()[other].overlaps(&rect))
+            })
+            .collect();
+        let mut room = Room::default();
+        for (table, rect) in self.table_rects().iter().enumerate() {
+            if !covered.contains(&table) {
+                room.take(*rect);
+            }
+        }
+        for table in covered {
+            let rect = self.table_rects()[table];
+            let free = room.find(rect, Some(Side::Here(rect)));
+            room.take(free);
+            self.move_table(table, free.min);
+        }
     }
 
     /// The same diagram with another version of its graph. `previous` says which table of this
@@ -124,6 +151,8 @@ enum Side {
     Right(Rect),
     /// Of a table that references it.
     Left(Rect),
+    /// As close as possible to where it is.
+    Here(Rect),
 }
 
 fn neighbour(graph: &DiagramGraph, table: usize, tables: &[Option<Rect>]) -> Option<Side> {
@@ -184,6 +213,7 @@ impl Room {
         if let Some(side) = near {
             let (start, top, step) = match side {
                 Side::Right(r) => (r.max.x + SIDE_GAP, r.min.y, width + SIDE_GAP),
+                Side::Here(r) => (r.min.x, r.min.y, width + SIDE_GAP),
                 Side::Left(r) => (r.min.x - SIDE_GAP - width, r.min.y, -width - SIDE_GAP),
             };
             for column in 0..COLUMNS {
