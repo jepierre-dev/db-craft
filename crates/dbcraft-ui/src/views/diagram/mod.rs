@@ -77,6 +77,7 @@ pub fn handle_shortcuts(app: &mut DbCraftApp, ctx: &egui::Context) {
 }
 
 pub fn render_diagram_view(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
+    app.show_late_read();
     let can_refresh = app.can_refresh_diagram();
     let target = app.migration_target();
     let Some(diagram) = visible_diagram(app) else {

@@ -9,7 +9,7 @@ use dbcraft_design::Edit;
 use super::super::diagrams::tests::{answer, app, arranged};
 use super::*;
 use crate::runtime::DesignEvent;
-use crate::state::{DiagramSource, Review};
+use crate::state::{DiagramRead, DiagramSource, Draft, Field, Review};
 
 fn column(name: &str) -> Column {
     Column {
@@ -104,15 +104,18 @@ fn nothing_is_applied_until_every_loss_is_accepted() {
 fn production_and_read_only_connections_only_get_the_script() {
     let (mut app, _) = reviewing();
     accept_all(&mut app);
-    let config = &mut app.active_connection.as_mut().unwrap().config;
+    let mut config = app.active_connection.as_ref().unwrap().config.clone();
     config.color_tag = Some("prod".into());
+    app.save_connection_entry(&config);
     assert!(app.migration_target().refusal.is_some());
     app.apply_design();
     assert_eq!(applying(&app), None);
 
-    let config = &mut app.active_connection.as_mut().unwrap().config;
-    config.color_tag = None;
+    let (mut app, _) = reviewing();
+    accept_all(&mut app);
+    let mut config = app.active_connection.as_ref().unwrap().config.clone();
     config.read_only = true;
+    app.save_connection_entry(&config);
     app.apply_design();
     assert_eq!(applying(&app), None);
 }
@@ -262,4 +265,102 @@ fn refreshing_asks_what_to_do_with_the_changes() {
     app.refresh_without_changes();
     answer(&mut app, 1, database());
     assert!(!arranged(&mut app).has_unapplied_changes());
+}
+
+/// The database with one more table.
+fn changed() -> DiagramSource {
+    let mut model = database().model.unwrap().as_ref().clone();
+    let mut table = model.tables[0].clone();
+    table.id = ObjectId::from_name("otra");
+    table.name = QualifiedName::new("main", "otra");
+    model.tables.push(table);
+    DiagramSource::from_model(model)
+}
+
+fn read(app: &mut DbCraftApp, answer: DiagramRead) {
+    let read_id = app.diagram.as_ref().unwrap().reading.unwrap();
+    app.finish_diagram_read(1, read_id, Ok(answer));
+}
+
+/// The app showing what was in memory while the database is still being asked.
+fn showing_what_was_kept() -> (DbCraftApp, egui::Context) {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    let kept = DiagramRead::Kept {
+        source: database(),
+        age: Duration::from_secs(180),
+    };
+    read(&mut app, kept);
+    arranged(&mut app);
+    (app, ctx)
+}
+
+fn tables(app: &DbCraftApp) -> usize {
+    let source = app.diagram.as_ref().unwrap().source.as_ref();
+    source.unwrap().keys.len()
+}
+
+#[test]
+fn what_was_kept_is_shown_with_its_age_until_the_database_answers() {
+    let (mut app, _) = showing_what_was_kept();
+    let diagram = app.diagram.as_ref().unwrap();
+    assert!(diagram.reading.is_some());
+    assert!(diagram.read_at.unwrap().elapsed() >= Duration::from_secs(180));
+    read(&mut app, DiagramRead::Unchanged);
+    let diagram = app.diagram.as_ref().unwrap();
+    assert!(diagram.reading.is_none() && !diagram.is_arranging());
+    assert!(diagram.read_at.unwrap().elapsed() < Duration::from_secs(60));
+
+    let (mut app, _) = showing_what_was_kept();
+    read(&mut app, DiagramRead::Changed(changed()));
+    assert_eq!(tables(&app), 2);
+}
+
+#[test]
+fn a_failed_check_leaves_what_was_kept_in_view() {
+    let (mut app, _) = showing_what_was_kept();
+    let read_id = app.diagram.as_ref().unwrap().reading.unwrap();
+    app.finish_diagram_read(1, read_id, Err("se cayó".into()));
+    let diagram = app.diagram.as_ref().unwrap();
+    assert!(diagram.error.is_none() && diagram.scene.is_some());
+    assert!(diagram.read_at.unwrap().elapsed() >= Duration::from_secs(180));
+}
+
+#[test]
+fn changes_made_over_what_was_kept_go_on_over_what_is_read() {
+    let (mut app, _) = showing_what_was_kept();
+    app.start_design();
+    let drop = Edit::DropColumn(ObjectId::from_name("notas/texto"));
+    app.diagram.as_mut().unwrap().edit(&drop).unwrap();
+    read(&mut app, DiagramRead::Changed(changed()));
+    let diagram = arranged(&mut app);
+    assert!(diagram.has_unapplied_changes());
+    assert_eq!(tables(&app), 2);
+}
+
+#[test]
+fn a_new_version_waits_for_what_is_being_typed_and_for_the_plan_in_view() {
+    let (mut app, _) = showing_what_was_kept();
+    app.start_design();
+    let diagram = app.diagram.as_mut().unwrap();
+    let field = Field::TableName(ObjectId::from_name("notas"));
+    let editing = diagram.editing.as_mut().unwrap();
+    editing.draft = Some(Draft {
+        field,
+        text: "apun".into(),
+    });
+    read(&mut app, DiagramRead::Changed(changed()));
+    app.show_late_read();
+    assert!(app.diagram.as_ref().unwrap().has_late_read());
+    assert_eq!(tables(&app), 1);
+    // The name is finished, and its plan comes into view.
+    let diagram = app.diagram.as_mut().unwrap();
+    diagram.start_review();
+    app.show_late_read();
+    assert!(app.diagram.as_ref().unwrap().has_late_read());
+    app.close_review();
+    app.show_late_read();
+    let diagram = arranged(&mut app);
+    assert!(!diagram.has_late_read() && diagram.has_unapplied_changes());
+    assert_eq!(tables(&app), 2);
 }

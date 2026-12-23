@@ -4,6 +4,7 @@ mod schema_read;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use dbcraft_core::services::SchemaCache;
 use dbcraft_core::{
     CancelHandle, ConnectionConfig, DatabaseSession, DbError, DriverRegistry, MetadataNode,
     ObjectPath, TableDetails,
@@ -26,6 +27,8 @@ struct State {
     running: HashMap<Uuid, usize>,
     closed_tabs: HashSet<Uuid>,
     schema_reads: schema_read::SchemaReads,
+    /// Of this connection only.
+    schema: Arc<SchemaCache>,
 }
 
 impl State {
@@ -44,6 +47,7 @@ impl State {
         self.config = None;
         self.explorer = None;
         self.schema_reads.cancel_all();
+        self.schema = Arc::default();
         let running = std::mem::take(&mut self.running);
         self.tabs
             .drain()

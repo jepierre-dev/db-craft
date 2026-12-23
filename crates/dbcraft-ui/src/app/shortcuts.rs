@@ -73,6 +73,10 @@ impl DbCraftApp {
         if self.close_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
+        // What is being typed in the diagram is a change too.
+        if let Some(diagram) = &mut self.diagram {
+            diagram.finish_draft();
+        }
         let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
         reasons.extend(self.design_lost_on_exit());
         reasons.extend(self.text_lost_on_exit());

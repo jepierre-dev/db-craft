@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dbcraft_core::domain::schema::{MigrationError, ObjectId};
+use dbcraft_core::services::SchemaCache;
 use dbcraft_core::{DatabaseSession, DbError, DbValue, ExecutionOutcome, QueryOptions};
 use dbcraft_schema::{apply_migration, Migration, MigrationResult};
 use tokio::sync::Mutex;
@@ -112,7 +113,18 @@ impl Sessions {
         }
         .await;
         self.forget_work(work_id).await;
+        // What was in memory is from before, and showing it even for a moment would confuse.
+        if !matches!(result, Err(MigrationError::Rejected(_))) {
+            if let Ok(cache) = self.cache_of(epoch).await {
+                cache.clear();
+            }
+        }
         result
+    }
+
+    async fn cache_of(&self, epoch: Epoch) -> Result<Arc<SchemaCache>, DbError> {
+        let state = self.state.lock().await;
+        state.check(epoch).map(|_| Arc::clone(&state.schema))
     }
 
     /// The work says on its own how it ended.

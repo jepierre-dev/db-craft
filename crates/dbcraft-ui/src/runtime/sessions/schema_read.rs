@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dbcraft_core::domain::schema::SchemaModel;
-use dbcraft_core::DbError;
+use dbcraft_core::services::{CachedSchema, Refresh, SchemaCache};
+use dbcraft_core::{DatabaseSession, DbError, TxState};
 use tokio::sync::{Mutex, Notify};
 
 use super::{no_connection, Cancel, Sessions};
@@ -87,8 +88,20 @@ impl SchemaReads {
 }
 
 impl Sessions {
-    /// Reads the structure of the whole database. `read_id` is only to be able to cancel it.
-    pub async fn read_schema(&self, epoch: Epoch, read_id: u64) -> Result<SchemaModel, DbError> {
+    /// The last structure read through this connection, without asking the database.
+    pub async fn kept_schema(&self, epoch: Epoch) -> Option<CachedSchema> {
+        let state = self.state.lock().await;
+        state.check(epoch).ok()?;
+        state.schema.get()
+    }
+
+    /// The structure of the whole database, which is only read if it has changed. `read_id` is
+    /// only to be able to cancel it.
+    pub async fn read_schema(
+        &self,
+        epoch: Epoch,
+        read_id: u64,
+    ) -> Result<Arc<SchemaModel>, DbError> {
         let read = self.register(epoch, read_id).await?;
         let mut result = self.read_once(epoch, &read).await;
         if let Err(DbError::Connection(_)) = result {
@@ -129,11 +142,12 @@ impl Sessions {
         }
     }
 
-    async fn read_once(&self, epoch: Epoch, read: &Read) -> Result<SchemaModel, DbError> {
-        let (session, cancel) = {
+    async fn read_once(&self, epoch: Epoch, read: &Read) -> Result<Arc<SchemaModel>, DbError> {
+        let ((session, cancel), cache) = {
             let state = self.state.lock().await;
             state.check(epoch)?;
-            state.explorer.clone().ok_or_else(no_connection)?
+            let explorer = state.explorer.clone().ok_or_else(no_connection)?;
+            (explorer, Arc::clone(&state.schema))
         };
         let mut session = tokio::select! {
             session = session.lock() => session,
@@ -142,7 +156,7 @@ impl Sessions {
         if !read.begin(cancel).await {
             return Err(DbError::Cancelled);
         }
-        let result = session.read_schema().await;
+        let result = read_through(&cache, session.as_mut()).await;
         let mut phase = read.phase.lock().await;
         if let Phase::Over = *phase {
             return Err(DbError::Cancelled);
@@ -150,6 +164,22 @@ impl Sessions {
         *phase = Phase::Waiting;
         result
     }
+}
+
+async fn read_through(
+    cache: &SchemaCache,
+    session: &mut dyn DatabaseSession,
+) -> Result<Arc<SchemaModel>, DbError> {
+    // In memory the consoles share this session: what nobody has confirmed yet is seen, but not
+    // remembered.
+    if session.tx_state() == TxState::Idle {
+        match cache.refresh(session).await? {
+            Refresh::Unchanged(kept) | Refresh::Updated(kept) => return Ok(kept.model),
+            Refresh::TooLarge(model) => return Ok(model),
+            Refresh::InProgress => {}
+        }
+    }
+    session.read_schema().await.map(Arc::new)
 }
 
 #[cfg(test)]

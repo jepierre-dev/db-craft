@@ -1,6 +1,8 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use dbcraft_core::domain::schema::SchemaModel;
 use dbcraft_core::{
     ConnectionConfig, ExportFormat, InsertTarget, ObjectPath, PendingRows, ResultSet, Selection,
 };
@@ -42,6 +44,8 @@ pub enum UiCommand {
     ReadDiagram {
         epoch: Epoch,
         read_id: u64,
+        /// What the diagram already shows. Without it, what is in memory comes first.
+        known: Option<Arc<SchemaModel>>,
     },
     CancelDiagramRead {
         read_id: u64,

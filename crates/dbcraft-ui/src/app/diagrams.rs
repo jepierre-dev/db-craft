@@ -1,11 +1,14 @@
 use std::sync::Arc;
+use std::time::Instant;
 
 use dbcraft_diagram::{Place, Point, Rect};
 use dbcraft_storage::{DiagramPosition, StorageError};
 
 use crate::app::DbCraftApp;
 use crate::runtime::{Epoch, UiCommand};
-use crate::state::{DiagramSource, DiagramState, DiagramView, Level, RefreshPrompt, TableKey};
+use crate::state::{
+    DiagramRead, DiagramSource, DiagramState, DiagramView, Level, RefreshPrompt, TableKey,
+};
 use crate::views::database_label;
 
 const MINIMAP: &str = "diagram_minimap";
@@ -86,6 +89,7 @@ impl DbCraftApp {
         self.worker.send(UiCommand::ReadDiagram {
             epoch: active.epoch,
             read_id,
+            known: diagram.known.clone(),
         });
     }
 
@@ -106,7 +110,7 @@ impl DbCraftApp {
         &mut self,
         epoch: Epoch,
         read_id: u64,
-        result: Result<DiagramSource, String>,
+        result: Result<DiagramRead, String>,
     ) {
         let is_current = self
             .active_connection
@@ -119,25 +123,53 @@ impl DbCraftApp {
         let (true, true, Some(diagram)) = (is_current, expected, &mut self.diagram) else {
             return;
         };
+        if let Ok(DiagramRead::Kept { source, age }) = result {
+            if diagram.source.is_none() {
+                self.show_read(source, Instant::now().checked_sub(age));
+            }
+            return;
+        }
         diagram.reading = None;
-        let source = match result {
-            Ok(source) => source,
+        match result {
+            Ok(DiagramRead::Changed(source)) => self.show_read(source, Some(Instant::now())),
+            Ok(DiagramRead::Unchanged | DiagramRead::Kept { .. }) => {
+                diagram.keeps_changes = false;
+                diagram.read_at = Some(Instant::now());
+            }
             Err(err) => {
                 diagram.keeps_changes = false;
                 let text = format!("No se pudo leer la base de datos para el diagrama: {err}");
-                if diagram.scene.is_none() {
+                if diagram.source.is_none() {
                     diagram.error = Some(text.clone());
                     self.messages.log(Level::Error, text);
                 } else {
                     self.messages.notify(Level::Error, text);
                 }
-                return;
             }
-        };
+        }
+    }
 
-        let Some(source) = diagram.rebase(source) else {
+    fn show_read(&mut self, source: DiagramSource, read_at: Option<Instant>) {
+        let read_at = read_at.unwrap_or_else(Instant::now);
+        if let Some(diagram) = &mut self.diagram {
+            let source = diagram.take_read(Some((source, read_at)));
+            self.show_source(source);
+        }
+    }
+
+    /// Shows a newer version of the database that was waiting for the user.
+    pub(crate) fn show_late_read(&mut self) {
+        let late = self.diagram.as_mut().filter(|d| d.has_late_read());
+        let source = late.and_then(|d| d.take_read(None));
+        self.show_source(source);
+    }
+
+    fn show_source(&mut self, source: Option<DiagramSource>) {
+        let (Some(source), Some(diagram)) = (source, &mut self.diagram) else {
             return;
         };
+        // The user already said yes to drawing it all.
+        let any_size = diagram.is_arranging();
         let view = diagram.view.clone();
         let is_refresh = diagram.scene.is_some();
         if !diagram.receive(source) {
@@ -148,11 +180,11 @@ impl DbCraftApp {
                 );
                 self.messages.notify(Level::Warning, text);
             }
-            self.draw_diagram(false);
+            self.draw_diagram(any_size);
         } else if is_refresh {
             diagram.draw_in_place();
         } else {
-            self.draw_diagram(false);
+            self.draw_diagram(any_size);
         }
     }
 

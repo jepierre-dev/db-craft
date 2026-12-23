@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dbcraft_core::domain::schema::{
     ConstraintKind, IndexKey, ObjectId, OpaqueKind, SchemaModel, Table as ModelTable, TableOption,
@@ -74,6 +75,18 @@ pub enum UndrawnKind {
     Object(OpaqueKind),
 }
 
+/// What comes back when a database is asked for its diagram.
+pub enum DiagramRead {
+    /// What was already known of it, and since when. The real answer comes later.
+    Kept {
+        source: DiagramSource,
+        age: Duration,
+    },
+    /// It is still as the diagram knows it.
+    Unchanged,
+    Changed(DiagramSource),
+}
+
 /// A database as the diagram needs it. What cannot be drawn is written down, never dropped.
 #[derive(Clone, Debug, Default)]
 pub struct DiagramSource {
@@ -131,7 +144,8 @@ impl DiagramSource {
         source
     }
 
-    pub fn from_model(model: SchemaModel) -> Self {
+    pub fn from_model(model: impl Into<Arc<SchemaModel>>) -> Self {
+        let model = model.into();
         let mut places: HashMap<_, usize> = HashMap::new();
         for (i, table) in model.tables.iter().enumerate() {
             // While editing, one that is removed may share its name with a new one. It goes last.
@@ -201,7 +215,7 @@ impl DiagramSource {
             relations,
         };
         Self {
-            model: Some(Arc::new(model)),
+            model: Some(model),
             ..Self::new(keys, graph, undrawn)
         }
     }

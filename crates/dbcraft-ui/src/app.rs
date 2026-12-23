@@ -5,6 +5,8 @@ mod consoles;
 mod design;
 mod design_exit;
 #[cfg(test)]
+mod design_flow_tests;
+#[cfg(test)]
 mod diagram_flow_tests;
 mod diagrams;
 mod discard;
@@ -24,6 +26,7 @@ mod window;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, MetadataNode, ObjectPath};
 use dbcraft_core::{RowPool, ServerInfo, TableDetails};
 use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
@@ -42,6 +45,8 @@ pub struct ActiveConnection {
     pub epoch: Epoch,
     pub config: ConnectionConfig,
     pub info: ServerInfo,
+    /// What the engine will answer if asked to change the schema.
+    pub guard: MigrationGuard,
 }
 
 pub struct DbCraftApp {

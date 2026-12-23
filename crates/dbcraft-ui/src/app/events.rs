@@ -1,4 +1,5 @@
 use chrono::Utc;
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{leading_keywords, ExecutionOutcome, TxState};
 use dbcraft_storage::QueryHistoryEntry;
 
@@ -41,6 +42,7 @@ impl DbCraftApp {
                     .iter_mut()
                     .for_each(|t| t.detach_from_connection());
                 self.active_connection = Some(ActiveConnection {
+                    guard: MigrationGuard::open(&config),
                     epoch,
                     config,
                     info,

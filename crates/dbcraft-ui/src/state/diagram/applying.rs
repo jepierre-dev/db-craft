@@ -29,6 +29,15 @@ pub struct Outcome {
     pub rewritten: Vec<String>,
 }
 
+/// How a console keeps a database busy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Transaction,
+    Query,
+    /// The rest of the rows of a result, which nobody has asked for yet.
+    Read,
+}
+
 /// Why a plan did not end, in Spanish and ready to be shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -45,8 +54,8 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// `consoles` are the ones of this app with a transaction open.
-    pub fn new(error: MigrationError, consoles: &[String]) -> Self {
+    /// `consoles` are the ones of this app that may be in the way.
+    pub fn new(error: MigrationError, consoles: &[(String, Hold)]) -> Self {
         const NOTHING: &str = "No se cambió nada.";
         let hint = error.is_in_use().then(|| in_the_way(consoles));
         let (title, reasons, state, backups, is_stale) = match error {
@@ -103,21 +112,26 @@ impl Failure {
     }
 }
 
-fn in_the_way(consoles: &[String]) -> String {
-    match consoles {
-        [] => "Ninguna consola de DB Craft tiene una transacción abierta en esta conexión: puede \
-               ser otro programa."
-            .to_string(),
-        [one] => format!(
-            "Puede ser una consola de DB Craft: «{one}» tiene una transacción abierta. Confírmala \
-             o deshazla y vuelve a intentarlo."
-        ),
-        many => format!(
-            "Pueden ser consolas de DB Craft con una transacción abierta: «{}». Confírmalas o \
-             deshazlas y vuelve a intentarlo.",
-            many.join("», «")
-        ),
+fn in_the_way(consoles: &[(String, Hold)]) -> String {
+    if consoles.is_empty() {
+        return "Ninguna consola de DB Craft tiene nada abierto en esta conexión: puede ser otro \
+                programa."
+            .to_string();
     }
+    let consoles: Vec<String> = consoles
+        .iter()
+        .map(|(name, hold)| match hold {
+            Hold::Transaction => {
+                format!("«{name}» tiene una transacción abierta: confírmala o deshazla")
+            }
+            Hold::Query => format!("«{name}» está ejecutando una consulta: espera o cancélala"),
+            Hold::Read => format!("«{name}» tiene filas sin leer: cierra esa lectura"),
+        })
+        .collect();
+    format!(
+        "Puede ser una consola de DB Craft. {}. Después vuelve a intentarlo.",
+        consoles.join(". ")
+    )
 }
 
 fn capitalized(text: &str) -> String {
@@ -151,6 +165,7 @@ impl DiagramState {
             return Vec::new();
         };
         // Without a new reading, the design is the best that is known.
+        let was_read = result.schema.is_some();
         let schema = result.schema;
         let schema = schema.unwrap_or_else(|| editing.design.current().clone());
         let outcome = Outcome {
@@ -167,7 +182,12 @@ impl DiagramState {
             editing.restart(Design::new(schema.clone()));
             editing.outcome = Some(outcome);
         }
-        self.source = Some(Arc::new(DiagramSource::from_model(schema)));
+        let source = DiagramSource::from_model(schema);
+        self.known = source.model.clone().filter(|_| was_read);
+        self.read_at = was_read.then(Instant::now);
+        // Whatever was read before this is of no use now.
+        self.late = None;
+        self.source = Some(Arc::new(source));
         self.draw_in_place();
         moved
     }
@@ -201,12 +221,12 @@ impl DiagramState {
     /// Takes a database that has been read again. If there were changes to keep and they do not
     /// fit in it, the design stays as it was and the question comes back with the reasons.
     pub fn rebase(&mut self, source: DiagramSource) -> Option<DiagramSource> {
-        let keeps = std::mem::take(&mut self.keeps_changes);
+        self.keeps_changes = false;
         let (Some(editing), Some(model)) = (&mut self.editing, &source.model) else {
             return Some(source);
         };
         let model = model.as_ref().clone();
-        if !keeps || !editing.design.has_changes() {
+        if !editing.design.has_changes() {
             editing.restart(Design::new(model));
             return Some(source);
         }

@@ -68,10 +68,15 @@ fn a_database_in_use_names_the_console_that_may_be_in_the_way() {
         let reason = "Otro programa está usando la base y no la soltó a tiempo";
         failed(reason, "No se cambió nada")
     };
-    let hint = |consoles: &[String]| Failure::new(busy(), consoles).hint.unwrap();
-    assert!(hint(&["Consola 2".into()]).contains("«Consola 2»"));
-    let many = hint(&["Consola 1".into(), "Consola 3".into()]);
-    assert!(many.contains("«Consola 1», «Consola 3»"), "{many}");
+    let hint = |consoles: &[(String, Hold)]| Failure::new(busy(), consoles).hint.unwrap();
+    let one = hint(&[("Consola 2".into(), Hold::Transaction)]);
+    assert!(one.contains("«Consola 2» tiene una transacción"), "{one}");
+    let many = hint(&[
+        ("Consola 1".into(), Hold::Read),
+        ("Consola 3".into(), Hold::Query),
+    ]);
+    assert!(many.contains("«Consola 1» tiene filas sin leer"), "{many}");
+    assert!(many.contains("«Consola 3» está ejecutando"), "{many}");
     assert!(hint(&[]).contains("otro programa"));
 }
 

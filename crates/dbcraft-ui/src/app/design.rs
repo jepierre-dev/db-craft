@@ -11,7 +11,7 @@ use dbcraft_schema::MigrationResult;
 
 use crate::app::DbCraftApp;
 use crate::runtime::{DesignCommand, DesignEvent, UiCommand};
-use crate::state::{Applying, Failure, Level, ScriptCopy};
+use crate::state::{Applying, Failure, Hold, Level, QueryTab, ScriptCopy};
 use crate::views::database_label;
 use crate::views::diagram::Target;
 
@@ -50,11 +50,22 @@ impl DbCraftApp {
             };
         };
         let request = empty_request(active.info.engine);
-        let policy = MigrationPolicy::new(&active.config);
-        let refusal = policy.authorize(&request, TxState::Idle).err();
+        let refusal = active.guard.authorize(&request, TxState::Idle).err();
+        // The session keeps the restriction until somebody connects again.
+        let mut saved = self.saved_connections.iter();
+        let saved = saved.find(|c| c.id == active.config.id);
+        let is_lifted = saved.is_some_and(|config| {
+            let policy = MigrationPolicy::new(config);
+            policy.authorize(&request, TxState::Idle).is_ok()
+        });
         Target {
             name: database_label(active).to_string(),
-            refusal: refusal.map(|e| format!("{e}.")),
+            refusal: refusal.map(|e| match is_lifted {
+                true => "Esta conexión estaba protegida cuando se abrió. Vuelve a conectarte \
+                         para aplicar los cambios."
+                    .to_string(),
+                false => format!("{e}."),
+            }),
         }
     }
 
@@ -173,7 +184,7 @@ impl DbCraftApp {
     }
 
     fn finish_applying(&mut self, work_id: u64, result: Result<MigrationResult, MigrationError>) {
-        let consoles = self.consoles_with_transaction();
+        let consoles = self.consoles_in_the_way();
         let editing = self.diagram.as_mut().and_then(|d| d.editing.as_mut());
         let expected =
             editing.filter(|e| e.applying.as_ref().is_some_and(|a| a.work_id == work_id));
@@ -223,9 +234,23 @@ impl DbCraftApp {
         }
     }
 
-    fn consoles_with_transaction(&self) -> Vec<String> {
-        let open = self.tabs.iter().filter(|t| t.tx_state != TxState::Idle);
-        open.map(|t| t.title.clone()).collect()
+    /// Consoles that may be keeping the database busy, and what each one is doing.
+    fn consoles_in_the_way(&self) -> Vec<(String, Hold)> {
+        let hold = |tab: &QueryTab| {
+            if tab.tx_state != TxState::Idle {
+                return Some(Hold::Transaction);
+            }
+            if tab.is_running() {
+                return Some(Hold::Query);
+            }
+            let paging = &tab.view.paging;
+            let is_waiting = paging.time_left().is_some_and(|left| !left.is_zero());
+            let is_reading = paging.request.is_some() || is_waiting;
+            is_reading.then_some(Hold::Read)
+        };
+        let tabs = self.tabs.iter();
+        tabs.filter_map(|t| Some((t.title.clone(), hold(t)?)))
+            .collect()
     }
 
     /// What closing the app would lose of the diagram, for the only question before doing it.

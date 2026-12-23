@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use egui::{FontId, Margin, RichText, Ui};
 
 use super::Request;
@@ -5,6 +7,7 @@ use crate::state::{DiagramState, DiagramView, LeftOut, MAX_LEVELS};
 use crate::theme::{self, Icon, Palette};
 use crate::views::count;
 
+const MINUTE: Duration = Duration::from_secs(60);
 const MENU_NAME: usize = 24;
 const MENU_HEIGHT: f32 = 320.0;
 
@@ -46,11 +49,15 @@ pub fn render(
 
 fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) -> Option<Request> {
     let mut request = None;
-    if diagram.reading.is_some() && diagram.scene.is_some() {
+    if diagram.reading.is_some() && diagram.source.is_some() {
         if theme::ghost_button(ui, p, "Cancelar", None, true).clicked() {
             request = Some(Request::CancelRead);
         }
-        ui.label(RichText::new("Leyendo...").color(p.text_muted).size(12.0));
+        let text = match diagram.read_at {
+            Some(at) => format!("Leído {}, comprobando...", ago(at.elapsed())),
+            None => "Leyendo...".to_string(),
+        };
+        ui.label(RichText::new(text).color(p.text_muted).size(12.0));
         ui.add(egui::Spinner::new().size(14.0));
     } else if diagram.connection.is_some() {
         let ready = can_refresh && diagram.reading.is_none();
@@ -63,6 +70,14 @@ fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) 
         let refresh = theme::ghost_button(ui, p, "Actualizar", icon, ready).on_hover_text(tip);
         if refresh.clicked() {
             request = Some(Request::Refresh);
+        }
+        if diagram.has_late_read() {
+            let text = "La base cambió: se actualizará cuando termines";
+            ui.label(RichText::new(text).color(p.warning).size(12.0));
+        } else if let Some(at) = diagram.read_at {
+            let text = format!("Leído {}", ago(at.elapsed()));
+            ui.label(RichText::new(text).color(p.text_muted).size(12.0));
+            ui.ctx().request_repaint_after(MINUTE);
         }
     }
     if diagram.editing.is_none() && diagram.connection.is_some() {
@@ -176,6 +191,15 @@ fn levels(diagram: &DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request> {
         }
     }
     request
+}
+
+fn ago(age: Duration) -> String {
+    let minutes = age.as_secs() / 60;
+    match (minutes, minutes / 60) {
+        (0, _) => "ahora mismo".to_string(),
+        (n, 0) => format!("hace {n} min"),
+        (_, hours) => format!("hace {hours} h"),
+    }
 }
 
 /// Nothing is left out without saying so.

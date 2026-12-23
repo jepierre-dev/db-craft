@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, RowPool, ServerInfo};
 use dbcraft_diagram::sample;
 use dbcraft_storage::AppStore;
@@ -27,6 +28,7 @@ fn connect(app: &mut DbCraftApp, config: ConnectionConfig, epoch: Epoch) {
         database: "tienda.sqlite".into(),
     };
     app.active_connection = Some(ActiveConnection {
+        guard: MigrationGuard::open(&config),
         epoch,
         config,
         info,
@@ -47,7 +49,7 @@ fn reading(app: &DbCraftApp) -> u64 {
 
 pub fn answer(app: &mut DbCraftApp, epoch: Epoch, source: DiagramSource) {
     let read_id = reading(app);
-    app.finish_diagram_read(epoch, read_id, Ok(source));
+    app.finish_diagram_read(epoch, read_id, Ok(DiagramRead::Changed(source)));
 }
 
 /// Waits for the arrangement, which is made on another thread.
@@ -82,7 +84,7 @@ fn an_answer_from_the_previous_connection_is_ignored() {
     assert!(app.diagram.is_none());
     connect(&mut app, ConnectionConfig::sqlite_memory("Otra"), 2);
     app.show_diagram(&ctx, DiagramView::All);
-    app.finish_diagram_read(1, late, Ok(database()));
+    app.finish_diagram_read(1, late, Ok(DiagramRead::Changed(database())));
     let diagram = app.diagram.as_ref().unwrap();
     assert!(diagram.source.is_none() && diagram.reading.is_some());
 }
@@ -103,7 +105,7 @@ fn asking_again_discards_the_first_answer() {
     app.show_diagram(&ctx, DiagramView::All);
     let first = reading(&app);
     app.refresh_diagram();
-    app.finish_diagram_read(1, first, Ok(database()));
+    app.finish_diagram_read(1, first, Ok(DiagramRead::Changed(database())));
     assert!(app.diagram.as_ref().unwrap().source.is_none());
 }
 

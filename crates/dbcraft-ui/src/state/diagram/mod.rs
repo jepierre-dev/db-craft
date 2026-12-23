@@ -11,21 +11,22 @@ mod view;
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::Instant;
 
-use dbcraft_core::domain::schema::ObjectId;
+use dbcraft_core::domain::schema::{ObjectId, SchemaModel};
 use dbcraft_diagram::{DiagramScene, Mark, Place, Point};
 use uuid::Uuid;
 
 use arrange::{Arranged, Start};
 use camera::Flight;
 
-pub use applying::{Applying, Failure, Outcome, RefreshPrompt, ScriptCopy};
+pub use applying::{Applying, Failure, Hold, Outcome, RefreshPrompt, ScriptCopy};
 pub use arrange::Wake;
 pub use camera::Camera;
 pub use draft::{Draft, Field};
 pub use editing::{key_targets, Editing, NewKey};
 pub use review::Review;
-pub use source::{DiagramSource, TableKey};
+pub use source::{DiagramRead, DiagramSource, TableKey};
 pub use view::{DiagramView, LeftOut, MAX_LEVELS};
 
 /// With more tables than this, a part of the database is offered before drawing it all.
@@ -62,6 +63,11 @@ pub struct DiagramState {
     /// Why there is no drawing.
     pub error: Option<String>,
     pub source: Option<Arc<DiagramSource>>,
+    /// The database of the drawing, without any change of the user, and when it was like that.
+    pub known: Option<Arc<SchemaModel>>,
+    pub read_at: Option<Instant>,
+    /// A newer version, which waits until the user ends what they are doing.
+    late: Option<(DiagramSource, Instant)>,
     /// Tables of the view, when they are so many that the user has to decide.
     pub too_many: Option<usize>,
     pub left_out: LeftOut,
@@ -125,6 +131,9 @@ impl DiagramState {
             reading: None,
             error: None,
             source: None,
+            known: None,
+            read_at: None,
+            late: None,
             too_many: None,
             left_out: LeftOut::default(),
             scene: None,
@@ -179,6 +188,33 @@ impl DiagramState {
         self.keys.get(table)
     }
 
+    /// Whether another version of the database would take away what the user is typing, or the
+    /// plan that they are looking at.
+    fn is_busy(&self) -> bool {
+        let editing = self.editing.as_ref();
+        editing.is_some_and(|e| {
+            e.draft.is_some() || e.new_key.is_some() || e.applying.is_some() || e.shows_page()
+        })
+    }
+
+    pub fn has_late_read(&self) -> bool {
+        self.late.is_some()
+    }
+
+    /// The version that has arrived, if this is a good moment for it.
+    pub fn take_read(&mut self, new: Option<(DiagramSource, Instant)>) -> Option<DiagramSource> {
+        self.late = new.or(self.late.take());
+        if self.is_busy() {
+            return None;
+        }
+        let (source, read_at) = self.late.take()?;
+        let model = source.model.clone();
+        let source = self.rebase(source)?;
+        self.known = model;
+        self.read_at = Some(read_at);
+        Some(source)
+    }
+
     /// The drawn table that a saved one is, by identity or by name.
     pub fn table_known_as(&self, known: &TableKey) -> Option<usize> {
         let found = source::match_tables(std::slice::from_ref(known), &self.keys);
@@ -188,7 +224,6 @@ impl DiagramState {
     /// Takes a new version of the database. Returns false if the table that the view is about
     /// is not drawn, in which case the view has become its whole schema.
     pub fn receive(&mut self, source: DiagramSource) -> bool {
-        self.reading = None;
         self.error = None;
         let view = std::mem::replace(&mut self.view, DiagramView::All).refreshed(&source);
         let found = view.tables(&source).is_some();

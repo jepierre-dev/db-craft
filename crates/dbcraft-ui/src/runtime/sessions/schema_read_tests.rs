@@ -140,7 +140,12 @@ impl DatabaseSession for Engine {
     }
 
     /// Every question is answered with its own length.
-    async fn execute(&mut self, sql: &str, _: QueryOptions) -> Result<ExecutionOutcome, DbError> {
+    async fn execute(
+        &mut self,
+        sql: &str,
+        options: QueryOptions,
+    ) -> Result<ExecutionOutcome, DbError> {
+        assert!(options.keep_open.is_none(), "a count leaves nothing open");
         self.work().await?;
         Ok(ExecutionOutcome::Rows(ResultSet {
             columns: Vec::new(),
@@ -191,14 +196,14 @@ pub async fn connect(sessions: &Sessions) -> Epoch {
     sessions.activate(config, session).await
 }
 
-type Reading = tokio::task::JoinHandle<Result<SchemaModel, DbError>>;
+type Reading = tokio::task::JoinHandle<Result<Arc<SchemaModel>, DbError>>;
 
 fn read(sessions: &Arc<Sessions>, epoch: Epoch, id: u64) -> Reading {
     let sessions = Arc::clone(sessions);
     tokio::spawn(async move { sessions.read_schema(epoch, id).await })
 }
 
-fn is_cancelled(result: &Result<SchemaModel, DbError>) -> bool {
+fn is_cancelled(result: &Result<Arc<SchemaModel>, DbError>) -> bool {
     matches!(result, Err(DbError::Cancelled))
 }
 
