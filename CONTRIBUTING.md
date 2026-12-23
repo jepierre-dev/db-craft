@@ -115,7 +115,7 @@ Remove both servers with `docker rm -f dbcraft-pg dbcraft-tls-pg`. With Podman, 
 Only PostgreSQL and SQLite are supported today and no other engine is planned. **Open an issue before writing one**: each engine adds weight and has to be maintained. This is what it takes.
 
 1. **Declare it in `dbcraft-core`.** Add the variant to `EngineKind` in `domain/connection.rs`, with its `display_name`, its place in `all()` and a `ConnectionConfig` constructor. The compiler then points to every `match` to complete: `services/explain.rs` (query plans) and `services/sql_literal.rs` (binary data, arrays and special numbers).
-2. **Create `crates/dbcraft-<engine>`**, which depends on `dbcraft-core` and never on the UI. Use `dbcraft-sqlite` as a model if the library blocks, or `dbcraft-postgres` if it is asynchronous. Add it to `members` and to the dependencies of the root `Cargo.toml`.
+2. **Create `crates/dbcraft-<engine>`**, which depends on `dbcraft-core` and never on the UI. Use `dbcraft-sqlite` as a model if the library blocks, or `dbcraft-postgres` if it is asynchronous. Mark it with `publish = false`, or CI rejects it, and add it to `members` and to the dependencies of the root `Cargo.toml`.
 3. **Implement `DatabaseDriver`** in `driver.rs`. `capabilities()` must be truthful: with `supports_tls: false`, for example, the UI warns before connecting to another computer. `test_connection` must not create or change anything.
 4. **Implement `DatabaseSession`** in `session.rs`. The rules that matter most:
    - Read at most `max_rows + 1` rows, and set `truncated` when the extra one appears. Never read everything and cut afterwards.
