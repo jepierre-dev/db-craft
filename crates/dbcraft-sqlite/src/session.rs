@@ -5,6 +5,7 @@ use std::sync::{
 use std::time::Instant;
 
 use async_trait::async_trait;
+use dbcraft_core::domain::schema::SchemaModel;
 use dbcraft_core::{
     CancelHandle, ColumnMeta, ConnectionConfig, DatabaseSession, DbError, DbValue,
     ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, ServerInfo, TableDetails,
@@ -15,6 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::driver::{open_sqlite_connection, read_server_info};
 use crate::introspection::{handle_list_children, handle_table_details};
+use crate::schema_reader;
 
 struct SqliteCancelHandle {
     handle: InterruptHandle,
@@ -36,6 +38,9 @@ enum WorkerCommand {
     TableDetails {
         path: ObjectPath,
         reply: oneshot::Sender<Result<TableDetails, DbError>>,
+    },
+    ReadSchema {
+        reply: oneshot::Sender<Result<SchemaModel, DbError>>,
     },
     Execute {
         sql: String,
@@ -96,6 +101,9 @@ pub(crate) async fn spawn_sqlite_session(
                     WorkerCommand::TableDetails { path, reply } => {
                         let res = handle_table_details(&conn, &path);
                         let _ = reply.send(res);
+                    }
+                    WorkerCommand::ReadSchema { reply } => {
+                        let _ = reply.send(schema_reader::read_schema(&conn));
                     }
                     WorkerCommand::Execute {
                         sql,
@@ -173,6 +181,15 @@ impl DatabaseSession for SqliteSession {
                 path: path.clone(),
                 reply,
             })
+            .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?;
+        rx.await
+            .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?
+    }
+
+    async fn read_schema(&mut self) -> Result<SchemaModel, DbError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(WorkerCommand::ReadSchema { reply })
             .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?;
         rx.await
             .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?
