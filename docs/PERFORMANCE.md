@@ -8,11 +8,11 @@ Release build of 2026-12-23, on Windows 11 with an Intel Core Ultra 7 255H and 6
 
 | Metric | Median | Range | Samples |
 |---|---|---|---|
-| Binary size | 28.9 MB | | 1 |
-| Startup to first frame | 166 ms | 155–185 ms | 15 launches |
-| Private memory, idle | 64 MB | 64–64 MB | 3 launches |
-| Working set, idle | 98 MB | 98–98 MB | 3 launches |
-| CPU, idle | 0.0% of one core | 0.0–1.5% | 24 seconds |
+| Binary size | 13.0 MB | | 1 |
+| Startup to first frame | 160 ms | 135–170 ms | 15 launches |
+| Private memory, idle | 64 MB | 64–65 MB | 3 launches |
+| Working set, idle | 97 MB | 97–98 MB | 3 launches |
+| CPU, idle | 0.0% of one core | 0.0–0.0% | 17 seconds |
 
 ## Measuring
 
@@ -29,7 +29,8 @@ Compare results only with others from the same computer, and repeat a surprising
 
 ## What the numbers mean
 
-- **Startup** goes from launching the process to its window being visible, right after the first frame. The executable is already in the disk cache: the first start after turning on the computer is slower and is not measured. The antivirus can also add a few seconds to the first launches of a new build; repeat the measurement if the range is wide.
+- **Startup** goes from launching the process to its window being visible, right after the first frame. The executable is already in the disk cache: the first start after turning on the computer is slower and is not measured.
+- **A new build starts slowly for a few minutes** where the antivirus checks unknown programs. The same program with one extra byte went from 0.2 s to more than 3 s. If startup takes over a second, wait and measure again.
 - **Private memory** includes what the graphics driver reserves inside the process, so it changes between computers.
 - **Idle CPU** excludes the seconds with mouse or keyboard activity, because moving the mouse over the window repaints it.
 

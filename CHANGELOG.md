@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Ctrl+Enter` runs the statement under the cursor or the selection. It used to run the last statement of the script.
 - The explorer filter also finds columns, and whole rows are clickable.
 - New logo: a database cylinder made of two pieces held by a dovetail joint.
+- The release binary takes less than half the space: 13 MB instead of 28.9 MB on Windows.
 - Text colors meet a 4.5:1 contrast ratio in both themes.
 
 ### Fixed
