@@ -35,6 +35,12 @@ pub trait DatabaseSession: Send {
     /// Reads the structure of the whole database with a fixed number of catalog queries.
     async fn read_schema(&mut self) -> Result<SchemaModel, DbError>;
 
+    /// A text that changes whenever the schema does, much cheaper to get than the schema. It may
+    /// also change on its own. `None` if there is no reliable way, or inside a transaction.
+    async fn schema_version(&mut self) -> Result<Option<String>, DbError> {
+        Ok(None)
+    }
+
     /// Runs an approved plan, all or nothing except for the steps marked as outside the
     /// transaction. Implementations have to ask `MigrationPolicy` first.
     async fn apply_migration(
