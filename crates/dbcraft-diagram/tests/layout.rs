@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use dbcraft_diagram::{
-    layout, sample, Column, DiagramGraph, DiagramScene, Layout, Point, Rect, Relation, Table,
+    layout, sample, Column, DiagramGraph, DiagramScene, Layout, Mark, Point, Rect, Relation, Table,
 };
 
 fn graph(tables: usize, relations: &[(usize, usize)]) -> DiagramGraph {
@@ -13,6 +13,7 @@ fn graph(tables: usize, relations: &[(usize, usize)]) -> DiagramGraph {
     DiagramGraph {
         tables: (0..tables)
             .map(|i| Table {
+                mark: Mark::Same,
                 schema: String::new(),
                 name: format!("t{i}"),
                 columns: vec![column("id"), column("ref")],
@@ -21,6 +22,7 @@ fn graph(tables: usize, relations: &[(usize, usize)]) -> DiagramGraph {
         relations: relations
             .iter()
             .map(|&(source, target)| Relation {
+                mark: Mark::Same,
                 name: String::new(),
                 source,
                 source_columns: vec![1],

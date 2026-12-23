@@ -1,9 +1,11 @@
+pub mod design_work;
 mod schema_read;
 mod turn;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use dbcraft_core::services::SchemaCache;
 use dbcraft_core::{
     ConnectionConfig, DatabaseSession, DbError, DriverRegistry, MetadataNode, ObjectPath,
     TableDetails,
@@ -27,6 +29,8 @@ struct State {
     running: HashMap<Uuid, Vec<Arc<Turn>>>,
     closed_tabs: HashSet<Uuid>,
     schema_reads: schema_read::SchemaReads,
+    /// Of this connection only.
+    schema: Arc<SchemaCache>,
 }
 
 impl State {
@@ -46,6 +50,7 @@ impl State {
         self.explorer = None;
         self.tabs.clear();
         self.schema_reads.cancel_all();
+        self.schema = Arc::default();
         cancel_all(self.running.drain().flat_map(|(_, turns)| turns));
     }
 }

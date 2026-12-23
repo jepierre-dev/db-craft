@@ -45,10 +45,10 @@ pub(super) async fn draw(job: &mut Job<'_>, arguments: Arguments) -> Result<Repl
         .authorize(&arguments.connection, AgentAccess::Schema)
         .await?;
     let model = job.read_schema(&granted).await?;
-    diagram(&model, &arguments, max_bytes)
+    diagram(model, &arguments, max_bytes)
 }
 
-fn diagram(model: &SchemaModel, asked: &Arguments, max_bytes: usize) -> Result<Reply, CallError> {
+fn diagram(model: SchemaModel, asked: &Arguments, max_bytes: usize) -> Result<Reply, CallError> {
     let DiagramSource {
         mut graph, undrawn, ..
     } = DiagramSource::from_model(model);

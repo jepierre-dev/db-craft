@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+- Every start moves to the OS credential store the passwords found inside connection URLs, not only the first one after updating. Version 0.1.0 could write them again in a database already updated.
+
 ## [0.2.0] - release date pending
 
 ### Security

@@ -190,6 +190,7 @@ impl DbCraftApp {
 
     /// The user answered «no» to a question, or closed it.
     pub(crate) fn cancel_confirmation(&mut self) {
+        self.forget_script();
         let declined = self.confirmation.take().map(|c| c.action);
         if let Some(ConfirmedAction::ChangeAgentApp { .. }) = declined {
             self.agents.busy = None;

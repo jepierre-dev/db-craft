@@ -83,7 +83,7 @@ impl AgentsWorker {
                     let _ = event_tx.send(event);
                     ctx.request_repaint();
                 };
-                match AppStore::open_at_path(&source.path, source.secrets) {
+                match AppStore::open_as_guest(&source.path, source.secrets) {
                     Ok(store) => Desk::new(store, find_apps, emit).run(&requests),
                     Err(err) => emit(AgentEvent::Access(Err(err.to_string()))),
                 }

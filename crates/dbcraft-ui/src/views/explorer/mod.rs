@@ -69,7 +69,7 @@ pub fn render_explorer_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
             ExplorerAction::OpenTable(path) => app.open_table_preview(path),
             ExplorerAction::CountRows(path) => app.count_table_rows(path),
             ExplorerAction::InspectTable(path) => app.inspect_table(path),
-            ExplorerAction::ShowDiagram(view) => app.show_diagram(ctx, view),
+            ExplorerAction::ShowDiagram(view) => app.request_diagram(ctx, Some(view)),
             ExplorerAction::InsertText(text) => app.insert_text_into_editor(&text),
         }
     }

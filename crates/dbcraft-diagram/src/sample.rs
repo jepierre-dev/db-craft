@@ -1,6 +1,6 @@
 //! Invented graphs: one to show the diagram without a database, another to measure it.
 
-use crate::graph::{Column, DiagramGraph, Relation, Table};
+use crate::graph::{Column, DiagramGraph, Mark, Relation, Table};
 
 /// A made-up furniture workshop. `*` marks the primary key, `?` a column that admits NULL, `!` a
 /// unique one and `>` the table whose `id` it references.
@@ -41,6 +41,7 @@ pub fn workshop() -> DiagramGraph {
         let (name, columns) = line.split_once(": ").expect("«table: columns»");
         let (schema, name) = name.split_once('.').expect("«schema.table»");
         let mut table = Table {
+            mark: Mark::Same,
             schema: schema.into(),
             name: name.into(),
             columns: Vec::new(),
@@ -56,6 +57,7 @@ pub fn workshop() -> DiagramGraph {
                 references.push((graph.tables.len(), table.columns.len(), target));
             }
             table.columns.push(Column {
+                mark: Mark::Same,
                 name: name.trim_start_matches('*').into(),
                 data_type: data_type.trim_end_matches(['?', '!']).into(),
                 primary_key: name.starts_with('*'),
@@ -70,6 +72,7 @@ pub fn workshop() -> DiagramGraph {
         let tables = &graph.tables;
         let position = tables.iter().position(|t| t.name == target);
         graph.relations.push(Relation {
+            mark: Mark::Same,
             name: format!(
                 "{}_{}_fkey",
                 tables[source].name, tables[source].columns[column].name
@@ -101,6 +104,7 @@ pub fn synthetic(tables: usize, relations: usize) -> DiagramGraph {
             ..Column::default()
         });
         graph.tables.push(Table {
+            mark: Mark::Same,
             schema: format!("esquema_{}", i % 7),
             name: format!("tabla_{i:03}"),
             columns: columns.collect(),
@@ -122,6 +126,7 @@ pub fn synthetic(tables: usize, relations: usize) -> DiagramGraph {
         let column = 1 + random.below(graph.tables[source].columns.len() - 1);
         graph.tables[source].columns[column].foreign_key = true;
         graph.relations.push(Relation {
+            mark: Mark::Same,
             name: format!("fk_{i}"),
             source,
             source_columns: vec![column],

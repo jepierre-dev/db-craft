@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dbcraft_core::{AgentAccess, ConnectionConfig, DbError, EngineKind};
+use dbcraft_core::{split_url_password, AgentAccess, ConnectionConfig, DbError, EngineKind};
 use dbcraft_storage::{AgentCall, AgentOutcome, AppStore, StorageError};
 use thiserror::Error;
 use uuid::Uuid;
@@ -148,7 +148,9 @@ impl Gate {
         let now = self.find(&config.id.to_string(), needed).await?;
         let place = |c: &ConnectionConfig| {
             let database = c.database.clone();
-            (c.engine, c.host.clone(), c.port, database, c.url.clone())
+            // The application may move the password out of the URL meanwhile: it is the same place.
+            let url = c.url.as_deref().map(|url| split_url_password(url).0);
+            (c.engine, c.host.clone(), c.port, database, url)
         };
         if place(&now) == place(config) {
             Ok(())

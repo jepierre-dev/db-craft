@@ -7,4 +7,5 @@ publish = false
 
 [dependencies]
 dbcraft-core.workspace = true
+dbcraft-design.workspace = true
 dbcraft-diagram.workspace = true

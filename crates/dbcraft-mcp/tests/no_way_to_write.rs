@@ -3,12 +3,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Names that lead to running arbitrary SQL or a migration.
+/// Names that lead to running arbitrary SQL or a migration, or to opening the local data as the
+/// application does, which rewrites the file.
 const FORBIDDEN: &[&str] = &[
     "apply_migration",
     "MigrationRequest",
     "DatabaseSession",
     "open_session",
+    "open_default",
+    "open_at_path",
     "execute",
     "execute_batch",
     "batch_execute",

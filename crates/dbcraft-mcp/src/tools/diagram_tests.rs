@@ -74,7 +74,7 @@ fn draw(count: usize, arguments: Value, max_bytes: usize) -> Result<Reply, CallE
     let mut arguments = arguments;
     arguments["connection"] = json!("x");
     let arguments = serde_json::from_value(arguments).unwrap();
-    diagram(&chain(count), &arguments, max_bytes)
+    diagram(chain(count), &arguments, max_bytes)
 }
 
 fn text(reply: &Reply) -> String {

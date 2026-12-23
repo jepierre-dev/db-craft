@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/dbcraft-core",
+    "crates/dbcraft-design",
     "crates/dbcraft-diagram",
     "crates/dbcraft-schema",
     "crates/dbcraft-schema-diagram",
@@ -44,6 +45,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 webpki-roots = "1"
 
 dbcraft-core = { path = "crates/dbcraft-core" }
+dbcraft-design = { path = "crates/dbcraft-design" }
 dbcraft-diagram = { path = "crates/dbcraft-diagram" }
 dbcraft-mcp = { path = "crates/dbcraft-mcp" }
 dbcraft-schema = { path = "crates/dbcraft-schema" }

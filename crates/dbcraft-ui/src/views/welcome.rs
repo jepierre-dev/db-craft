@@ -56,7 +56,7 @@ pub fn render_welcome(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         Some(Action::New(engine)) => app.conn_form.open_new(engine),
         Some(Action::Connect(cfg)) => app.connect_to_saved(cfg),
         Some(Action::OpenTable(path)) => app.open_table_preview(path),
-        Some(Action::ShowDiagram) => app.show_diagram(&ui.ctx().clone(), DiagramView::All),
+        Some(Action::ShowDiagram) => app.request_diagram(ui.ctx(), Some(DiagramView::All)),
         None => {}
     }
 }

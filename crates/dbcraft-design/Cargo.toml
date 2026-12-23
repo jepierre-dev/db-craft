@@ -1,0 +1,10 @@
+[package]
+name = "dbcraft-design"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dbcraft-core.workspace = true
+dbcraft-schema.workspace = true
+thiserror.workspace = true

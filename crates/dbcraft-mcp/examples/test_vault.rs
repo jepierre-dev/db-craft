@@ -42,7 +42,7 @@ fn main() {
     let variable = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
     let path = PathBuf::from(variable("DBCRAFT_DATA_DIR")).join("dbcraft.sqlite");
     let vault = Vault(variable("DBCRAFT_TEST_PASSWORD"));
-    let store = AppStore::open_at_path(&path, Arc::new(vault)).expect("cannot open the store");
+    let store = AppStore::open_as_guest(&path, Arc::new(vault)).expect("cannot open the store");
     let mut engines = Engines::default();
     engines.register(PostgresDriver::new());
     let server = Server::new(store, engines, Limits::default());

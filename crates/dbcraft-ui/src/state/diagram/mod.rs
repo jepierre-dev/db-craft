@@ -1,21 +1,34 @@
+mod applying;
 mod arrange;
 mod camera;
+mod design;
+mod draft;
+mod editing;
+mod read;
+mod review;
 mod search;
 mod view;
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::Instant;
 
-use dbcraft_diagram::{DiagramScene, Point};
+use dbcraft_core::domain::schema::{ObjectId, SchemaModel};
+use dbcraft_diagram::{DiagramScene, Mark, Place, Point};
 use dbcraft_schema_diagram::match_tables;
 use uuid::Uuid;
 
 use arrange::{Arranged, Start};
 use camera::Flight;
 
+pub use applying::{Applying, Failure, Hold, KeptPlace, Outcome, RefreshPrompt, ScriptCopy};
 pub use arrange::Wake;
 pub use camera::Camera;
 pub use dbcraft_schema_diagram::{DiagramSource, TableKey};
+pub use draft::{Draft, Field};
+pub use editing::{key_targets, Editing, NewKey};
+pub use read::DiagramRead;
+pub use review::Review;
 pub use view::{DiagramView, LeftOut, MAX_LEVELS};
 
 /// With more tables than this, a part of the database is offered before drawing it all.
@@ -28,6 +41,11 @@ pub enum Drag {
     Table {
         table: usize,
         grab: Point,
+    },
+    /// A foreign key from this column to wherever it is dropped.
+    Link {
+        table: usize,
+        column: usize,
     },
 }
 
@@ -47,6 +65,11 @@ pub struct DiagramState {
     /// Why there is no drawing.
     pub error: Option<String>,
     pub source: Option<Arc<DiagramSource>>,
+    /// The database of the drawing, without any change of the user, and when it was like that.
+    pub known: Option<Arc<SchemaModel>>,
+    pub read_at: Option<Instant>,
+    /// A newer version, which waits until the user ends what they are doing.
+    late: Option<(DiagramSource, Instant)>,
     /// Tables of the view, when they are so many that the user has to decide.
     pub too_many: Option<usize>,
     pub left_out: LeftOut,
@@ -66,17 +89,49 @@ pub struct DiagramState {
     /// Fits the diagram to the window as soon as its size is known.
     pub fit_pending: bool,
     pub selected: Option<usize>,
+    /// A table that is not in the drawing yet, to select it as soon as it is.
+    select_when_drawn: Option<ObjectId>,
     /// Table that the view is about.
     pub focus: Option<usize>,
     /// Table under the context menu.
     pub menu_table: Option<usize>,
+    /// Column under it, by its row, and the point of the diagram where it was opened.
+    pub menu_row: Option<(usize, usize)>,
+    pub menu_at: Point,
     pub drag: Option<Drag>,
+    /// The changes to the database that the user is preparing, if any.
+    pub editing: Option<Box<Editing>>,
+    /// The question before reading again a database with changes that are not in it.
+    pub refresh_prompt: Option<RefreshPrompt>,
+    /// The next read is to go on with the changes over it.
+    pub keeps_changes: bool,
+    /// The script being saved before doing something that loses the changes.
+    pub script: ScriptCopy,
+    /// The count of losses in progress, to stop it if nobody needs it any more.
+    pub counting: Option<u64>,
+    /// Size of the canvas in the last frame.
+    pub canvas: Point,
     /// Table moved by the current drag.
     pub moved: Option<usize>,
     pub minimap: bool,
+    /// Whether there is anything for it to show, as of the last frame.
+    pub minimap_use: MinimapUse,
+    /// Width of the panel to edit.
+    pub panel_width: f32,
     pub search: String,
     pub search_open: bool,
     pub search_index: usize,
+}
+
+/// What a map of the whole diagram would be good for now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MinimapUse {
+    Useful,
+    /// Everything is already in view.
+    #[default]
+    AllInView,
+    /// It would cover too much of a canvas this small.
+    NoRoom,
 }
 
 impl DiagramState {
@@ -89,6 +144,9 @@ impl DiagramState {
             reading: None,
             error: None,
             source: None,
+            known: None,
+            read_at: None,
+            late: None,
             too_many: None,
             left_out: LeftOut::default(),
             scene: None,
@@ -104,11 +162,22 @@ impl DiagramState {
             flight: None,
             fit_pending: true,
             selected: None,
+            select_when_drawn: None,
             focus: None,
             menu_table: None,
+            menu_row: None,
+            menu_at: Point::default(),
             drag: None,
+            editing: None,
+            refresh_prompt: None,
+            keeps_changes: false,
+            script: ScriptCopy::default(),
+            counting: None,
+            canvas: Point::default(),
             moved: None,
             minimap: true,
+            minimap_use: MinimapUse::default(),
+            panel_width: PANEL_WIDTH,
             search: String::new(),
             search_open: false,
             search_index: 0,
@@ -132,10 +201,42 @@ impl DiagramState {
         self.keys.get(table)
     }
 
+    /// Whether another version of the database would take away what the user is typing, or the
+    /// plan that they are looking at.
+    fn is_busy(&self) -> bool {
+        let editing = self.editing.as_ref();
+        editing.is_some_and(|e| {
+            e.draft.is_some() || e.new_key.is_some() || e.applying.is_some() || e.shows_page()
+        })
+    }
+
+    pub fn has_late_read(&self) -> bool {
+        self.late.is_some()
+    }
+
+    /// The version that has arrived, if this is a good moment for it.
+    pub fn take_read(&mut self, new: Option<(DiagramSource, Instant)>) -> Option<DiagramSource> {
+        self.late = new.or(self.late.take());
+        if self.is_busy() {
+            return None;
+        }
+        let (source, read_at) = self.late.take()?;
+        let model = source.model.clone();
+        let source = self.rebase(source)?;
+        self.known = model;
+        self.read_at = Some(read_at);
+        Some(source)
+    }
+
+    /// The drawn table that a saved one is, by identity or by name.
+    pub fn table_known_as(&self, known: &TableKey) -> Option<usize> {
+        let found = match_tables(std::slice::from_ref(known), &self.keys);
+        found.iter().position(Option::is_some)
+    }
+
     /// Takes a new version of the database. Returns false if the table that the view is about
     /// is not drawn, in which case the view has become its whole schema.
     pub fn receive(&mut self, source: DiagramSource) -> bool {
-        self.reading = None;
         self.error = None;
         let view = std::mem::replace(&mut self.view, DiagramView::All).refreshed(&source);
         let found = view.tables(&source).is_some();
@@ -149,7 +250,7 @@ impl DiagramState {
 
     /// Draws the view with the automatic layout, except for the tables in `saved`. With too many
     /// tables it asks first, unless `any_size`.
-    pub fn draw(&mut self, saved: Vec<(TableKey, Point)>, any_size: bool) {
+    pub fn draw(&mut self, saved: Vec<(TableKey, Place)>, any_size: bool) {
         self.by_hand = saved.iter().map(|(key, _)| key.clone()).collect();
         let count = self.view_tables().len();
         self.too_many = (count > MANY_TABLES && !any_size).then_some(count);
@@ -166,7 +267,7 @@ impl DiagramState {
     /// The user has put this table where it is.
     pub fn placed_by_hand(&mut self, table: usize) {
         if let Some(key) = self.keys.get(table) {
-            if !self.by_hand.contains(key) {
+            if !self.by_hand.iter().any(|k| k.is_same(key)) {
                 self.by_hand.push(key.clone());
             }
         }
@@ -175,11 +276,17 @@ impl DiagramState {
     /// Brings the drawing up to date. What was already there only moves if something has grown
     /// over it.
     pub fn draw_in_place(&mut self) {
+        self.draw_with_new(Vec::new());
+    }
+
+    /// The same, with places for some of the new tables.
+    fn draw_with_new(&mut self, wanted: Vec<(TableKey, Point)>) {
         if let Some(scene) = &self.scene {
             let start = Start::InPlace {
                 scene: Box::new(scene.clone()),
                 keys: self.keys.clone(),
                 by_hand: self.by_hand.clone(),
+                wanted,
             };
             self.arrange(start);
         }
@@ -187,7 +294,14 @@ impl DiagramState {
 
     fn view_tables(&self) -> Vec<usize> {
         let source = self.source.as_ref();
-        source.and_then(|s| self.view.tables(s)).unwrap_or_default()
+        let mut tables = source.and_then(|s| self.view.tables(s)).unwrap_or_default();
+        // What has just been created would be lost in a view that is about something else.
+        let created = source.map_or(&[][..], |s| &s.graph.tables);
+        let created = (0..created.len()).filter(|&i| created[i].mark == Mark::New);
+        tables.extend(created);
+        tables.sort_unstable();
+        tables.dedup();
+        tables
     }
 
     fn arrange(&mut self, start: Start) {
@@ -227,13 +341,18 @@ impl DiagramState {
             found.iter().position(Option::is_some)
         };
         let selected = self.selected.and_then(|i| self.keys.get(i)).cloned();
-        self.selected = selected.and_then(find);
+        let created = self.select_when_drawn.take().map(|id| TableKey {
+            id: id.as_str().to_string(),
+            ..TableKey::default()
+        });
+        self.selected = created.or(selected).and_then(find);
         self.focus = match &self.view {
             DiagramView::Around { table, .. } => find(table.clone()),
             _ => None,
         };
         self.menu_table = None;
-        self.warning = covered_text(&arranged);
+        self.menu_row = None;
+        self.warning = pushed_text(&arranged);
         self.keys = arranged.keys;
         self.scene = Some(arranged.scene);
         self.fit_pending |= !arranged.in_place;
@@ -267,6 +386,38 @@ impl DiagramState {
         self.flight.is_some()
     }
 
+    /// Selects the table next to the selected one towards a side, or the one in the middle.
+    pub fn select_next(&mut self, side: (f32, f32), size: Point, now: f64) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        let rects = scene.table_rects();
+        let next = match self.selected {
+            Some(table) => scene.next_table(table, side),
+            None => {
+                let middle = self.camera.visible(size).center();
+                let far = |r: &dbcraft_diagram::Rect| {
+                    let center = r.center();
+                    (center.x - middle.x).hypot(center.y - middle.y)
+                };
+                let closest = |a: &usize, b: &usize| far(&rects[*a]).total_cmp(&far(&rects[*b]));
+                (0..rects.len()).min_by(closest)
+            }
+        };
+        let Some(next) = next else {
+            return;
+        };
+        self.selected = Some(next);
+        // Only as much as needed, or every step would be a jump.
+        let (rect, view) = (rects[next], self.camera.visible(size));
+        let is_in_view = view.contains(rect.min) && view.contains(rect.max);
+        if !is_in_view {
+            let half = (size.y * 0.5 - camera::FIT_MARGIN).max(0.0) / self.camera.zoom;
+            let center = Point::new(rect.center().x, rect.center().y.min(rect.min.y + half));
+            self.fly_to(Camera::centered(center, self.camera.zoom, size), now);
+        }
+    }
+
     /// Selects a table and brings it to the middle, close enough to read it.
     pub fn go_to(&mut self, table: usize, size: Point, now: f64) {
         let scene = self.scene.as_ref();
@@ -282,16 +433,20 @@ impl DiagramState {
     }
 }
 
-fn covered_text(arranged: &Arranged) -> Option<String> {
+/// Width of the panel to edit until the user chooses another.
+pub const PANEL_WIDTH: f32 = 350.0;
+
+fn pushed_text(arranged: &Arranged) -> Option<String> {
     let name = |table: usize| &arranged.keys[table].name;
-    let (a, b) = arranged.covered.first()?;
-    let more = match arranged.covered.len() - 1 {
+    let (a, b) = arranged.pushed.first()?;
+    let more = match arranged.pushed.len() - 1 {
         0 => String::new(),
         1 => " Hay otro caso igual.".to_string(),
         n => format!(" Hay otros {n} casos iguales."),
     };
     Some(format!(
-        "Al crecer, «{}» y «{}» se tapan. No se han movido porque las colocaste a mano.{more}",
+        "«{}» ha crecido y tapaba a «{}», que se aparta lo justo. El sitio donde la \
+         colocaste sigue guardado; muévela si la quieres en otro.{more}",
         name(*a),
         name(*b)
     ))

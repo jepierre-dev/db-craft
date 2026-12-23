@@ -19,8 +19,9 @@ pub mod text_edit;
 pub use confirm::{Confirmation, ConfirmedAction};
 pub use connection_form::{ConnectionForm, FormField};
 pub use diagram::{
-    Camera, DiagramSource, DiagramState, DiagramView, Drag, LeftOut, TableKey, MANY_TABLES,
-    MAX_LEVELS,
+    key_targets, Applying, Camera, DiagramRead, DiagramSource, DiagramState, DiagramView, Draft,
+    Drag, Editing, Failure, Field, Hold, KeptPlace, LeftOut, MinimapUse, NewKey, Outcome,
+    RefreshPrompt, Review, ScriptCopy, TableKey, MANY_TABLES, MAX_LEVELS, PANEL_WIDTH,
 };
 pub use discard_prompt::{CopyState, DiscardPrompt};
 pub use find::FindBar;

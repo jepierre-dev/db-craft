@@ -29,7 +29,7 @@ fn main() -> ExitCode {
         );
     }));
 
-    let store = match AppStore::open_default() {
+    let store = match AppStore::open_default_as_guest() {
         Ok(store) => store,
         Err(_) => {
             eprintln!("dbcraft-mcp: no se pudieron abrir los datos de DB Craft");

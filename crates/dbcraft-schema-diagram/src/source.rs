@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use dbcraft_core::domain::schema::{
     ConstraintKind, IndexKey, ObjectId, OpaqueKind, SchemaModel, Table as ModelTable, TableOption,
 };
 use dbcraft_core::EngineKind;
-use dbcraft_diagram::{Column, DiagramGraph, Relation, Table};
+use dbcraft_design::{Design, Status};
+use dbcraft_diagram::{Column, DiagramGraph, Mark, Relation, Table};
 
 /// How to recognize a table later on: by identity and, if that fails, by name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -12,6 +14,18 @@ pub struct TableKey {
     pub id: String,
     pub schema: String,
     pub name: String,
+}
+
+impl TableKey {
+    /// It is not in the database yet, so its identity is not worth remembering.
+    pub fn is_new(&self) -> bool {
+        self.id.starts_with("g:")
+    }
+
+    /// The same table, even if it has been renamed.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self == other || (!self.id.is_empty() && self.id == other.id)
+    }
 }
 
 /// Which of `known` is each of `tables`. Nothing is given to two tables.
@@ -69,6 +83,8 @@ pub struct DiagramSource {
     /// Schemas with tables, by name, and how many each one has.
     pub schemas: Vec<(String, usize)>,
     pub undrawn: Vec<Undrawn>,
+    /// Where the graph comes from. `None` for the example.
+    pub model: Option<Arc<SchemaModel>>,
 }
 
 impl DiagramSource {
@@ -82,13 +98,46 @@ impl DiagramSource {
         Self::new(keys.collect(), graph, Vec::new())
     }
 
-    pub fn from_model(model: &SchemaModel) -> Self {
-        let places: HashMap<_, usize> = model
-            .tables
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (&t.name, i))
-            .collect();
+    /// A design with what it adds, changes and removes.
+    pub fn from_design(design: &Design) -> Self {
+        let mut source = Self::from_model(design.with_removed());
+        let Some(model) = &source.model else {
+            return source;
+        };
+        let mark = |id: &ObjectId| match design.status(id) {
+            None => Mark::Same,
+            Some(Status::New) => Mark::New,
+            Some(Status::Changed) => Mark::Changed,
+            Some(Status::Removed) => Mark::Removed,
+        };
+        for (drawn, table) in source.graph.tables.iter_mut().zip(&model.tables) {
+            drawn.mark = mark(&table.id);
+            for (drawn, column) in drawn.columns.iter_mut().zip(&table.columns) {
+                drawn.mark = mark(&column.id);
+            }
+        }
+        // In the same order in which they were drawn.
+        let drawn = model.tables.iter().flat_map(|t| {
+            let keys = t.foreign_keys();
+            keys.filter(|(_, key)| model.tables.iter().any(|o| o.name == key.referenced_table))
+                .map(|(constraint, _)| match design.status(&t.id) {
+                    Some(Status::Removed) => Mark::Removed,
+                    _ => mark(&constraint.id),
+                })
+        });
+        for (relation, mark) in source.graph.relations.iter_mut().zip(drawn) {
+            relation.mark = mark;
+        }
+        source
+    }
+
+    pub fn from_model(model: impl Into<Arc<SchemaModel>>) -> Self {
+        let model = model.into();
+        let mut places: HashMap<_, usize> = HashMap::new();
+        for (i, table) in model.tables.iter().enumerate() {
+            // While editing, one that is removed may share its name with a new one. It goes last.
+            places.entry(&table.name).or_insert(i);
+        }
         let mut undrawn = Vec::new();
         let mut relations = Vec::new();
         for (source, table) in model.tables.iter().enumerate() {
@@ -115,6 +164,7 @@ impl DiagramSource {
                     source_columns: positions(table, &key.columns),
                     target,
                     target_columns: positions(referenced, target_columns),
+                    mark: Mark::Same,
                 });
             }
         }
@@ -142,7 +192,7 @@ impl DiagramSource {
             });
         }
 
-        let keys = model.tables.iter().map(|t| key_of(&t.id, t));
+        let keys: Vec<TableKey> = model.tables.iter().map(|t| key_of(&t.id, t)).collect();
         let graph = DiagramGraph {
             tables: model
                 .tables
@@ -151,7 +201,10 @@ impl DiagramSource {
                 .collect(),
             relations,
         };
-        Self::new(keys.collect(), graph, undrawn)
+        Self {
+            model: Some(model),
+            ..Self::new(keys, graph, undrawn)
+        }
     }
 
     fn new(keys: Vec<TableKey>, graph: DiagramGraph, undrawn: Vec<Undrawn>) -> Self {
@@ -164,6 +217,7 @@ impl DiagramSource {
             keys,
             schemas: schemas.into_iter().collect(),
             undrawn,
+            model: None,
         }
     }
 }
@@ -177,7 +231,7 @@ fn key_of(id: &ObjectId, table: &ModelTable) -> TableKey {
 }
 
 fn positions(table: &ModelTable, columns: &[String]) -> Vec<usize> {
-    let find = |name: &String| table.columns.iter().position(|c| c.name == *name);
+    let find = |name: &String| table.columns.iter().rposition(|c| c.name == *name);
     // A column that is not there still counts, so that the rest of the key stays paired.
     let positions = columns.iter().map(|name| find(name).unwrap_or(usize::MAX));
     positions.collect()
@@ -205,12 +259,14 @@ fn table(engine: EngineKind, table: &ModelTable) -> Table {
             foreign_key: foreign.contains(column.name.as_str()),
             nullable: column.nullable && !(primary && key_refuses_null),
             unique: unique.contains(column.name.as_str()),
+            mark: Mark::Same,
         }
     });
     Table {
         schema: table.name.schema.clone(),
         name: table.name.name.clone(),
         columns: columns.collect(),
+        mark: Mark::Same,
     }
 }
 
