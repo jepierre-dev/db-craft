@@ -23,7 +23,7 @@ const SCHEMA_VERSION: i64 = 1;
 /// Local application store persisting saved connections and query history in SQLite,
 /// while delegating passwords to the OS credential vault (`SecretStore`).
 pub struct AppStore {
-    conn: Connection,
+    pub(crate) conn: Connection,
     secrets: Arc<dyn SecretStore>,
     db_path: Option<PathBuf>,
 }
@@ -124,6 +124,7 @@ impl AppStore {
         let _ = self
             .conn
             .execute("ALTER TABLE connections ADD COLUMN tls_mode TEXT", []);
+        self.init_agent_tables()?;
         self.migrate_plaintext_secrets()
     }
 

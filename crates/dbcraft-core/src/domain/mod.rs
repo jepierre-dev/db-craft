@@ -1,3 +1,4 @@
+pub mod agent_access;
 pub mod connection;
 pub mod error;
 pub mod metadata;
@@ -6,6 +7,7 @@ pub mod schema;
 pub mod transport;
 pub mod value;
 
+pub use agent_access::{AgentAccess, AgentGrant};
 pub use connection::{
     ConnectionConfig, ConnectionMode, EngineCapabilities, EngineKind, ServerInfo, TxState,
 };
