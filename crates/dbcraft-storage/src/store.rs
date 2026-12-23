@@ -1,4 +1,5 @@
 mod diagram_positions;
+mod plaintext_secrets;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,9 +23,6 @@ const MAX_HISTORY_ENTRIES: i64 = 5_000;
 
 /// Folder for the local data instead of the user's one: portable installs and measurements.
 const DATA_DIR_VAR: &str = "DBCRAFT_DATA_DIR";
-
-/// Bumped when existing local databases need a one-off data migration.
-const SCHEMA_VERSION: i64 = 1;
 
 /// Local application store persisting saved connections and query history in SQLite,
 /// while delegating passwords to the OS credential vault (`SecretStore`).
@@ -141,45 +139,7 @@ impl AppStore {
             .conn
             .execute("ALTER TABLE connections ADD COLUMN tls_mode TEXT", []);
         self.conn.execute_batch(diagram_positions::DIAGRAM_SCHEMA)?;
-        self.migrate_plaintext_secrets()
-    }
-
-    /// Version 0 databases could hold passwords in plain text, inside connection URLs and in the
-    /// SQL history. Moves the former to the credential vault and masks the latter.
-    fn migrate_plaintext_secrets(&self) -> Result<(), StorageError> {
-        let version: i64 = self
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version >= SCHEMA_VERSION {
-            return Ok(());
-        }
-
-        let mut stmt = self.conn.prepare("SELECT id, sql FROM query_history")?;
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<(i64, String)>, _>>()?;
-        for (id, sql) in rows {
-            let redacted = redact_sql_secrets(&sql);
-            if redacted != sql {
-                self.conn.execute(
-                    "UPDATE query_history SET sql = ?1 WHERE id = ?2",
-                    params![redacted, id],
-                )?;
-            }
-        }
-
-        for mut cfg in self.list_connections()? {
-            if cfg.move_url_password_to_secret() && self.save_connection(&cfg).is_err() {
-                // The vault is unavailable: losing the user's password would be worse than
-                // keeping the row as it was, so the migration runs again next time.
-                return Ok(());
-            }
-        }
-
-        // Rewrites the file and empties the WAL so no old page keeps the plain text.
-        self.conn.execute_batch(&format!(
-            "PRAGMA user_version = {SCHEMA_VERSION}; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"
-        ))?;
+        self.protect_plaintext_secrets();
         Ok(())
     }
 
@@ -685,50 +645,6 @@ mod tests {
         assert_eq!(loaded.url.as_deref(), Some("postgres://ana@db/app"));
         let resolved = store.resolve_with_secret(&loaded).unwrap();
         assert_eq!(resolved.password.as_deref(), Some("url-secret"));
-    }
-
-    #[test]
-    fn migrates_plaintext_secrets_left_by_older_versions() {
-        let dir = std::env::temp_dir().join(format!("dbcraft-store-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("old.sqlite");
-        let secrets = Arc::new(MemorySecretStore::new());
-        let id = Uuid::new_v4();
-        {
-            let store = AppStore::open_at_path(&path, secrets.clone()).unwrap();
-            store
-                .conn
-                .execute(
-                    "INSERT INTO connections (id, name, engine, database_name, url, created_at, updated_at)
-                     VALUES (?1, 'old', 'postgres', 'app', 'postgres://ana:old-secret@db/app', '', '')",
-                    params![id.to_string()],
-                )
-                .unwrap();
-            store
-                .conn
-                .execute(
-                    "INSERT INTO query_history (connection_name, engine, sql, executed_at, elapsed_ms, success)
-                     VALUES ('old', 'postgres', ?1, '', 1, 1)",
-                    params!["CREATE ROLE x PASSWORD 'old-secret'"],
-                )
-                .unwrap();
-            store
-                .conn
-                .execute_batch("PRAGMA user_version = 0;")
-                .unwrap();
-        }
-
-        let store = AppStore::open_at_path(&path, secrets.clone()).unwrap();
-        assert_eq!(
-            secrets.get_password(id).unwrap().as_deref(),
-            Some("old-secret")
-        );
-        drop(store);
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
-            assert!(!bytes.windows(10).any(|w| w == b"old-secret"));
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
