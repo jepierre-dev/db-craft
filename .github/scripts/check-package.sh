@@ -103,8 +103,8 @@ window_visible() {
   case $os in
     linux) xwininfo -root -tree 2>/dev/null | grep -q '"DB Craft"' ;;
     windows)
-      APP_PID=$(cat "/proc/$pid/winpid") powershell -NoProfile -Command \
-        'if ((Get-Process -Id $env:APP_PID -ErrorAction Stop).MainWindowTitle -ne "DB Craft") { exit 1 }'
+      powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-window.ps1")" \
+        -ProcessId "$(cat "/proc/$pid/winpid")" -Title "DB Craft"
       ;;
     macos) return 1 ;;
   esac
