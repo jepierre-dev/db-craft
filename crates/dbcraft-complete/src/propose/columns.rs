@@ -22,12 +22,20 @@ impl Site<'_> {
             return;
         };
         let name = found.write(&column.name);
-        let insert = match qualifier {
-            Some(qualifier) => format!("{qualifier}.{name}"),
-            None => name.into_owned(),
-        };
         let detail = column_detail(&column.native, source);
-        let item = ready(&column.name, insert, ProposalKind::Column, detail);
+        let item = match qualifier {
+            // Shown as it is written, or two columns with the same name would look the same.
+            Some(qualifier) => {
+                let insert = format!("{qualifier}.{name}");
+                ready(&insert.clone(), insert, ProposalKind::Column, detail)
+            }
+            None => ready(
+                &column.name,
+                name.into_owned(),
+                ProposalKind::Column,
+                detail,
+            ),
+        };
         found.push_scored(score, distance, order, item);
     }
 

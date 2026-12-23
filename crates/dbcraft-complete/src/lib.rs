@@ -60,7 +60,8 @@ pub struct Completions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal {
-    /// Name to show, without quotes or qualifiers.
+    /// Name to show, without quotes or qualifiers. A column whose name is in several tables, and
+    /// a join condition, are shown as they are inserted.
     pub label: String,
     /// Text to insert.
     pub insert: String,

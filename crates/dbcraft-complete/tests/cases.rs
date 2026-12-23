@@ -450,6 +450,9 @@ fn what_is_replaced_and_how_it_looks() {
         &[],
     );
     assert_eq!(found.items[3].detail, "numeric(12,2) · o");
+    // One that would be ambiguous shows whose it is, as it is inserted.
+    let shown = |label: &str| found.items.iter().filter(|p| p.label == label).count();
+    assert_eq!((shown("o.id"), shown("c.id"), shown("id")), (1, 1, 0));
 }
 
 #[test]
