@@ -1,0 +1,58 @@
+# Dependency policy, checked in CI by cargo-deny: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Only what the project builds for: the released targets plus the MinGW one used on Windows.
+targets = [
+    "x86_64-pc-windows-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+# Vulnerabilities always fail. Every exception needs a reason and a way out.
+version = 2
+yanked = "deny"
+ignore = [
+    # quick-xml 0.30 comes from the Linux accessibility stack of eframe 0.31. It only reads the
+    # D-Bus definitions shipped with those crates while compiling and testing them, never data
+    # from users or servers. Remove both after updating egui.
+    { id = "RUSTSEC-2026-0194", reason = "not used at run time; fixed by updating egui" },
+    { id = "RUSTSEC-2026-0195", reason = "not used at run time; fixed by updating egui" },
+    # Not a vulnerability. tokio-postgres and rusqlite exchange dates with us as chrono types.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained; migration to jiff or time is pending" },
+]
+
+[licenses]
+version = 2
+# Permissive licenses that can be shipped with a MIT OR Apache-2.0 program.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+# Anything else is accepted crate by crate, so a new dependency cannot bring it in unnoticed.
+exceptions = [
+    # Mozilla's list of certificate authorities: data, not code.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    # Fonts bundled by egui.
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+    # Weak copyleft per file: fine while the crate is used unmodified.
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+]
+
+[bans]
+# Duplicated versions come from egui and the Linux desktop stack. They are not an error.
+multiple-versions = "allow"
+# Path dependencies between workspace crates have no version, and cargo-deny only accepts that in
+# crates marked `publish = false`. Change this to "deny" once they are.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
