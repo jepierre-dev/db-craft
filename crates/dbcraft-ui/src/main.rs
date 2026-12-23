@@ -1,3 +1,6 @@
+// Without this, Windows opens a console window next to the app. Debug builds keep it for the logs.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod runtime;
 mod state;
@@ -59,9 +62,22 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "DB Craft",
         native_options,
         Box::new(move |cc| Ok(Box::new(DbCraftApp::new(cc, registry, store, pool)))),
-    )
+    );
+    // There is neither a window nor a console where it could be read.
+    #[cfg(windows)]
+    if let Err(err) = &result {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("DB Craft")
+            .set_description(format!(
+                "No se pudo abrir la ventana. Suele deberse al controlador de la tarjeta gráfica: \
+                 actualízalo y vuelve a intentarlo.\n\nDetalle: {err}"
+            ))
+            .show();
+    }
+    result
 }

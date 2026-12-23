@@ -8,7 +8,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use uuid::Uuid;
 
 use crate::runtime::results;
-use crate::runtime::sessions::Sessions;
+use crate::runtime::sessions::{Sessions, Turn};
 use crate::runtime::{host_keys, sql_files, AppEvent, Epoch, UiCommand};
 use crate::state::{DiagramSource, Level};
 
@@ -145,15 +145,15 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             keep_open,
             source_table,
         } => {
-            sessions.set_running(tab_id, true).await;
+            let turn = sessions.start(tab_id).await;
             let options = QueryOptions {
                 max_rows,
                 keep_open: Some(keep_open),
                 space: RowSpace::new(pool),
             };
             let (result, tx_state) =
-                execute(epoch, tab_id, &sql, options, source_table, &sessions).await;
-            sessions.set_running(tab_id, false).await;
+                execute(epoch, tab_id, &sql, options, source_table, &sessions, &turn).await;
+            sessions.finish(tab_id, &turn).await;
             out.emit(AppEvent::QueryFinished {
                 run_id,
                 result: result.map_err(|e| e.to_string()),
@@ -166,18 +166,20 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             run_id,
             statements,
         } => {
-            sessions.set_running(tab_id, true).await;
+            let turn = sessions.start(tab_id).await;
             let (result, tx_state) = match sessions.for_tab(epoch, tab_id).await {
-                Ok(session) => {
-                    let mut session = session.lock().await;
-                    let result = apply_row_edits(session.as_mut(), &statements).await;
-                    let tx_state = session.tx_state();
-                    drop(session);
-                    (sessions.check_lost(epoch, tab_id, result).await, tx_state)
-                }
-                Err(err) => (Err(err), TxState::Idle),
+                Ok(session) => match turn.take(&session).await {
+                    Ok(mut session) => {
+                        let result = apply_row_edits(session.as_mut(), &statements).await;
+                        let result = sessions.check_lost(epoch, tab_id, result).await;
+                        let _ = turn.leave().await;
+                        (result, Some(session.tx_state()))
+                    }
+                    Err(err) => (Err(err), None),
+                },
+                Err(err) => (Err(err), Some(TxState::Idle)),
             };
-            sessions.set_running(tab_id, false).await;
+            sessions.finish(tab_id, &turn).await;
             out.emit(AppEvent::RowEditsApplied {
                 run_id,
                 result: result.map_err(|e| e.to_string()),
@@ -204,10 +206,10 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             read_id,
             max_rows,
         } => {
-            sessions.set_running(tab_id, true).await;
+            let turn = sessions.start(tab_id).await;
             let (result, tx_state) =
-                results::fetch_more(&sessions, epoch, tab_id, read_id, max_rows).await;
-            sessions.set_running(tab_id, false).await;
+                results::fetch_more(&sessions, &turn, epoch, tab_id, read_id, max_rows).await;
+            sessions.finish(tab_id, &turn).await;
             out.emit(AppEvent::PageRead {
                 tab_id,
                 request,
@@ -280,15 +282,20 @@ async fn execute(
     options: QueryOptions,
     source_table: Option<ObjectPath>,
     sessions: &Sessions,
-) -> (Result<ExecutionOutcome, DbError>, TxState) {
+    turn: &Turn,
+) -> (Result<ExecutionOutcome, DbError>, Option<TxState>) {
     let session = match sessions.for_tab(epoch, tab_id).await {
         Ok(session) => session,
-        Err(err) => return (Err(err), TxState::Idle),
+        Err(err) => return (Err(err), Some(TxState::Idle)),
     };
-    let (mut result, tx_state) = {
-        let mut session = session.lock().await;
-        let result = session.execute(sql, options).await;
-        (result, session.tx_state())
+    let (mut result, tx_state) = match turn.take(&session).await {
+        Ok(mut session) => {
+            let result = session.execute(sql, options).await;
+            // Cancelled or not, what the engine says it did is what counts.
+            let _ = turn.leave().await;
+            (result, Some(session.tx_state()))
+        }
+        Err(err) => (Err(err), None),
     };
 
     if let (Ok(ExecutionOutcome::Rows(rs)), Some(path)) = (&mut result, source_table) {

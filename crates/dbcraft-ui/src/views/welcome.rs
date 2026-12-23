@@ -2,6 +2,7 @@ use dbcraft_core::{ConnectionConfig, EngineKind, ObjectKind, ObjectPath};
 use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::app::DbCraftApp;
+use crate::state::DiagramView;
 use crate::theme::{self, icons, Icon, Palette};
 
 const MAX_TABLE_SHORTCUTS: usize = 6;
@@ -18,6 +19,7 @@ enum Action {
     New(EngineKind),
     Connect(Box<ConnectionConfig>),
     OpenTable(ObjectPath),
+    ShowDiagram,
 }
 
 /// What to do next while there are no results: connect, or start exploring what is connected.
@@ -54,6 +56,7 @@ pub fn render_welcome(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         Some(Action::New(engine)) => app.conn_form.open_new(engine),
         Some(Action::Connect(cfg)) => app.connect_to_saved(*cfg),
         Some(Action::OpenTable(path)) => app.open_table_preview(path),
+        Some(Action::ShowDiagram) => app.show_diagram(&ui.ctx().clone(), DiagramView::All),
         None => {}
     }
 }
@@ -78,7 +81,7 @@ fn connected(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette, action: &mut Opti
         ui,
         p,
         &format!("Conectado a {name}"),
-        "Escribe SQL y pulsa Ctrl+Enter, o abre una tabla para ver sus datos",
+        "Escribe SQL y pulsa Ctrl+Enter, abre una tabla o mira el diagrama",
     );
 
     let mut tables: Vec<&ObjectPath> = app
@@ -94,7 +97,14 @@ fn connected(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette, action: &mut Opti
     }
     let fitting = MAX_TABLE_SHORTCUTS.min((ui.available_width() / 120.0) as usize);
     centered_row(ui, "welcome_tables", |ui| {
-        for path in tables.into_iter().take(fitting) {
+        let icon = Some((Icon::Diagram, p.accent_fg));
+        if theme::ghost_button(ui, p, "Diagrama", icon, true)
+            .on_hover_text("Ver diagrama de la base de datos")
+            .clicked()
+        {
+            *action = Some(Action::ShowDiagram);
+        }
+        for path in tables.into_iter().take(fitting.saturating_sub(1)) {
             let icon = Some((Icon::Table, p.pg_fg));
             let name = path.name();
             if theme::ghost_button(ui, p, name, icon, true).clicked() {

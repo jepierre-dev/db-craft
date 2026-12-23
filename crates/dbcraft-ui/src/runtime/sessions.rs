@@ -1,28 +1,30 @@
 mod schema_read;
+mod turn;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dbcraft_core::{
-    CancelHandle, ConnectionConfig, DatabaseSession, DbError, DriverRegistry, MetadataNode,
-    ObjectPath, TableDetails,
+    ConnectionConfig, DatabaseSession, DbError, DriverRegistry, MetadataNode, ObjectPath,
+    TableDetails,
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+pub use turn::Turn;
+
 use crate::runtime::Epoch;
 
 pub type SharedSession = Arc<Mutex<Box<dyn DatabaseSession>>>;
-type Cancel = Arc<dyn CancelHandle>;
 
 #[derive(Default)]
 struct State {
     epoch: Epoch,
     config: Option<ConnectionConfig>,
-    explorer: Option<(SharedSession, Cancel)>,
-    tabs: HashMap<Uuid, (SharedSession, Cancel)>,
+    explorer: Option<SharedSession>,
+    tabs: HashMap<Uuid, SharedSession>,
     /// Operations in progress of each tab: a page may still be arriving when a query starts.
-    running: HashMap<Uuid, usize>,
+    running: HashMap<Uuid, Vec<Arc<Turn>>>,
     closed_tabs: HashSet<Uuid>,
     schema_reads: schema_read::SchemaReads,
 }
@@ -37,18 +39,14 @@ impl State {
         }
     }
 
-    /// Drops every session and returns the handles of those still executing something.
-    fn reset(&mut self) -> Vec<Cancel> {
+    /// Drops every session and stops whatever was using them.
+    fn reset(&mut self) {
         self.epoch += 1;
         self.config = None;
         self.explorer = None;
+        self.tabs.clear();
         self.schema_reads.cancel_all();
-        let running = std::mem::take(&mut self.running);
-        self.tabs
-            .drain()
-            .filter(|(id, _)| running.contains_key(id))
-            .map(|(_, (_, cancel))| cancel)
-            .collect()
+        cancel_all(self.running.drain().flat_map(|(_, turns)| turns));
     }
 }
 
@@ -77,20 +75,15 @@ impl Sessions {
         config: ConnectionConfig,
         session: Box<dyn DatabaseSession>,
     ) -> Epoch {
-        let cancel = session.cancel_handle();
         let mut state = self.state.lock().await;
-        let leftovers = state.reset();
+        state.reset();
         state.config = Some(config);
-        state.explorer = Some((Arc::new(Mutex::new(session)), cancel));
-        let epoch = state.epoch;
-        drop(state);
-        cancel_all(leftovers).await;
-        epoch
+        state.explorer = Some(Arc::new(Mutex::new(session)));
+        state.epoch
     }
 
     pub async fn disconnect(&self) {
-        let leftovers = self.state.lock().await.reset();
-        cancel_all(leftovers).await;
+        self.state.lock().await.reset();
     }
 
     /// Session of a console, opened on first use.
@@ -98,42 +91,46 @@ impl Sessions {
         let config = {
             let mut state = self.state.lock().await;
             let config = state.check(epoch)?.clone();
-            if let Some((session, _)) = state.tabs.get(&tab_id) {
+            if let Some(session) = state.tabs.get(&tab_id) {
                 return Ok(Arc::clone(session));
             }
             // Each `:memory:` connection is a different database, so all tabs share one.
             if config.database.trim() == ":memory:" {
                 let shared = state.explorer.clone().ok_or_else(no_connection)?;
-                let session = Arc::clone(&shared.0);
-                state.tabs.insert(tab_id, shared);
-                return Ok(session);
+                state.tabs.insert(tab_id, Arc::clone(&shared));
+                return Ok(shared);
             }
             config
         };
 
         let session = self.registry.open_session(&config).await?;
-        let cancel = session.cancel_handle();
         let session: SharedSession = Arc::new(Mutex::new(session));
 
         // The user may have switched connection or closed the tab while this one was opening.
         let mut state = self.state.lock().await;
         state.check(epoch)?;
         if !state.closed_tabs.contains(&tab_id) {
-            state.tabs.insert(tab_id, (Arc::clone(&session), cancel));
+            state.tabs.insert(tab_id, Arc::clone(&session));
         }
         Ok(session)
     }
 
-    pub async fn set_running(&self, tab_id: Uuid, running: bool) {
+    /// Announces an operation of a console, which from here on can be cancelled.
+    pub async fn start(&self, tab_id: Uuid) -> Arc<Turn> {
+        let turn = Arc::new(Turn::default());
         let mut state = self.state.lock().await;
-        let count = state.running.entry(tab_id).or_default();
-        *count = if running {
-            *count + 1
-        } else {
-            count.saturating_sub(1)
-        };
-        if *count == 0 {
-            state.running.remove(&tab_id);
+        let turns = state.running.entry(tab_id).or_default();
+        turns.push(Arc::clone(&turn));
+        turn
+    }
+
+    pub async fn finish(&self, tab_id: Uuid, turn: &Arc<Turn>) {
+        let mut state = self.state.lock().await;
+        if let Some(turns) = state.running.get_mut(&tab_id) {
+            turns.retain(|other| !Arc::ptr_eq(other, turn));
+            if turns.is_empty() {
+                state.running.remove(&tab_id);
+            }
         }
     }
 
@@ -168,20 +165,18 @@ impl Sessions {
     pub async fn close_tab(&self, tab_id: Uuid) {
         let mut state = self.state.lock().await;
         state.closed_tabs.insert(tab_id);
-        let was_running = state.running.remove(&tab_id).is_some();
-        let session = state.tabs.remove(&tab_id);
-        drop(state);
-        if let (true, Some((_, cancel))) = (was_running, session) {
-            cancel_all(vec![cancel]).await;
-        }
+        state.tabs.remove(&tab_id);
+        cancel_all(state.running.remove(&tab_id).unwrap_or_default());
     }
 
+    /// `None` when the console has nothing in progress.
     pub async fn cancel_tab(&self, tab_id: Uuid) -> Option<Result<(), DbError>> {
-        let cancel = {
-            let state = self.state.lock().await;
-            state.tabs.get(&tab_id).map(|(_, c)| Arc::clone(c))?
-        };
-        Some(cancel.cancel().await)
+        let turns = self.state.lock().await.running.get(&tab_id)?.clone();
+        let mut result = Ok(());
+        for turn in turns {
+            result = result.and(turn.cancel().await);
+        }
+        Some(result)
     }
 
     pub async fn list_children(
@@ -221,19 +216,17 @@ impl Sessions {
     async fn explorer(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
         let state = self.state.lock().await;
         state.check(epoch)?;
-        let (session, _) = state.explorer.as_ref().ok_or_else(no_connection)?;
-        Ok(Arc::clone(session))
+        state.explorer.clone().ok_or_else(no_connection)
     }
 
     /// Servers drop idle connections; browsing the schema should recover by itself.
     async fn reopen_explorer(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
         let config = self.state.lock().await.check(epoch)?.clone();
         let session = self.registry.open_session(&config).await?;
-        let cancel = session.cancel_handle();
         let session: SharedSession = Arc::new(Mutex::new(session));
         let mut state = self.state.lock().await;
         state.check(epoch)?;
-        state.explorer = Some((Arc::clone(&session), cancel));
+        state.explorer = Some(Arc::clone(&session));
         Ok(session)
     }
 }
@@ -242,11 +235,12 @@ fn no_connection() -> DbError {
     DbError::Connection("no hay ninguna conexión activa".to_string())
 }
 
-async fn cancel_all(handles: Vec<Cancel>) {
-    for handle in handles {
+/// Without waiting: a server may take its time to answer.
+fn cancel_all(turns: impl IntoIterator<Item = Arc<Turn>>) {
+    for turn in turns {
         tokio::spawn(async move {
-            if let Err(err) = handle.cancel().await {
-                tracing::warn!("no se pudo cancelar una consulta en curso: {err}");
+            if let Err(err) = turn.cancel().await {
+                tracing::warn!("no se pudo cancelar una operación en curso: {err}");
             }
         });
     }

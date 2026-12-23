@@ -331,3 +331,109 @@ fn leaving_with_a_diagram_reading_asks_once_and_only_about_the_console() {
     assert!(!ask_to_close(&mut h), "the second time it closes");
     assert!(h.app.confirmation.is_none());
 }
+
+/// Every accessible button on screen: its name, whether it is enabled and its place.
+fn buttons(h: &mut Harness, width: f32) -> Vec<(String, bool, egui::Rect)> {
+    h.ctx.enable_accesskit();
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 800.0),
+        )),
+        ..egui::RawInput::default()
+    };
+    h.frame_with(input());
+    let output = h.frame_with(input());
+    let update = output.platform_output.accesskit_update.unwrap();
+    let nodes = update.nodes.iter();
+    nodes
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+        .filter_map(|(_, node)| {
+            let (name, b) = (node.label()?.to_string(), node.bounds()?);
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            );
+            Some((name, !node.is_disabled(), rect))
+        })
+        .collect()
+}
+
+#[test]
+fn the_button_of_the_explorer_opens_the_diagram_and_goes_back_to_it() {
+    let mut h = Harness::in_memory();
+    let of_diagram = |h: &mut Harness| {
+        let all = buttons(h, 1280.0);
+        let found = all.into_iter().find(|(name, ..)| name == "Diagrama");
+        found.expect("the button of the explorer")
+    };
+    assert!(!of_diagram(&mut h).1, "there is no connection");
+    h.connect();
+    run(&mut h, "CREATE TABLE clientes (id INTEGER PRIMARY KEY)");
+    let (_, enabled, rect) = of_diagram(&mut h);
+    assert!(enabled);
+
+    let press = |h: &mut Harness| {
+        let focus = |h: &Harness| {
+            let id = h.ctx.memory(|m| m.focused())?;
+            h.ctx.read_response(id).map(|r| r.rect)
+        };
+        h.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        for _ in 0..80 {
+            if focus(h).is_some_and(|r| r.contains(rect.center())) {
+                h.key(Modifiers::NONE, Key::Space);
+                return;
+            }
+            h.key(Modifiers::NONE, Key::Tab);
+            h.frame(Vec::new(), Modifiers::NONE);
+        }
+        panic!("Tab never reaches the button");
+    };
+    press(&mut h);
+    let reading = h.app.diagram.as_ref().unwrap().reading;
+    assert!(reading.is_some());
+    // Pressed again during the read, it does not start another one.
+    let ctx = h.ctx.clone();
+    h.app.show_consoles();
+    h.app.show_diagram(&ctx, DiagramView::All);
+    assert_eq!(h.app.diagram.as_ref().unwrap().reading, reading);
+    assert!(h.app.diagram_in_front());
+    wait_for_diagram(&mut h);
+
+    h.app.show_consoles();
+    h.frame(Vec::new(), Modifiers::NONE);
+    press(&mut h);
+    assert!(h.app.diagram_in_front());
+    assert!(h.app.diagram.as_ref().unwrap().reading.is_none());
+}
+
+#[test]
+fn the_buttons_of_the_explorer_fit_in_its_narrowest_width() {
+    let mut h = Harness::in_memory();
+    h.connect();
+    // The narrowest window, and the explorer squeezed to its minimum.
+    let id = egui::Id::new("explorer_panel");
+    let rect = egui::Rect::from_min_size(egui::pos2(40.0, 48.0), egui::vec2(205.0, 700.0));
+    let state = egui::containers::panel::PanelState { rect };
+    h.ctx.data_mut(|d| d.insert_persisted(id, state));
+    let all = buttons(&mut h, 860.0);
+    let row = |start: &str| {
+        // The bar above has a button for new connections too.
+        let mut found = all
+            .iter()
+            .filter(|(_, _, r)| (40.0..80.0).contains(&r.min.y) && r.max.x < 260.0);
+        let found = found.find(|(name, ..)| name.starts_with(start));
+        found.unwrap_or_else(|| panic!("{start}")).2
+    };
+    let diagram = row("Ver diagrama de la base");
+    let (plus, refresh) = (row("Nueva conexión"), row("Refrescar esquema"));
+    assert!(diagram.max.x <= plus.min.x && plus.max.x <= refresh.min.x);
+    // The word "Explorador" and the margin of the panel.
+    let title = 40.0 + 8.0 + 68.0;
+    assert!(diagram.min.x >= title, "over the title: {diagram:?}");
+    assert!(refresh.max.x <= 40.0 + 205.0 + 8.0);
+}
