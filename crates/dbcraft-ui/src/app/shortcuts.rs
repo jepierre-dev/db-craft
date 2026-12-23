@@ -11,13 +11,19 @@ impl DbCraftApp {
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let pressed = |key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key));
 
+        // Always asked first: the plain pattern of a key also accepts it with Shift.
+        let pressed_with_shift =
+            |key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, key));
+
         let search = pressed(Key::K);
+        let open_file = pressed(Key::O);
+        let reopen_tab = pressed_with_shift(Key::T);
+        let save_as = pressed_with_shift(Key::S);
+        let save = pressed(Key::S);
         let new_tab = pressed(Key::T);
         let close_tab = pressed(Key::W);
         let toggle_explorer = pressed(Key::B);
-        // Shift first: a plain Ctrl+Tab pattern also accepts Ctrl+Shift+Tab.
-        let previous_tab =
-            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab));
+        let previous_tab = pressed_with_shift(Key::Tab);
         let next_tab = pressed(Key::Tab);
         let refresh = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5));
 
@@ -34,6 +40,16 @@ impl DbCraftApp {
         if new_tab {
             self.open_new_tab();
         }
+        if reopen_tab {
+            self.reopen_closed_tab();
+        }
+        if open_file {
+            self.open_sql_file();
+        }
+        // With the diagram in front it would write a console that is not in sight.
+        if (save || save_as) && !self.diagram_in_front() {
+            self.save_active_tab(save_as);
+        }
         if close_tab {
             self.request_close_tab(self.active_tab_idx);
         }
@@ -45,7 +61,7 @@ impl DbCraftApp {
             let step = if next_tab { 1 } else { count - 1 };
             self.activate_tab((self.active_tab_idx + step) % count);
             // egui also reads Tab as "focus the next widget"; this has the last word.
-            self.focus_editor = true;
+            self.focus_active_editor();
         }
         if refresh {
             self.refresh_schema();
@@ -57,7 +73,8 @@ impl DbCraftApp {
         if self.close_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        let reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
+        let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
+        reasons.extend(self.text_lost_on_exit());
         if reasons.is_empty() {
             return;
         }
@@ -76,7 +93,11 @@ impl DbCraftApp {
             ConfirmedAction::RunStatements { tab_id, statements } => {
                 self.start_statements(tab_id, statements, None);
             }
+            ConfirmedAction::RunTableQuery { tab_id, listing } => {
+                self.run_table_query(tab_id, *listing);
+            }
             ConfirmedAction::CloseTab(id) => self.close_tab(id),
+            ConfirmedAction::OverwriteFile(id) => self.save_tab(id, true),
             ConfirmedAction::Connect(config) => self.connect_now(*config),
             ConfirmedAction::Disconnect => self.disconnect_now(),
             ConfirmedAction::DeleteConnection(id) => self.delete_connection_now(id),

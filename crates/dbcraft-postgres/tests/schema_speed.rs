@@ -98,7 +98,7 @@ async fn drop_many(session: &mut dyn DatabaseSession, schema: &str) {
         let ExecutionOutcome::Rows(rows) = result.unwrap() else {
             panic!("expected rows");
         };
-        if rows.rows[0][0].display_compact() == "0" {
+        if rows.rows.value(0, 0).unwrap().display_compact() == "0" {
             break;
         }
         run(session, &drop).await;

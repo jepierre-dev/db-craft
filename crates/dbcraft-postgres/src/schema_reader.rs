@@ -8,7 +8,7 @@ use dbcraft_core::{EngineKind, TxState};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Error, IsolationLevel, Row};
 
-use crate::catalog_race::{ReadError, ATTEMPTS, UNDO};
+use crate::catalog_race::{ReadError, ATTEMPTS, LIMIT_WAIT, UNDO};
 use crate::schema_keys::{read_constraint, read_index, unvalidated_not_null};
 use crate::schema_opaque_sql::{COMMENTS, OBJECTS, SETTINGS};
 use crate::schema_relation::Relation;
@@ -38,7 +38,8 @@ async fn read_snapshot(client: &mut Client) -> Result<CatalogRows, ReadError> {
         .read_only(true)
         .start()
         .await?;
-    tx.batch_execute("SET LOCAL search_path = ''").await?;
+    tx.batch_execute(&format!("SET LOCAL search_path = ''; {LIMIT_WAIT}"))
+        .await?;
     let rows = CatalogRows::fetch(tx.client()).await?;
     tx.commit().await?;
     Ok(rows)

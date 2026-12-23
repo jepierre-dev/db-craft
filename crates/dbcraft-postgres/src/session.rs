@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use dbcraft_core::domain::schema::{
@@ -8,21 +8,22 @@ use dbcraft_core::domain::schema::{
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
     escapes_read_only, leading_keywords, CancelHandle, ColumnMeta, DatabaseSession, DbError,
-    DbValue, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, ServerInfo,
-    TableDetails, TxState,
+    ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage, RowStoreBuilder,
+    ServerInfo, TableDetails, TxState,
 };
 use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{CancelToken, Client, RowStream, Statement};
+use tokio_postgres::{CancelToken, Client, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
+use crate::cursor::{self, can_use_cursor, ReadError, SharedCursor};
 use crate::driver::map_pg_err;
 use crate::introspection;
 use crate::migrator;
 use crate::schema_reader;
 use crate::schema_version;
-use crate::type_mapper::map_pg_cell;
+use crate::type_mapper::push_pg_row;
 
 struct PostgresCancelHandle {
     token: CancelToken,
@@ -41,7 +42,9 @@ impl CancelHandle for PostgresCancelHandle {
 }
 
 pub struct PostgresSession {
-    client: Client,
+    client: Arc<Client>,
+    /// The read left open by the last query.
+    cursor: SharedCursor,
     conn_task: JoinHandle<()>,
     server_info: ServerInfo,
     tx_state: TxState,
@@ -64,7 +67,8 @@ impl PostgresSession {
             tls,
         });
         Self {
-            client,
+            client: Arc::new(client),
+            cursor: SharedCursor::default(),
             conn_task,
             server_info,
             tx_state: TxState::Idle,
@@ -74,38 +78,91 @@ impl PostgresSession {
         }
     }
 
-    async fn run(&mut self, sql: &str, limit: usize) -> Result<Output, tokio_postgres::Error> {
+    async fn run(&mut self, sql: &str, options: &QueryOptions) -> Result<Output, ReadError> {
         let stmt = self.client.prepare(sql).await?;
         if stmt.columns().is_empty() {
-            return self.client.execute(&stmt, &[]).await.map(Output::Affected);
+            let affected = self.client.execute(&stmt, &[]).await?;
+            return Ok(Output::Affected(affected));
         }
-        let (rows, truncated) = if self.tx_state == TxState::Idle && is_plain_query(sql) {
-            self.fetch_bounded(&stmt, limit).await?
+        let page = if can_use_cursor(sql) {
+            let in_transaction = self.tx_state != TxState::Idle;
+            let slot = &self.cursor;
+            cursor::open(&self.client, slot, &stmt, sql, options, in_transaction).await?
         } else {
-            let no_params: [&(dyn ToSql + Sync); 0] = [];
-            collect_rows(self.client.query_raw(&stmt, no_params).await?, limit).await?
+            self.run_as_written(&stmt, options).await?
         };
         Ok(Output::Rows {
             columns: column_metadata(&stmt),
-            rows,
-            truncated,
+            page,
         })
     }
 
-    /// Reads through a server-side portal so the server itself stops after `limit + 1` rows.
-    /// Dropping a plain stream early would still make it send the whole result, leaving the
-    /// session blocked until every row had crossed the network.
-    async fn fetch_bounded(
-        &mut self,
+    /// For statements that write and return rows: they run to completion, and only the rows
+    /// that fit are kept.
+    async fn run_as_written(
+        &self,
         stmt: &Statement,
-        limit: usize,
-    ) -> Result<(Vec<Vec<DbValue>>, bool), tokio_postgres::Error> {
-        let tx = self.client.transaction().await?;
-        let portal = tx.bind(stmt, &[]).await?;
-        let max_rows = i32::try_from(limit + 1).unwrap_or(i32::MAX);
-        let result = collect_rows(tx.query_portal_raw(&portal, max_rows).await?, limit).await?;
-        tx.commit().await?;
-        Ok(result)
+        options: &QueryOptions,
+    ) -> Result<RowPage, ReadError> {
+        let limit = options.max_rows.max(1);
+        let mut builder = RowStoreBuilder::new(stmt.columns().len(), Arc::clone(&options.space));
+        let mut truncated = false;
+        let no_params: [&(dyn ToSql + Sync); 0] = [];
+        let stream = self.client.query_raw(stmt, no_params).await?;
+        pin_mut!(stream);
+        while let Some(row) = stream.next().await {
+            let row = row?;
+            if builder.len() == limit {
+                truncated = true;
+                break;
+            }
+            push_pg_row(&mut builder, &row)?;
+        }
+        Ok(RowPage {
+            rows: builder.finish()?,
+            truncated,
+            more: None,
+        })
+    }
+
+    /// Ends the open read, if any, so what comes next runs exactly as without it.
+    async fn finish_read(&self) {
+        if let Some(cursor) = self.cursor.lock().await.take() {
+            // If the server had already closed the session, the next statement will say so.
+            let _ = cursor::close(&self.client, cursor).await;
+        }
+    }
+
+    fn explain(&mut self, err: ReadError) -> DbError {
+        let err = match err {
+            ReadError::Server(err) => map_pg_err(err),
+            ReadError::Local(err) => err,
+        };
+        if matches!(err, DbError::Connection(_)) {
+            self.tx_state = TxState::Idle;
+        }
+        err
+    }
+}
+
+/// The whole connection, for what opens and closes transactions of its own. The open read has to
+/// end first: its transaction is not one of the user, and nobody else may see it.
+async fn wait_for_client(client: &mut Arc<Client>) -> Result<&mut Client, DbError> {
+    // The timer of that read shares the client until its task goes away.
+    while Arc::strong_count(client) > 1 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    Arc::get_mut(client).ok_or_else(|| DbError::Internal("la conexión está en uso".to_string()))
+}
+
+impl Drop for PostgresSession {
+    /// The timer of an open read shares the client, so on its own it would keep the connection,
+    /// and the locks of the read, until it ran out.
+    fn drop(&mut self) {
+        // If it is taken, the timer is already ending the read.
+        if let Ok(mut slot) = self.cursor.try_lock() {
+            slot.take();
+        }
     }
 }
 
@@ -113,34 +170,8 @@ enum Output {
     Affected(u64),
     Rows {
         columns: Vec<ColumnMeta>,
-        rows: Vec<Vec<DbValue>>,
-        truncated: bool,
+        page: RowPage,
     },
-}
-
-/// Statements that only return rows. Anything else (`INSERT ... RETURNING`, `CALL`) must run
-/// to completion exactly as written.
-fn is_plain_query(sql: &str) -> bool {
-    matches!(
-        leading_keywords(sql).first().map(String::as_str),
-        Some("SELECT" | "TABLE" | "VALUES")
-    )
-}
-
-async fn collect_rows(
-    stream: RowStream,
-    limit: usize,
-) -> Result<(Vec<Vec<DbValue>>, bool), tokio_postgres::Error> {
-    pin_mut!(stream);
-    let mut rows = Vec::new();
-    while let Some(row) = stream.next().await {
-        let row = row?;
-        if rows.len() == limit {
-            return Ok((rows, true));
-        }
-        rows.push((0..row.len()).map(|i| map_pg_cell(&row, i)).collect());
-    }
-    Ok((rows, false))
 }
 
 fn column_metadata(stmt: &Statement) -> Vec<ColumnMeta> {
@@ -196,22 +227,28 @@ impl DatabaseSession for PostgresSession {
         &mut self,
         parent: Option<&ObjectPath>,
     ) -> Result<Vec<MetadataNode>, DbError> {
+        self.finish_read().await;
         introspection::list_children(&self.client, self.tx_state, parent).await
     }
 
     async fn table_details(&mut self, path: &ObjectPath) -> Result<TableDetails, DbError> {
+        self.finish_read().await;
         introspection::table_details(&self.client, self.tx_state, path).await
     }
 
     async fn read_schema(&mut self) -> Result<SchemaModel, DbError> {
-        let model = schema_reader::read_schema(&mut self.client, self.tx_state).await?;
-        Ok(model)
+        let tx_state = self.tx_state;
+        // It uses savepoints with the same name as this read, whose cursor has to be gone.
+        self.finish_read().await;
+        let client = wait_for_client(&mut self.client).await?;
+        Ok(schema_reader::read_schema(client, tx_state).await?)
     }
 
     async fn schema_version(&mut self) -> Result<Option<String>, DbError> {
         if self.tx_state != TxState::Idle {
             return Ok(None);
         }
+        self.finish_read().await;
         let version = schema_version::schema_version(&self.client).await;
         version.map(Some).map_err(map_pg_err)
     }
@@ -221,7 +258,10 @@ impl DatabaseSession for PostgresSession {
         request: &MigrationRequest,
     ) -> Result<MigrationReport, MigrationError> {
         self.migration_guard.authorize(request, self.tx_state)?;
-        migrator::apply(&mut self.client, &self.migration_guard, request).await
+        self.finish_read().await;
+        let client = wait_for_client(&mut self.client).await;
+        let client = client.map_err(|e| MigrationError::Rejected(e.to_string()))?;
+        migrator::apply(client, &self.migration_guard, request).await
     }
 
     async fn execute(
@@ -235,34 +275,50 @@ impl DatabaseSession for PostgresSession {
             ));
         }
 
+        self.finish_read().await;
         let start = Instant::now();
-        let result = self.run(sql, options.max_rows.max(1)).await;
+        let result = self.run(sql, &options).await;
         let elapsed_ms = start.elapsed().as_millis();
-        self.tx_state = next_tx_state(self.tx_state, sql, result.is_ok());
+        let accepted = !matches!(result, Err(ReadError::Server(_)));
+        self.tx_state = next_tx_state(self.tx_state, sql, accepted);
 
         match result {
             Ok(Output::Affected(rows_affected)) => Ok(ExecutionOutcome::Affected {
                 rows_affected,
                 elapsed_ms,
             }),
-            Ok(Output::Rows {
+            Ok(Output::Rows { columns, page }) => Ok(ExecutionOutcome::Rows(ResultSet {
                 columns,
-                rows,
-                truncated,
-            }) => Ok(ExecutionOutcome::Rows(ResultSet {
-                columns,
-                rows,
+                rows: page.rows,
                 elapsed_ms,
-                truncated,
+                truncated: page.truncated,
+                more: page.more,
             })),
-            Err(err) => {
-                let err = map_pg_err(err);
-                if matches!(err, DbError::Connection(_)) {
-                    self.tx_state = TxState::Idle;
-                }
-                Err(err)
-            }
+            Err(err) => Err(self.explain(err)),
         }
+    }
+
+    async fn fetch_more(&mut self, id: u64, max_rows: usize) -> Result<RowPage, DbError> {
+        let cursor = {
+            let mut slot = self.cursor.lock().await;
+            slot.take_if(|c| c.read.id == id)
+        };
+        let Some(cursor) = cursor else {
+            return Err(if self.client.is_closed() {
+                self.tx_state = TxState::Idle;
+                DbError::Connection("el servidor cerró la sesión".to_string())
+            } else {
+                DbError::read_ended()
+            });
+        };
+        cursor::fetch_more(&self.client, &self.cursor, cursor, max_rows.max(1))
+            .await
+            .map_err(|err| self.explain(err))
+    }
+
+    async fn end_read(&mut self) -> Result<(), DbError> {
+        self.finish_read().await;
+        Ok(())
     }
 
     async fn close(self: Box<Self>) -> Result<(), DbError> {
@@ -296,18 +352,6 @@ mod tests {
             (InTransaction, "END", true, Idle),
         ] {
             assert_eq!(next_tx_state(current, sql, ok), expected, "{sql}");
-        }
-    }
-
-    #[test]
-    fn only_pure_queries_use_a_bounded_portal() {
-        assert!(is_plain_query("-- x\nselect 1"));
-        for sql in [
-            "INSERT INTO t VALUES (1) RETURNING id",
-            "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
-            "CALL p()",
-        ] {
-            assert!(!is_plain_query(sql), "{sql}");
         }
     }
 }

@@ -4,8 +4,8 @@ use async_trait::async_trait;
 
 use crate::domain::{
     schema::{MigrationError, MigrationReport, MigrationRequest, SchemaModel},
-    DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ServerInfo, TableDetails,
-    TxState,
+    DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, RowPage, ServerInfo,
+    TableDetails, TxState,
 };
 
 /// Handle that can request real server-side or driver-side cancellation of a running query.
@@ -54,6 +54,14 @@ pub trait DatabaseSession: Send {
         sql: &str,
         options: QueryOptions,
     ) -> Result<ExecutionOutcome, DbError>;
+
+    /// Reads up to `max_rows` more rows of the read `id`, left open by the last `execute`.
+    /// Fails if that read already ended; the rows obtained before stay valid.
+    async fn fetch_more(&mut self, id: u64, max_rows: usize) -> Result<RowPage, DbError>;
+
+    /// Ends the read left open by the last `execute`, if any, releasing what it holds in the
+    /// server. Executing anything else also ends it.
+    async fn end_read(&mut self) -> Result<(), DbError>;
 
     /// Closes the underlying connection cleanly.
     async fn close(self: Box<Self>) -> Result<(), DbError>;

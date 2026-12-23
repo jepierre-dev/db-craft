@@ -8,13 +8,13 @@ use crate::state::{BottomTab, Confirmation, ConfirmedAction, Level, Run};
 use crate::views::count;
 
 impl DbCraftApp {
-    pub(super) fn process_events(&mut self) {
+    pub(super) fn process_events(&mut self, ctx: &egui::Context) {
         for event in self.worker.drain_events() {
-            self.process_event(event);
+            self.process_event(event, ctx);
         }
     }
 
-    fn process_event(&mut self, event: AppEvent) {
+    fn process_event(&mut self, event: AppEvent, ctx: &egui::Context) {
         match event {
             AppEvent::TestConnectionResult { test_id, result } => {
                 if self.conn_form.test_id == Some(test_id) {
@@ -118,6 +118,11 @@ impl DbCraftApp {
                     }
                 }
             }
+            AppEvent::DiagramRead {
+                epoch,
+                read_id,
+                result,
+            } => self.finish_diagram_read(epoch, read_id, result),
             AppEvent::QueryFinished {
                 run_id,
                 result,
@@ -128,6 +133,19 @@ impl DbCraftApp {
                 result,
                 tx_state,
             } => self.finish_row_edits(run_id, result, tx_state),
+            AppEvent::SqlFile(event) => self.handle_file_event(event),
+            AppEvent::PageRead {
+                tab_id,
+                request,
+                result,
+                tx_state,
+            } => self.finish_page(tab_id, request, result, tx_state),
+            AppEvent::SummaryReady {
+                tab_id,
+                key,
+                result,
+            } => self.finish_summary(tab_id, key, result),
+            AppEvent::TextReady { text, rows } => self.text_ready(text, rows, ctx),
             AppEvent::Notice { level, text } => self.messages.notify(level, text),
         }
     }
@@ -160,6 +178,11 @@ impl DbCraftApp {
         let tab = &mut self.tabs[idx];
         let title = tab.title.clone();
         let (step, total) = run.step;
+        tab.view.from_table = tab
+            .preview
+            .as_ref()
+            .is_some_and(|(_, listed)| *listed == run.sql);
+        tab.view.sql.clone_from(&run.sql);
 
         match result {
             Ok(outcome) => {
@@ -186,6 +209,10 @@ impl DbCraftApp {
                 tab.result_origin = Some(run.connection.clone());
                 tab.source_table = run.source_table.clone();
                 tab.selected_cell = None;
+                tab.view.reset();
+                if let ExecutionOutcome::Rows(rs) = &outcome {
+                    tab.view.paging.wait(rs.more);
+                }
                 tab.last_result = Some(outcome);
 
                 let pending: Vec<String> = tab.queue.drain(..).collect();

@@ -1,5 +1,5 @@
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use dbcraft_core::DbValue;
+use dbcraft_core::{DbError, DbValue, RowStoreBuilder};
 use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -108,8 +108,16 @@ impl<'a> FromSql<'a> for FallbackValue {
     }
 }
 
+/// Adds a row to the store.
+pub fn push_pg_row(builder: &mut RowStoreBuilder, row: &Row) -> Result<(), DbError> {
+    for idx in 0..row.len() {
+        builder.push((&map_pg_cell(row, idx)).into());
+    }
+    builder.end_row()
+}
+
 /// Maps a single PostgreSQL row cell to `DbValue` by inspecting its exact `Type` / OID.
-pub fn map_pg_cell(row: &Row, idx: usize) -> DbValue {
+fn map_pg_cell(row: &Row, idx: usize) -> DbValue {
     let ty = row.columns()[idx].type_();
 
     match *ty {

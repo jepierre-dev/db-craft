@@ -61,9 +61,14 @@ async fn run(session: &mut Session, sql: &str) {
 }
 
 async fn rows(session: &mut Session, sql: &str) -> Vec<Vec<DbValue>> {
-    let options = QueryOptions { max_rows: 10_000 };
+    let options = QueryOptions {
+        max_rows: 10_000,
+        ..QueryOptions::default()
+    };
     match session.execute(sql, options).await {
-        Ok(ExecutionOutcome::Rows(result)) => result.rows,
+        Ok(ExecutionOutcome::Rows(result)) => (0..result.rows.len())
+            .map(|row| result.rows.row(row).unwrap())
+            .collect(),
         other => panic!("{other:?}\n{sql}"),
     }
 }

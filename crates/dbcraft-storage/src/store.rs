@@ -1,3 +1,5 @@
+mod diagram_positions;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,9 +10,12 @@ use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
+use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
 use crate::error::StorageError;
 use crate::models::QueryHistoryEntry;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
+
+pub use diagram_positions::DiagramPosition;
 
 /// Older entries are pruned: history is a convenience, not an ever-growing log on disk.
 const MAX_HISTORY_ENTRIES: i64 = 5_000;
@@ -68,6 +73,15 @@ impl AppStore {
         self.db_path.as_deref()
     }
 
+    /// What another thread needs to open its own `ConsoleStore` over this database. `None` when
+    /// the store is in memory.
+    pub fn console_source(&self) -> Option<ConsoleSource> {
+        Some(ConsoleSource {
+            path: self.db_path.clone()?,
+            secrets: Arc::clone(&self.secrets),
+        })
+    }
+
     fn init_schema(&self) -> Result<(), StorageError> {
         self.conn.execute_batch(
             r#"
@@ -115,6 +129,7 @@ impl AppStore {
             );
             "#,
         )?;
+        self.conn.execute_batch(CONSOLES_SCHEMA)?;
         // Lightweight forward migrations for existing local databases.
         let _ = self
             .conn
@@ -125,6 +140,7 @@ impl AppStore {
         let _ = self
             .conn
             .execute("ALTER TABLE connections ADD COLUMN tls_mode TEXT", []);
+        self.conn.execute_batch(diagram_positions::DIAGRAM_SCHEMA)?;
         self.migrate_plaintext_secrets()
     }
 

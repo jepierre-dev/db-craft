@@ -15,13 +15,16 @@ pub async fn run(session: &mut Session, sql: &str) {
 }
 
 pub async fn column(session: &mut Session, sql: &str) -> BTreeSet<String> {
-    let options = QueryOptions { max_rows: 100_000 };
+    let options = QueryOptions {
+        max_rows: 100_000,
+        ..QueryOptions::default()
+    };
     let result = session.execute(sql, options).await;
     let ExecutionOutcome::Rows(rows) = result.unwrap() else {
         panic!("expected rows");
     };
-    let values = rows.rows.iter().map(|row| row[0].display_compact());
-    values.map(|v| v.to_string()).collect()
+    let values = (0..rows.rows.len()).filter_map(|i| rows.rows.value(i, 0));
+    values.map(|v| v.display_compact().to_string()).collect()
 }
 
 /// What to check of the whole statement, besides the grammar up to the cursor.

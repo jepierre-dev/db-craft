@@ -43,10 +43,20 @@ impl From<ReadError> for DbError {
     fn from(error: ReadError) -> Self {
         match error {
             ReadError::Changing(detail) => DbError::Query(changing(&detail)),
+            ReadError::Other(error) if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
+                DbError::Query(LOCKED.to_string())
+            }
             ReadError::Other(error) => map_pg_err(error),
         }
     }
 }
+
+/// Printing a definition needs its tables. Without a limit, a change that somebody left
+/// unconfirmed, maybe in a console of this app, would keep the read waiting forever.
+pub(crate) const LIMIT_WAIT: &str = "SET LOCAL lock_timeout = '5s'";
+
+const LOCKED: &str = "una transacción sin terminar tiene bloqueada alguna tabla. Si es la de una \
+     de tus consolas, confírmala o reviértela y vuelve a intentarlo";
 
 fn is_gone(code: &SqlState, message: &str) -> bool {
     *code == SqlState::INTERNAL_ERROR && GONE.iter().any(|text| message.starts_with(text))
@@ -70,14 +80,16 @@ pub(crate) async fn query(
 ) -> Result<Vec<Row>, ReadError> {
     let mut attempt = 1;
     loop {
-        let result = if tx_state == TxState::Idle {
-            client.query(sql, params).await
+        let (start, end) = if tx_state == TxState::Idle {
+            ("BEGIN READ ONLY", "ROLLBACK")
         } else {
-            client.batch_execute("SAVEPOINT dbcraft_read").await?;
-            let result = client.query(sql, params).await;
-            client.batch_execute(UNDO).await?;
-            result
+            ("SAVEPOINT dbcraft_read", UNDO)
         };
+        client
+            .batch_execute(&format!("{start}; {LIMIT_WAIT}"))
+            .await?;
+        let result = client.query(sql, params).await;
+        client.batch_execute(end).await?;
         match result.map_err(ReadError::from) {
             Err(ReadError::Changing(_)) if attempt < ATTEMPTS => attempt += 1,
             result => return result,

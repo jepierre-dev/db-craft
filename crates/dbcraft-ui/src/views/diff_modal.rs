@@ -25,7 +25,8 @@ pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
     let is_running = tab.is_running();
     let statements = match (&tab.source_table, &tab.last_result) {
         (Some(table), Some(ExecutionOutcome::Rows(rs))) => {
-            build_diff_sql(table, &rs.columns, &rs.rows, &tab.changes, quote, engine)
+            let original = |row| tab.changes.original(row).cloned();
+            build_diff_sql(table, &rs.columns, original, &tab.changes, quote, engine)
         }
         _ => Ok(Vec::new()),
     };

@@ -125,6 +125,16 @@ pub fn leading_keywords(sql: &str) -> Vec<String> {
         .collect()
 }
 
+/// True when whatever is written right after `prefix` is code: not a string, a quoted
+/// identifier nor a comment.
+pub fn ends_in_code(prefix: &str) -> bool {
+    // A character that is always a token of its own, unless something swallows it.
+    let probe = format!("{prefix}\0");
+    tokenize(&probe)
+        .last()
+        .is_some_and(|t| t.kind == TokenKind::Symbol && t.start == prefix.len())
+}
+
 fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
 }
@@ -147,7 +157,7 @@ fn skip_quoted(bytes: &[u8], open: usize, quote: u8, backslash_escapes: bool) ->
     bytes.len()
 }
 
-fn skip_block_comment(bytes: &[u8], open: usize) -> usize {
+pub(crate) fn skip_block_comment(bytes: &[u8], open: usize) -> usize {
     let mut i = open + 2;
     let mut depth = 1usize;
     while i < bytes.len() && depth > 0 {
@@ -218,6 +228,18 @@ mod tests {
     fn unterminated_input_never_panics() {
         for sql in ["'abc", "\"abc", "/* abc", "$a$ abc", r"E'abc\", "$", "ñ'é"] {
             let _ = tokenize(sql);
+        }
+    }
+
+    #[test]
+    fn tells_code_from_strings_and_comments() {
+        for prefix in [
+            "", "SELECT ", "'a'", "'a' ", "-- x\n", "/* x */", "$$x$$", "a -",
+        ] {
+            assert!(ends_in_code(prefix), "{prefix}");
+        }
+        for prefix in ["'a", "'it''s", "\"a", "-- x", "/* x", "$$x", r"E'\'"] {
+            assert!(!ends_in_code(prefix), "{prefix}");
         }
     }
 

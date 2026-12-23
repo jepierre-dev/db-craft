@@ -1,3 +1,5 @@
+mod schema_read;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -19,8 +21,10 @@ struct State {
     config: Option<ConnectionConfig>,
     explorer: Option<(SharedSession, Cancel)>,
     tabs: HashMap<Uuid, (SharedSession, Cancel)>,
-    running: HashSet<Uuid>,
+    /// Operations in progress of each tab: a page may still be arriving when a query starts.
+    running: HashMap<Uuid, usize>,
     closed_tabs: HashSet<Uuid>,
+    schema_reads: schema_read::SchemaReads,
 }
 
 impl State {
@@ -38,10 +42,11 @@ impl State {
         self.epoch += 1;
         self.config = None;
         self.explorer = None;
+        self.schema_reads.cancel_all();
         let running = std::mem::take(&mut self.running);
         self.tabs
             .drain()
-            .filter(|(id, _)| running.contains(id))
+            .filter(|(id, _)| running.contains_key(id))
             .map(|(_, (_, cancel))| cancel)
             .collect()
     }
@@ -121,9 +126,13 @@ impl Sessions {
 
     pub async fn set_running(&self, tab_id: Uuid, running: bool) {
         let mut state = self.state.lock().await;
-        if running {
-            state.running.insert(tab_id);
+        let count = state.running.entry(tab_id).or_default();
+        *count = if running {
+            *count + 1
         } else {
+            count.saturating_sub(1)
+        };
+        if *count == 0 {
             state.running.remove(&tab_id);
         }
     }
@@ -139,7 +148,7 @@ impl Sessions {
     pub async fn close_tab(&self, tab_id: Uuid) {
         let mut state = self.state.lock().await;
         state.closed_tabs.insert(tab_id);
-        let was_running = state.running.remove(&tab_id);
+        let was_running = state.running.remove(&tab_id).is_some();
         let session = state.tabs.remove(&tab_id);
         drop(state);
         if let (true, Some((_, cancel))) = (was_running, session) {

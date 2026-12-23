@@ -6,6 +6,7 @@ use egui::{Color32, RichText};
 
 use super::ExplorerAction;
 use crate::app::DbCraftApp;
+use crate::state::DiagramView;
 use crate::theme::{self, Icon, Palette};
 use crate::views::file_name;
 
@@ -205,6 +206,9 @@ impl Tree<'_> {
                     "Ver estructura / DDL",
                     ExplorerAction::InspectTable(path()),
                 );
+                if let Some(view) = diagram_of(&node.path) {
+                    item(ui, "Ver diagrama", ExplorerAction::ShowDiagram(view));
+                }
                 ui.separator();
                 let name = node.path.quoted(self.quote);
                 item(
@@ -215,12 +219,25 @@ impl Tree<'_> {
             } else {
                 item(ui, "Refrescar", ExplorerAction::RefreshSchema);
                 item(ui, "Nueva consola SQL", ExplorerAction::NewConsole);
+                if let Some(view) = diagram_of(&node.path) {
+                    item(ui, "Ver diagrama", ExplorerAction::ShowDiagram(view));
+                }
             }
             if ui.button("Copiar nombre").clicked() {
                 ui.ctx().copy_text(node.path.quoted(self.quote));
                 ui.close_menu();
             }
         });
+    }
+}
+
+/// What to draw for a node: everything, a schema, or a table with its neighbours.
+fn diagram_of(path: &ObjectPath) -> Option<DiagramView> {
+    match (path.kind, path.segments.as_slice()) {
+        (ObjectKind::Database, _) => Some(DiagramView::All),
+        (ObjectKind::Schema, [schema]) => Some(DiagramView::Schema(schema.clone())),
+        (ObjectKind::Table, [schema, table]) => Some(DiagramView::around(schema, table)),
+        _ => None,
     }
 }
 
@@ -291,6 +308,20 @@ mod tests {
         assert!(has_match_below(&schema, "client", &children));
         assert!(has_match_below(&schema, "email", &children));
         assert!(!has_match_below(&schema, "pedido", &children));
+    }
+
+    #[test]
+    fn tables_and_what_contains_them_have_a_diagram() {
+        let view = |kind, segments: &[&str]| diagram_of(&node(kind, segments).path);
+        assert_eq!(
+            view(ObjectKind::Database, &["main"]),
+            Some(DiagramView::All)
+        );
+        let schema = DiagramView::Schema("ventas".into());
+        assert_eq!(view(ObjectKind::Schema, &["ventas"]), Some(schema));
+        let table = DiagramView::around("ventas", "pedidos");
+        assert_eq!(view(ObjectKind::Table, &["ventas", "pedidos"]), Some(table));
+        assert_eq!(view(ObjectKind::View, &["ventas", "resumen"]), None);
     }
 
     #[test]

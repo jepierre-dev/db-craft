@@ -2,7 +2,7 @@ use dbcraft_core::{ConnectionConfig, EngineKind, ObjectKind, ObjectPath};
 use egui::{Color32, CornerRadius, FontId, Key, Modifiers, Pos2, RichText, Sense, TextEdit, Vec2};
 
 use crate::app::DbCraftApp;
-use crate::state::BottomTab;
+use crate::state::{BottomTab, DiagramView};
 use crate::theme::{self, icons, Icon, Palette};
 use crate::views::engine_tag;
 
@@ -17,6 +17,8 @@ enum PaletteAction {
     Explain,
     Refresh,
     History,
+    Diagram(DiagramView),
+    SampleDiagram,
     ToggleTheme,
 }
 
@@ -136,7 +138,12 @@ pub fn render_command_palette(app: &mut DbCraftApp, ctx: &egui::Context) {
         Some(PaletteAction::NewTab) => app.open_new_tab(),
         Some(PaletteAction::Explain) => app.explain_active_tab(),
         Some(PaletteAction::Refresh) => app.refresh_schema(),
-        Some(PaletteAction::History) => app.bottom_tab = BottomTab::History,
+        Some(PaletteAction::History) => {
+            app.bottom_tab = BottomTab::History;
+            app.show_consoles();
+        }
+        Some(PaletteAction::Diagram(view)) => app.show_diagram(ctx, view),
+        Some(PaletteAction::SampleDiagram) => app.show_sample_diagram(ctx),
         Some(PaletteAction::ToggleTheme) => app.toggle_theme(ctx),
         None => {}
     }
@@ -206,7 +213,19 @@ fn matching_entries(app: &DbCraftApp, p: &Palette) -> Vec<Entry> {
             connected,
         ),
         ("Refrescar esquema", "F5", PaletteAction::Refresh, connected),
+        (
+            "Ver diagrama de la base de datos",
+            "",
+            PaletteAction::Diagram(DiagramView::All),
+            connected,
+        ),
         ("Ver historial", "", PaletteAction::History, true),
+        (
+            "Abrir diagrama de ejemplo",
+            "",
+            PaletteAction::SampleDiagram,
+            true,
+        ),
         (
             "Cambiar entre tema claro y oscuro",
             "",
@@ -224,6 +243,20 @@ fn matching_entries(app: &DbCraftApp, p: &Palette) -> Vec<Entry> {
         action,
     });
 
+    // Only when searching: with nothing typed they would bury the other actions.
+    let roots = app.root_nodes.iter().filter(|_| !query.is_empty());
+    let schemas = roots.filter(|n| n.path.kind == ObjectKind::Schema);
+    let diagrams = schemas.filter_map(|n| {
+        let title = format!("Ver diagrama de {}", n.label);
+        matches(&title).then(|| Entry {
+            section: "Acciones",
+            tag: command,
+            title,
+            hint: "Esquema",
+            action: PaletteAction::Diagram(DiagramView::Schema(n.label.clone())),
+        })
+    });
+
     // Connected, the user is most likely after a table, and a reflex Enter must not switch to
     // another database.
     if !connected {
@@ -234,6 +267,7 @@ fn matching_entries(app: &DbCraftApp, p: &Palette) -> Vec<Entry> {
         entries.extend(connections);
     }
     entries.extend(actions);
+    entries.extend(diagrams);
     entries
 }
 

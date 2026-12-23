@@ -1,0 +1,219 @@
+use std::sync::Arc;
+
+use dbcraft_diagram::Point;
+use dbcraft_storage::{DiagramPosition, StorageError};
+
+use crate::app::DbCraftApp;
+use crate::runtime::{Epoch, UiCommand};
+use crate::state::{DiagramSource, DiagramState, DiagramView, Level, TableKey};
+use crate::views::database_label;
+
+const MINIMAP: &str = "diagram_minimap";
+
+impl DbCraftApp {
+    /// Reads the active connection and shows part of it, in place of the previous diagram.
+    pub(crate) fn show_diagram(&mut self, ctx: &egui::Context, view: DiagramView) {
+        let Some(active) = &self.active_connection else {
+            return;
+        };
+        let (name, id) = (database_label(active).to_string(), active.config.id);
+        let mut diagram = self.new_diagram(ctx, name, view);
+        diagram.connection = Some(id);
+        self.close_diagram();
+        self.diagram = Some(diagram);
+        self.refresh_diagram();
+    }
+
+    pub(crate) fn show_sample_diagram(&mut self, ctx: &egui::Context) {
+        let mut diagram = self.new_diagram(ctx, "ejemplo".to_string(), DiagramView::All);
+        let graph = dbcraft_diagram::sample::workshop();
+        diagram.receive(DiagramSource::from_graph(graph));
+        diagram.draw(Vec::new(), true);
+        self.close_diagram();
+        self.diagram = Some(diagram);
+    }
+
+    fn new_diagram(&self, ctx: &egui::Context, name: String, view: DiagramView) -> DiagramState {
+        let ctx = ctx.clone();
+        let mut diagram = DiagramState::new(name, view, Arc::new(move || ctx.request_repaint()));
+        let remembered = self.store.as_ref().map(|s| s.get_setting(MINIMAP));
+        let hidden = matches!(remembered, Some(Ok(Some(value))) if value == "false");
+        diagram.minimap = !hidden;
+        diagram
+    }
+
+    pub(crate) fn close_diagram(&mut self) {
+        self.stop_diagram_read();
+        self.diagram = None;
+    }
+
+    /// Whether the diagram can be read again: its connection is the active one.
+    pub(crate) fn can_refresh_diagram(&self) -> bool {
+        let connection = self.diagram.as_ref().and_then(|d| d.connection);
+        connection.is_some_and(|id| self.is_active(id))
+    }
+
+    pub(crate) fn refresh_diagram(&mut self) {
+        if !self.can_refresh_diagram() {
+            return;
+        }
+        self.stop_diagram_read();
+        let (Some(active), Some(diagram)) = (&self.active_connection, &mut self.diagram) else {
+            return;
+        };
+        let read_id = self.next_run_id;
+        self.next_run_id += 1;
+        diagram.reading = Some(read_id);
+        diagram.error = None;
+        self.worker.send(UiCommand::ReadDiagram {
+            epoch: active.epoch,
+            read_id,
+        });
+    }
+
+    fn stop_diagram_read(&mut self) {
+        let diagram = self.diagram.as_mut();
+        if let Some(read_id) = diagram.and_then(|d| d.reading.take()) {
+            self.worker.send(UiCommand::CancelDiagramRead { read_id });
+        }
+    }
+
+    /// The user does not want to wait, or the connection is gone. What was already drawn stays.
+    pub(crate) fn abandon_diagram_read(&mut self) {
+        self.stop_diagram_read();
+        self.diagram.take_if(|d| d.source.is_none());
+    }
+
+    pub(super) fn finish_diagram_read(
+        &mut self,
+        epoch: Epoch,
+        read_id: u64,
+        result: Result<DiagramSource, String>,
+    ) {
+        let is_current = self
+            .active_connection
+            .as_ref()
+            .is_some_and(|c| c.epoch == epoch);
+        let expected = self
+            .diagram
+            .as_ref()
+            .is_some_and(|d| d.reading == Some(read_id));
+        let (true, true, Some(diagram)) = (is_current, expected, &mut self.diagram) else {
+            return;
+        };
+        diagram.reading = None;
+        let source = match result {
+            Ok(source) => source,
+            Err(err) => {
+                let text = format!("No se pudo leer la base de datos para el diagrama: {err}");
+                if diagram.scene.is_none() {
+                    diagram.error = Some(text.clone());
+                    self.messages.log(Level::Error, text);
+                } else {
+                    self.messages.notify(Level::Error, text);
+                }
+                return;
+            }
+        };
+
+        let view = diagram.view.clone();
+        let is_refresh = diagram.scene.is_some();
+        if !diagram.receive(source) {
+            if let DiagramView::Around { table, .. } = &view {
+                let text = format!(
+                    "«{}» ya no existe o todavía no se puede dibujar. Se muestra su esquema.",
+                    table.name
+                );
+                self.messages.notify(Level::Warning, text);
+            }
+            self.draw_diagram(false);
+        } else if is_refresh {
+            diagram.draw_in_place();
+        } else {
+            self.draw_diagram(false);
+        }
+    }
+
+    pub(crate) fn set_diagram_view(&mut self, view: DiagramView) {
+        if let Some(diagram) = &mut self.diagram {
+            diagram.view = view;
+            self.draw_diagram(false);
+        }
+    }
+
+    /// Draws the current view, with the tables where the user left them.
+    pub(crate) fn draw_diagram(&mut self, any_size: bool) {
+        let saved = self
+            .with_positions(|store, id, view| store.diagram_positions(id, view))
+            .unwrap_or_default();
+        let saved = saved.into_iter().map(|p| {
+            let key = TableKey {
+                id: p.object_id,
+                schema: p.schema,
+                name: p.table,
+            };
+            (key, Point::new(p.x, p.y))
+        });
+        let saved = saved.collect();
+        if let Some(diagram) = &mut self.diagram {
+            diagram.draw(saved, any_size);
+        }
+    }
+
+    /// Back to the automatic layout, forgetting what was moved by hand in this view.
+    pub(crate) fn rearrange_diagram(&mut self) {
+        self.with_positions(|store, id, view| store.clear_diagram_positions(id, view));
+        if let Some(diagram) = &mut self.diagram {
+            diagram.draw(Vec::new(), true);
+        }
+    }
+
+    pub(crate) fn save_diagram_position(&mut self, table: usize) {
+        let Some(diagram) = &mut self.diagram else {
+            return;
+        };
+        diagram.placed_by_hand(table);
+        let (Some(key), Some(scene)) = (diagram.key(table), &diagram.scene) else {
+            return;
+        };
+        let corner = scene.table_rects()[table].min;
+        let position = DiagramPosition {
+            object_id: key.id.clone(),
+            schema: key.schema.clone(),
+            table: key.name.clone(),
+            x: corner.x,
+            y: corner.y,
+        };
+        self.with_positions(|store, id, view| store.save_diagram_position(id, view, &position));
+    }
+
+    pub(crate) fn toggle_minimap(&mut self) {
+        if let Some(diagram) = &mut self.diagram {
+            diagram.minimap = !diagram.minimap;
+            let shown = diagram.minimap.to_string();
+            self.remember(MINIMAP, &shown);
+        }
+    }
+
+    /// Runs `action` over the saved positions of the current view. `None` if there is nowhere to
+    /// keep them: the example, or an app without local storage.
+    fn with_positions<T>(
+        &mut self,
+        action: impl FnOnce(&dbcraft_storage::AppStore, uuid::Uuid, &str) -> Result<T, StorageError>,
+    ) -> Option<T> {
+        let (store, diagram) = (self.store.as_ref()?, self.diagram.as_ref()?);
+        let view = diagram.view.storage_key(diagram.source.as_ref()?);
+        match action(store, diagram.connection?, &view) {
+            Ok(value) => Some(value),
+            Err(err) => {
+                let text = format!("No se pudieron guardar o leer las posiciones: {err}");
+                self.messages.notify(Level::Warning, text);
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "diagrams_tests.rs"]
+mod tests;

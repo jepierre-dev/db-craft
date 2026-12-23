@@ -34,7 +34,7 @@ async fn open() -> Session {
 async fn run(session: &mut Session, sql: &str) -> Option<DbValue> {
     let sql = sql.replace('@', SCHEMA);
     match session.execute(&sql, QueryOptions::default()).await {
-        Ok(ExecutionOutcome::Rows(found)) => found.rows.into_iter().flatten().next(),
+        Ok(ExecutionOutcome::Rows(found)) => found.rows.value(0, 0),
         Ok(_) => None,
         Err(error) => panic!("{error}\n{sql}"),
     }
@@ -223,5 +223,82 @@ async fn a_migration_ends_in_a_conflict_and_changes_nothing() {
         assert!(kept.unwrap().columns[0].nullable);
         assert_eq!(session.tx_state(), TxState::Idle);
     }
+    drop_all(&mut other).await;
+}
+
+/// Starts reading more rows than a page, and returns the read that stays open.
+async fn read_a_page(session: &mut Session) -> u64 {
+    let options = QueryOptions {
+        max_rows: 10,
+        keep_open: Some(Duration::from_secs(60)),
+        ..QueryOptions::default()
+    };
+    let sql = "SELECT g FROM generate_series(1, 100) g";
+    let Ok(ExecutionOutcome::Rows(found)) = session.execute(sql, options).await else {
+        panic!("rows were expected");
+    };
+    found.more.expect("the read stays open").id
+}
+
+#[tokio::test]
+#[ignore = "needs DBCRAFT_TEST_PG_URL"]
+async fn an_open_read_and_the_retries_do_not_mix_in_the_same_transaction() {
+    let _turn = TURN.lock().await;
+    let (mut session, mut other) = (open().await, open().await);
+    for in_transaction in [false, true] {
+        create(&mut other).await;
+        if in_transaction {
+            run(&mut session, "BEGIN").await;
+        }
+        run(&mut session, "INSERT INTO @.kept VALUES ('mine')").await;
+
+        // Another page first, which leaves its own savepoint behind if it is not released.
+        let id = read_a_page(&mut session).await;
+        assert_eq!(session.fetch_more(id, 10).await.unwrap().rows.len(), 10);
+        let read = async { session.table_details(&table()).await.unwrap() };
+        drop_under_a_reader(&mut other, DROPS[0], async { drop(read.await) }).await;
+        assert!(session.fetch_more(id, 10).await.is_err(), "it was closed");
+
+        let id = read_a_page(&mut session).await;
+        let read = async { session.read_schema().await.unwrap() };
+        drop_under_a_reader(&mut other, DROPS[1], async { drop(read.await) }).await;
+        assert!(session.fetch_more(id, 10).await.is_err(), "it was closed");
+
+        // And reading still works afterwards, with everything the user did in place.
+        let id = read_a_page(&mut session).await;
+        assert_eq!(session.fetch_more(id, 10).await.unwrap().rows.len(), 10);
+        run(&mut session, "INSERT INTO @.kept VALUES ('more')").await;
+        if in_transaction {
+            assert_eq!(session.tx_state(), TxState::InTransaction);
+            run(&mut session, "COMMIT").await;
+        }
+        assert_eq!(session.tx_state(), TxState::Idle);
+        let rows = run(&mut other, "SELECT count(*)::text FROM @.kept").await;
+        assert_eq!(rows.unwrap().display_compact(), "2");
+    }
+    drop_all(&mut other).await;
+}
+
+#[tokio::test]
+#[ignore = "needs DBCRAFT_TEST_PG_URL"]
+async fn a_change_left_open_is_explained_instead_of_waited_for() {
+    let _turn = TURN.lock().await;
+    let (mut session, mut other) = (open().await, open().await);
+    create(&mut other).await;
+    run(&mut other, "BEGIN").await;
+    run(&mut other, "ALTER TABLE @.t ADD COLUMN b integer").await;
+    let limit = Duration::from_secs(12);
+    let schema = tokio::time::timeout(limit, session.read_schema()).await;
+    let schema = schema.expect("the schema waits too long").unwrap_err();
+    assert!(schema.to_string().contains("sin terminar"), "{schema}");
+    let details = tokio::time::timeout(limit, session.table_details(&table())).await;
+    let details = details.expect("the table waits too long").unwrap_err();
+    assert!(details.to_string().contains("sin terminar"), "{details}");
+
+    run(&mut other, "COMMIT").await;
+    assert_eq!(session.tx_state(), TxState::Idle);
+    let columns = session.table_details(&table()).await.unwrap().columns;
+    assert_eq!(columns.len(), 3);
+    assert!(session.read_schema().await.is_ok());
     drop_all(&mut other).await;
 }

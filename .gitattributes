@@ -1,0 +1,4 @@
+# Published license texts must stay byte for byte as their authors wrote them, on Windows too.
+LICENSE-APACHE  text eol=lf
+*-OFL.txt       text eol=lf
+*.sh            text eol=lf

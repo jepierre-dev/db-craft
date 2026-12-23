@@ -3,6 +3,7 @@ use std::time::Instant;
 use dbcraft_core::{assess_risk, build_explain_sql, ObjectKind, ObjectPath};
 use uuid::Uuid;
 
+use crate::app::editing::place_cursor;
 use crate::app::DbCraftApp;
 use crate::runtime::UiCommand;
 use crate::state::{BottomTab, Confirmation, ConfirmedAction, ConnectionRef, Level, Run, RunScope};
@@ -21,7 +22,7 @@ impl DbCraftApp {
                 .notify(Level::Info, "No hay ninguna sentencia SQL que ejecutar.");
             return;
         }
-        self.request_run(id, statements);
+        self.run_with_parameters(id, statements);
     }
 
     pub(crate) fn explain_active_tab(&mut self) {
@@ -34,7 +35,7 @@ impl DbCraftApp {
         };
         let id = tab.id;
         if let Some(sql) = tab.statements_to_run(RunScope::Current).first() {
-            self.request_run(id, vec![build_explain_sql(engine, sql)]);
+            self.run_with_parameters(id, vec![build_explain_sql(engine, sql)]);
         }
     }
 
@@ -50,11 +51,13 @@ impl DbCraftApp {
             return;
         }
         let quoted = path.quoted(self.active_identifier_quote());
-        let sql = format!("SELECT * FROM {quoted} LIMIT 100;");
+        // Without a limit: only the rows the user scrolls to are read.
+        let sql = format!("SELECT * FROM {quoted};");
         let id = self.open_sql(Some(path.name().to_string()), &sql);
         let statement = sql.trim_end_matches(';').to_string();
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             tab.preview = Some((path, statement.clone()));
+            tab.view.shown.clone_from(&statement);
         }
         self.start_statements(id, vec![statement], None);
     }
@@ -69,6 +72,7 @@ impl DbCraftApp {
     pub(crate) fn insert_text_into_editor(&mut self, snippet: &str) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
             tab.insert_at_cursor(snippet);
+            place_cursor(&self.ctx, tab);
         }
     }
 
@@ -80,7 +84,7 @@ impl DbCraftApp {
     }
 
     /// Runs statements, stopping to ask when they destroy data or discard the draft.
-    fn request_run(&mut self, tab_id: Uuid, statements: Vec<String>) {
+    pub(super) fn request_run(&mut self, tab_id: Uuid, statements: Vec<String>) {
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
             return;
         };
@@ -97,12 +101,7 @@ impl DbCraftApp {
                 reasons.push(reason.to_string());
             }
         }
-        if tab.pending_changes() > 0 {
-            reasons.push(format!(
-                "La tabla tiene cambios sin aplicar ({}): se perderán.",
-                tab.pending_changes()
-            ));
-        }
+        reasons.extend(tab.lost_edits());
         if reasons.is_empty() {
             self.start_statements(tab_id, statements, None);
             return;
@@ -134,6 +133,7 @@ impl DbCraftApp {
         statements: Vec<String>,
         step: Option<(usize, usize)>,
     ) {
+        let keep_open = self.idle_read_limit();
         let Some(active) = &self.active_connection else {
             return;
         };
@@ -143,6 +143,7 @@ impl DbCraftApp {
         if tab.is_running() {
             return;
         }
+        tab.end_reading("Se ejecutó otra cosa en esta consola.");
         let step = step.unwrap_or((1, statements.len()));
         let mut queue = std::collections::VecDeque::from(statements);
         let Some(sql) = queue.pop_front() else {
@@ -158,6 +159,7 @@ impl DbCraftApp {
         let run_id = self.next_run_id;
         self.next_run_id += 1;
 
+        tab.connection_id = Some(active.config.id);
         tab.queue = queue;
         tab.last_error = None;
         tab.changes.clear();
@@ -180,6 +182,7 @@ impl DbCraftApp {
             run_id,
             sql,
             max_rows: self.max_rows,
+            keep_open,
             source_table,
         });
     }
@@ -200,6 +203,7 @@ impl DbCraftApp {
         if tab.is_running() || tab.source_table.is_none() {
             return;
         }
+        tab.end_reading("Se cerró para aplicar los cambios.");
         let run_id = self.next_run_id;
         self.next_run_id += 1;
         tab.run = Some(Run {

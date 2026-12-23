@@ -6,6 +6,7 @@ mod ddl_tokens;
 mod driver;
 mod introspection;
 mod migrator;
+mod reader;
 mod schema_reader;
 mod session;
 

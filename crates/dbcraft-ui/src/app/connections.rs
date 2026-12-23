@@ -174,6 +174,7 @@ impl DbCraftApp {
     }
 
     pub(super) fn reset_explorer(&mut self) {
+        self.abandon_diagram_read();
         self.root_nodes.clear();
         self.children_cache.clear();
         self.loading_nodes.clear();
@@ -264,6 +265,7 @@ impl DbCraftApp {
             epoch: active.epoch,
             path,
         });
+        self.show_consoles();
     }
 
     fn unsaved_work(&self) -> Vec<String> {

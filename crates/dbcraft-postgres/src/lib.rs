@@ -1,4 +1,5 @@
 mod catalog_race;
+mod cursor;
 mod driver;
 mod introspection;
 mod migrator;
