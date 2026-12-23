@@ -62,6 +62,8 @@ pub struct DiagramState {
     /// Fits the diagram to the window as soon as its size is known.
     pub fit_pending: bool,
     pub selected: Option<usize>,
+    /// Table that the view is about.
+    pub focus: Option<usize>,
     /// Table under the context menu.
     pub menu_table: Option<usize>,
     pub drag: Option<Drag>,
@@ -96,6 +98,7 @@ impl DiagramState {
             flight: None,
             fit_pending: true,
             selected: None,
+            focus: None,
             menu_table: None,
             drag: None,
             moved: None,
@@ -198,11 +201,16 @@ impl DiagramState {
     }
 
     fn show(&mut self, arranged: Arranged) {
-        let selected = self.selected.and_then(|i| self.keys.get(i)).cloned();
-        self.selected = selected.and_then(|key| {
+        let find = |key: TableKey| {
             let found = source::match_tables(&[key], &arranged.keys);
             found.iter().position(Option::is_some)
-        });
+        };
+        let selected = self.selected.and_then(|i| self.keys.get(i)).cloned();
+        self.selected = selected.and_then(find);
+        self.focus = match &self.view {
+            DiagramView::Around { table, .. } => find(table.clone()),
+            _ => None,
+        };
         self.menu_table = None;
         self.keys = arranged.keys;
         self.scene = Some(arranged.scene);

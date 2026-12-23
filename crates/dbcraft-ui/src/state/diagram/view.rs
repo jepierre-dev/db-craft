@@ -77,6 +77,8 @@ pub struct LeftOut {
     pub total: usize,
     /// One line per kind of object, with some names.
     pub lines: Vec<String>,
+    /// The same for what is part of another object: its comment, its owner...
+    pub properties: Vec<String>,
     /// Relations with tables that exist but are not in this view.
     pub outside: usize,
 }
@@ -97,19 +99,31 @@ impl LeftOut {
                 kinds.entry(&undrawn.kind).or_default().push(&undrawn.name);
             }
         }
+        let (properties, objects): (Vec<_>, Vec<_>) =
+            kinds.into_iter().partition(|(kind, _)| is_property(kind));
+        let lines = |kinds: Vec<(&UndrawnKind, Vec<&str>)>| {
+            let lines = kinds.into_iter().map(|(kind, names)| line(kind, &names));
+            lines.collect()
+        };
         let shown: HashSet<usize> = tables.iter().copied().collect();
         let relations = source.graph.relations.iter();
         Self {
-            total: kinds.values().map(Vec::len).sum(),
-            lines: kinds
-                .into_iter()
-                .map(|(k, names)| line(k, &names))
-                .collect(),
+            total: objects.iter().map(|(_, names)| names.len()).sum(),
+            lines: lines(objects),
+            properties: lines(properties),
             outside: relations
                 .filter(|r| shown.contains(&r.source) != shown.contains(&r.target))
                 .count(),
         }
     }
+}
+
+fn is_property(kind: &UndrawnKind) -> bool {
+    use OpaqueKind::{Comment, PartitionAttachment, Setting};
+    matches!(
+        kind,
+        UndrawnKind::Object(Comment | PartitionAttachment | Setting)
+    )
 }
 
 fn line(kind: &UndrawnKind, names: &[&str]) -> String {

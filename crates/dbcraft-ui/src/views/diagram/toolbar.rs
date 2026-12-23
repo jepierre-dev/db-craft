@@ -116,7 +116,9 @@ fn search(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, canvas: Point) {
 
     let width = (ui.available_width() - ACTIONS_WIDTH).clamp(100.0, SEARCH_WIDTH);
     icons::draw_inline_icon(ui, 15.0, Icon::Search, p.text_muted);
-    let field = ui.add(
+    // Without a drawing there is nowhere to go to.
+    let field = ui.add_enabled(
+        diagram.scene.is_some(),
         TextEdit::singleline(&mut diagram.search)
             .id(id)
             .hint_text(theme::placeholder("Buscar tabla (Ctrl+F)", p))
@@ -134,7 +136,7 @@ fn search(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, canvas: Point) {
         diagram.search_open = false;
         ui.memory_mut(|m| m.surrender_focus(id));
     }
-    if !diagram.search_open || diagram.search.trim().is_empty() {
+    if diagram.scene.is_none() || !diagram.search_open || diagram.search.trim().is_empty() {
         return;
     }
 

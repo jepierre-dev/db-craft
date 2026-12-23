@@ -1,7 +1,7 @@
 use egui::{FontId, Margin, RichText, Ui};
 
 use super::Request;
-use crate::state::{DiagramState, DiagramView, MAX_LEVELS};
+use crate::state::{DiagramState, DiagramView, LeftOut, MAX_LEVELS};
 use crate::theme::{self, Icon, Palette};
 use crate::views::count;
 
@@ -172,12 +172,15 @@ fn levels(diagram: &DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request> {
 /// Nothing is left out without saying so.
 fn left_out(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
     let left_out = &diagram.left_out;
-    if diagram.scene.is_none() || (left_out.total == 0 && left_out.outside == 0) {
+    if diagram.scene.is_none() || *left_out == LeftOut::default() {
         return;
     }
     let mut parts = Vec::new();
     if left_out.total > 0 {
         parts.push(format!("{} sin dibujar", count(left_out.total, "objeto")));
+    }
+    if left_out.total == 0 && !left_out.properties.is_empty() {
+        parts.push("Hay propiedades sin dibujar".to_string());
     }
     if left_out.outside > 0 {
         parts.push(match left_out.outside {
@@ -202,6 +205,12 @@ fn left_out(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
             }
             let note = "Los índices y las restricciones CHECK de las tablas tampoco se dibujan.";
             ui.label(RichText::new(note).color(p.text_muted));
+        }
+        if !left_out.properties.is_empty() {
+            ui.label(RichText::new("Tampoco se ven estas propiedades:").strong());
+            for line in &left_out.properties {
+                ui.label(line);
+            }
         }
         if left_out.outside > 0 {
             let note = "Las relaciones que salen van a tablas que esta vista no incluye.";

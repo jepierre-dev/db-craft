@@ -56,7 +56,7 @@ fn paint(
     let selected = highlight.selected == Some(index);
     let p = look.p;
     let radius = CornerRadius::same(look.size(CORNER).clamp(1.0, 14.0) as u8);
-    let border = if selected {
+    let border = if selected || highlight.focus == Some(index) {
         Stroke::new(2.0_f32, p.accent_fg)
     } else {
         Stroke::new(1.0_f32, look.faded(p.bg_active, faded))

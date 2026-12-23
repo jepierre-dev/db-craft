@@ -44,7 +44,11 @@ pub fn spawn(
 }
 
 fn arrange(source: &DiagramSource, tables: &[usize], start: Start) -> Arranged {
-    let graph = source.graph.subset(tables);
+    let mut graph = source.graph.subset(tables);
+    // The same schema in every header says nothing.
+    if graph.tables.windows(2).all(|w| w[0].schema == w[1].schema) {
+        graph.tables.iter_mut().for_each(|t| t.schema.clear());
+    }
     let keys: Vec<TableKey> = tables.iter().map(|&i| source.keys[i].clone()).collect();
     let in_place = matches!(start, Start::InPlace(..));
     let scene = match start {

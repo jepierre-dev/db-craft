@@ -85,6 +85,7 @@ fn offer_a_part(
         TextEdit::singleline(&mut diagram.search)
             .id(egui::Id::new("diagram_large_search"))
             .hint_text(theme::placeholder("Buscar tabla", p))
+            .margin(egui::Margin::symmetric(7, 4))
             .desired_width(f32::INFINITY),
     );
     let found = diagram.matches_in_database();

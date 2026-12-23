@@ -166,6 +166,21 @@ fn a_view_about_a_table_that_is_not_drawn_becomes_its_schema() {
 }
 
 #[test]
+fn the_schema_is_written_only_when_there_are_several() {
+    let (mut state, done) = ready();
+    let schemas = |state: &DiagramState| {
+        let tables = &state.scene.as_ref().unwrap().graph().tables;
+        tables.iter().filter(|t| !t.schema.is_empty()).count()
+    };
+    assert_eq!(schemas(&state), names(&state).len());
+    state.view = DiagramView::Schema("ventas".into());
+    state.draw(Vec::new(), false);
+    finish(&mut state, &done);
+    assert!(!names(&state).is_empty());
+    assert_eq!(schemas(&state), 0);
+}
+
+#[test]
 fn an_empty_database_is_drawn_empty() {
     let (mut state, done) = state(DiagramView::All);
     state.receive(DiagramSource::from_graph(DiagramGraph::default()));

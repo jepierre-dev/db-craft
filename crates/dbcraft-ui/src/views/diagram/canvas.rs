@@ -10,6 +10,8 @@ use crate::theme::Palette;
 #[derive(Default)]
 pub struct Highlight {
     pub selected: Option<usize>,
+    /// Table that the view is about.
+    pub focus: Option<usize>,
     /// Relations of the selected table, ascending.
     pub relations: Vec<usize>,
     /// The selected table and the ones related to it.
@@ -78,7 +80,10 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
     painter.rect_filled(rect, 0.0, p.bg_canvas);
     paint_dots(&painter, &look, rect);
 
-    let highlight = Highlight::of(scene, diagram.selected);
+    let highlight = Highlight {
+        focus: diagram.focus,
+        ..Highlight::of(scene, diagram.selected)
+    };
     let visible = diagram.camera.visible(size);
     // The end marks stick out of their line.
     let relations = scene.relations_in(visible.expanded(8.0));

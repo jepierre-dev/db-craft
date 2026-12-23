@@ -113,6 +113,19 @@ fn what_is_left_out_belongs_to_the_view() {
 }
 
 #[test]
+fn the_properties_of_an_object_are_told_apart_from_the_objects() {
+    let mut source = source();
+    source.undrawn.push(Undrawn {
+        schema: "ventas".into(),
+        name: "resumen".into(),
+        kind: UndrawnKind::Object(OpaqueKind::Comment),
+    });
+    let left_out = LeftOut::of(&source, &DiagramView::All, &[0, 1, 2]);
+    assert_eq!(left_out.total, 3);
+    assert_eq!(left_out.properties, ["1 comentario: resumen"]);
+}
+
+#[test]
 fn long_lists_of_names_are_cut() {
     let names = ["a", "b", "c", "d", "e", "f", "g"];
     let kind = UndrawnKind::Object(OpaqueKind::Trigger);
