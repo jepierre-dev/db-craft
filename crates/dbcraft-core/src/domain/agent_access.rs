@@ -62,11 +62,11 @@ impl AgentGrant {
 }
 
 impl ConnectionConfig {
-    /// Whether the user marked the connection as production.
+    /// Whether the user marked the connection as production. A tag such as `production` counts
+    /// too: being too careful is the lesser mistake.
     pub fn is_production(&self) -> bool {
-        self.color_tag
-            .as_deref()
-            .is_some_and(|tag| tag.trim().eq_ignore_ascii_case("prod"))
+        let tag = self.color_tag.as_deref().unwrap_or_default();
+        tag.trim().to_ascii_lowercase().starts_with("prod")
     }
 }
 
@@ -102,8 +102,10 @@ mod tests {
     fn production_is_what_the_environment_tag_says() {
         let mut cfg = ConnectionConfig::sqlite_file("x", "x.db");
         assert!(!cfg.is_production());
-        cfg.color_tag = Some("Prod ".to_string());
-        assert!(cfg.is_production());
+        for tag in ["Prod ", "production"] {
+            cfg.color_tag = Some(tag.to_string());
+            assert!(cfg.is_production());
+        }
         cfg.color_tag = None;
         assert!(!cfg.is_production());
     }
