@@ -11,10 +11,8 @@ DB Craft handles database credentials and runs SQL directly, so security reports
 If you find a vulnerability (for example, a credential leak, SQL injection in generated edits or exports, or unsafe handling of local data):
 
 1. **Do not publish the details** in an issue, a pull request or anywhere else.
-2. Open the [Security tab](https://github.com/jepierre-dev/db-craft/security) and choose **Report a vulnerability**. Only the maintainers can read it.
+2. [Report it privately](https://github.com/jepierre-dev/db-craft/security/advisories/new) on GitHub, or choose **Report a vulnerability** in the Security tab. Only the maintainers and the people they invite can read it.
 3. Include the steps to reproduce it, the affected version and the possible impact. Never include real passwords or data.
-
-> **Pending:** on 2026-12-23 private reporting was not enabled yet in this repository. If you do not see the button, open an issue with the **Request a private security channel** form, without any detail of the problem, and wait for the maintainers to enable one.
 
 The project is maintained by volunteers and does not guarantee response times. The fix and the publication date will be agreed with you, and you will be credited if you wish.
 
