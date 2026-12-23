@@ -123,6 +123,7 @@ impl DbCraftApp {
                 read_id,
                 result,
             } => self.finish_diagram_read(epoch, read_id, result),
+            AppEvent::Design(event) => self.finish_design_work(event),
             AppEvent::QueryFinished {
                 run_id,
                 result,

@@ -12,14 +12,14 @@ use crate::runtime::Epoch;
 /// they hold it: at any other moment the same handle would stop somebody else's query.
 #[derive(Default)]
 pub(super) struct SchemaReads {
-    active: HashMap<u64, Arc<Read>>,
+    pub(super) active: HashMap<u64, Arc<Read>>,
     /// Cancelled before they had started, since commands run at the same time.
-    cancelled: HashSet<u64>,
+    pub(super) cancelled: HashSet<u64>,
 }
 
 #[derive(Default)]
-struct Read {
-    stop: Notify,
+pub(super) struct Read {
+    pub(super) stop: Notify,
     phase: Mutex<Phase>,
 }
 
@@ -32,6 +32,37 @@ enum Phase {
 }
 
 impl Read {
+    /// Takes note that the session is busy with this. False if it was cancelled before.
+    pub(super) async fn begin(&self, cancel: Cancel) -> bool {
+        let mut phase = self.phase.lock().await;
+        if let Phase::Over = *phase {
+            return false;
+        }
+        *phase = Phase::Reading(cancel);
+        true
+    }
+
+    pub(super) async fn end(&self) {
+        *self.phase.lock().await = Phase::Over;
+    }
+
+    /// Asks the engine to stop and lets it say how it ended. It can be asked again: between two
+    /// statements there is nothing to interrupt.
+    pub(super) async fn interrupt(&self) {
+        let mut phase = self.phase.lock().await;
+        match &*phase {
+            Phase::Reading(cancel) => {
+                if let Err(err) = cancel.cancel().await {
+                    tracing::warn!("no se pudo interrumpir el cambio de esquema: {err}");
+                }
+            }
+            Phase::Waiting | Phase::Over => {
+                *phase = Phase::Over;
+                self.stop.notify_one();
+            }
+        }
+    }
+
     /// Keeps the phase locked until the engine has been told, and the reader needs it to let go
     /// of the session. So whatever comes next on that session is safe.
     async fn cancel(&self) {
@@ -58,16 +89,7 @@ impl SchemaReads {
 impl Sessions {
     /// Reads the structure of the whole database. `read_id` is only to be able to cancel it.
     pub async fn read_schema(&self, epoch: Epoch, read_id: u64) -> Result<SchemaModel, DbError> {
-        let read = Arc::new(Read::default());
-        {
-            let mut state = self.state.lock().await;
-            state.check(epoch)?;
-            if state.schema_reads.cancelled.remove(&read_id) {
-                return Err(DbError::Cancelled);
-            }
-            let active = &mut state.schema_reads.active;
-            active.insert(read_id, Arc::clone(&read));
-        }
+        let read = self.register(epoch, read_id).await?;
         let mut result = self.read_once(epoch, &read).await;
         if let Err(DbError::Connection(_)) = result {
             // Servers drop idle connections.
@@ -79,6 +101,18 @@ impl Sessions {
         let mut state = self.state.lock().await;
         state.schema_reads.active.remove(&read_id);
         result
+    }
+
+    pub(super) async fn register(&self, epoch: Epoch, id: u64) -> Result<Arc<Read>, DbError> {
+        let mut state = self.state.lock().await;
+        state.check(epoch)?;
+        if state.schema_reads.cancelled.remove(&id) {
+            return Err(DbError::Cancelled);
+        }
+        let read = Arc::new(Read::default());
+        let active = &mut state.schema_reads.active;
+        active.insert(id, Arc::clone(&read));
+        Ok(read)
     }
 
     pub async fn cancel_schema_read(&self, read_id: u64) {
@@ -105,12 +139,8 @@ impl Sessions {
             session = session.lock() => session,
             () = read.stop.notified() => return Err(DbError::Cancelled),
         };
-        {
-            let mut phase = read.phase.lock().await;
-            if let Phase::Over = *phase {
-                return Err(DbError::Cancelled);
-            }
-            *phase = Phase::Reading(cancel);
+        if !read.begin(cancel).await {
+            return Err(DbError::Cancelled);
         }
         let result = session.read_schema().await;
         let mut phase = read.phase.lock().await;
@@ -124,4 +154,4 @@ impl Sessions {
 
 #[cfg(test)]
 #[path = "schema_read_tests.rs"]
-mod tests;
+pub(super) mod tests;

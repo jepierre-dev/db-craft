@@ -1,3 +1,4 @@
+mod applying;
 mod arrange;
 mod camera;
 mod design;
@@ -18,6 +19,7 @@ use uuid::Uuid;
 use arrange::{Arranged, Start};
 use camera::Flight;
 
+pub use applying::{Applying, Failure, Outcome, RefreshPrompt, ScriptCopy};
 pub use arrange::Wake;
 pub use camera::Camera;
 pub use draft::{Draft, Field};
@@ -91,6 +93,14 @@ pub struct DiagramState {
     pub drag: Option<Drag>,
     /// The changes to the database that the user is preparing, if any.
     pub editing: Option<Box<Editing>>,
+    /// The question before reading again a database with changes that are not in it.
+    pub refresh_prompt: Option<RefreshPrompt>,
+    /// The next read is to go on with the changes over it.
+    pub keeps_changes: bool,
+    /// The script being saved before doing something that loses the changes.
+    pub script: ScriptCopy,
+    /// The count of losses in progress, to stop it if nobody needs it any more.
+    pub counting: Option<u64>,
     /// Size of the canvas in the last frame.
     pub canvas: Point,
     /// Table moved by the current drag.
@@ -133,6 +143,10 @@ impl DiagramState {
             menu_at: Point::default(),
             drag: None,
             editing: None,
+            refresh_prompt: None,
+            keeps_changes: false,
+            script: ScriptCopy::default(),
+            counting: None,
             canvas: Point::default(),
             moved: None,
             minimap: true,
@@ -193,7 +207,7 @@ impl DiagramState {
     /// The user has put this table where it is.
     pub fn placed_by_hand(&mut self, table: usize) {
         if let Some(key) = self.keys.get(table) {
-            if !self.by_hand.contains(key) {
+            if !self.by_hand.iter().any(|k| k.is_same(key)) {
                 self.by_hand.push(key.clone());
             }
         }

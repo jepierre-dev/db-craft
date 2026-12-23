@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::runtime::design::DesignCommand;
 use dbcraft_core::{ConnectionConfig, ObjectPath};
 use uuid::Uuid;
 
@@ -33,6 +34,8 @@ pub enum UiCommand {
     CancelDiagramRead {
         read_id: u64,
     },
+    /// Work about the design of the diagram.
+    Design(DesignCommand),
     ExecuteQuery {
         epoch: Epoch,
         tab_id: Uuid,

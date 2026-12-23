@@ -44,12 +44,17 @@ impl DiagramState {
         editing.is_some_and(|e| e.design.has_changes())
     }
 
+    pub fn is_applying(&self) -> bool {
+        let editing = self.editing.as_ref();
+        editing.is_some_and(|e| e.applying.is_some())
+    }
+
     pub fn edit(&mut self, edit: &Edit) -> Option<Applied> {
         self.edit_at(edit, None)
     }
 
     fn edit_at(&mut self, edit: &Edit, corner: Option<Point>) -> Option<Applied> {
-        let editing = self.editing.as_mut()?;
+        let editing = self.editing.as_mut().filter(|e| e.applying.is_none())?;
         let before = editing.design.revision();
         let applied = editing.apply(edit)?;
         if editing.design.revision() != before {
@@ -83,7 +88,7 @@ impl DiagramState {
     }
 
     fn step(&mut self, step: impl Fn(&mut Editing)) {
-        if let Some(editing) = &mut self.editing {
+        if let Some(editing) = self.editing.as_mut().filter(|e| e.applying.is_none()) {
             step(editing);
             self.show_design(Vec::new());
         }
@@ -239,4 +244,4 @@ impl DiagramState {
 
 #[cfg(test)]
 #[path = "design_tests.rs"]
-mod tests;
+pub mod tests;

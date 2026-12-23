@@ -32,7 +32,8 @@ fn tools(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) {
     theme::pill_badge(ui, "Editando", p.accent_fg, p.accent_bg, None);
     ui.add_space(4.0);
     let plus = Some((Icon::Plus, p.success));
-    let new = theme::ghost_button(ui, p, "Nueva tabla", plus, true)
+    let can_create = diagram.editing.as_ref().is_some_and(|e| !e.shows_page());
+    let new = theme::ghost_button(ui, p, "Nueva tabla", plus, can_create)
         .on_hover_text("También con el botón derecho en el punto del diagrama donde la quieras");
     if new.clicked() {
         let middle = Point::new(diagram.canvas.x * 0.4, diagram.canvas.y * 0.3);
@@ -43,6 +44,8 @@ fn tools(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) {
         let design = &e.design;
         (design.undo_label(), design.redo_label())
     });
+    // While the plan runs, and once it is done, there is nothing to go back over.
+    let labels = labels.filter(|_| !diagram.is_applying());
     let (undo, redo) = labels.unwrap_or_default();
     let tip = |verb: &str, what: Option<&str>, keys: &str| match what {
         Some(what) => format!("{verb} {what} ({keys})"),
@@ -65,11 +68,12 @@ fn actions(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Reque
     let editing = diagram.editing.as_ref()?;
     let has_changes = editing.design.has_changes();
     let (errors, problems) = (editing.errors(), editing.problems.len());
-    let is_reviewing = editing.review.is_some();
+    let is_reviewing = editing.shows_page();
+    let is_free = editing.applying.is_none();
     let mut request = None;
     if is_reviewing {
         if ui
-            .add(theme::secondary_button(p, "Volver al diagrama"))
+            .add_enabled(is_free, theme::secondary_button(p, "Volver al diagrama"))
             .clicked()
         {
             request = Some(Request::CloseReview);
@@ -90,7 +94,7 @@ fn actions(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Reque
     } else {
         ("Dejar de editar", "Vuelve al diagrama de solo lectura")
     };
-    if theme::ghost_button(ui, p, label, None, true)
+    if theme::ghost_button(ui, p, label, None, is_free)
         .on_hover_text(tip)
         .clicked()
     {

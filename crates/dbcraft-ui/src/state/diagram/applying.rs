@@ -1,0 +1,228 @@
+//! From a design to the database, and back to a design over what the database has become.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use dbcraft_core::domain::schema::{MigrationError, SchemaModel};
+use dbcraft_design::Design;
+use dbcraft_diagram::{Mark, Point};
+use dbcraft_schema::{reconcile, MigrationResult};
+
+use super::{DiagramSource, DiagramState, TableKey};
+
+pub struct Applying {
+    pub work_id: u64,
+    pub started: Instant,
+    /// The user has asked to stop it.
+    pub interrupted: bool,
+}
+
+/// What a plan left done.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    pub steps: usize,
+    pub backups: Vec<String>,
+    pub notes: Vec<String>,
+    /// The database is not what was designed.
+    pub structural: Vec<String>,
+    /// The engine writes these in another way.
+    pub rewritten: Vec<String>,
+}
+
+/// Why a plan did not end, in Spanish and ready to be shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub title: &'static str,
+    /// One line per reason.
+    pub reasons: Vec<String>,
+    /// What remains done.
+    pub state: String,
+    pub backups: Vec<String>,
+    /// Who may be in the way.
+    pub hint: Option<String>,
+    /// The database is no longer the one of the plan, or it may not be.
+    pub is_stale: bool,
+}
+
+impl Failure {
+    /// `consoles` are the ones of this app with a transaction open.
+    pub fn new(error: MigrationError, consoles: &[String]) -> Self {
+        const NOTHING: &str = "No se cambió nada.";
+        let hint = error.is_in_use().then(|| in_the_way(consoles));
+        let (title, reasons, state, backups, is_stale) = match error {
+            MigrationError::Rejected(reason) => (
+                "No se puede aplicar el plan",
+                vec![capitalized(&reason)],
+                NOTHING.to_string(),
+                Vec::new(),
+                false,
+            ),
+            MigrationError::Conflict(reasons) => (
+                "La base cambió desde que se leyó",
+                reasons,
+                NOTHING.to_string(),
+                Vec::new(),
+                true,
+            ),
+            MigrationError::Data(problems) => (
+                "Los datos que ya hay impiden el cambio",
+                problems
+                    .into_iter()
+                    .map(|p| capitalized(&p.message))
+                    .collect(),
+                NOTHING.to_string(),
+                Vec::new(),
+                false,
+            ),
+            MigrationError::Failed {
+                reason,
+                state,
+                backups,
+                ..
+            } => {
+                let nothing_done =
+                    state.starts_with("No se cambió nada") || state.starts_with("Se deshizo todo");
+                let state = format!("{}.", state.trim_end_matches('.'));
+                (
+                    "El cambio falló",
+                    vec![reason],
+                    state,
+                    backups,
+                    !nothing_done,
+                )
+            }
+        };
+        Self {
+            title,
+            reasons,
+            state,
+            backups,
+            hint,
+            is_stale,
+        }
+    }
+}
+
+fn in_the_way(consoles: &[String]) -> String {
+    match consoles {
+        [] => "Ninguna consola de DB Craft tiene una transacción abierta en esta conexión: puede \
+               ser otro programa."
+            .to_string(),
+        [one] => format!(
+            "Puede ser una consola de DB Craft: «{one}» tiene una transacción abierta. Confírmala \
+             o deshazla y vuelve a intentarlo."
+        ),
+        many => format!(
+            "Pueden ser consolas de DB Craft con una transacción abierta: «{}». Confírmalas o \
+             deshazlas y vuelve a intentarlo.",
+            many.join("», «")
+        ),
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + letters.as_str(),
+        None => String::new(),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefreshPrompt {
+    /// What changed in the database that the design changes too.
+    pub conflicts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ScriptCopy {
+    #[default]
+    NotAsked,
+    Saving,
+    Saved,
+    Failed(String),
+}
+
+impl DiagramState {
+    /// The plan is done: the design goes on from what the database is now. Returns the tables
+    /// whose place has to be saved again, because they did not have this identity until now.
+    pub fn applied(&mut self, result: MigrationResult, steps: usize) -> Vec<(TableKey, Point)> {
+        let Some(editing) = &mut self.editing else {
+            return Vec::new();
+        };
+        // Without a new reading, the design is the best that is known.
+        let schema = result.schema;
+        let schema = schema.unwrap_or_else(|| editing.design.current().clone());
+        let outcome = Outcome {
+            steps,
+            backups: result.report.backups,
+            notes: result.report.notes,
+            structural: result.differences.structural,
+            rewritten: result.differences.rewritten,
+        };
+        let moved = self.places_to_keep(&schema);
+        let kept: Vec<TableKey> = moved.iter().map(|(key, _)| key.clone()).collect();
+        self.by_hand.extend(kept);
+        if let Some(editing) = &mut self.editing {
+            editing.restart(Design::new(schema.clone()));
+            editing.outcome = Some(outcome);
+        }
+        self.source = Some(Arc::new(DiagramSource::from_model(schema)));
+        self.draw_in_place();
+        moved
+    }
+
+    fn places_to_keep(&self, schema: &SchemaModel) -> Vec<(TableKey, Point)> {
+        let Some(scene) = &self.scene else {
+            return Vec::new();
+        };
+        let by_hand = |key: &TableKey| self.by_hand.iter().any(|k| k.is_same(key));
+        let drawn = scene.graph().tables.iter().zip(scene.table_rects());
+        let places = self
+            .keys
+            .iter()
+            .zip(drawn)
+            .filter_map(|(key, (drawn, rect))| {
+                if drawn.mark == Mark::Removed || !(key.is_new() || by_hand(key)) {
+                    return None;
+                }
+                let mut tables = schema.tables.iter();
+                let table = tables.find(|t| t.name.schema == key.schema && t.name.name == key.name);
+                let id = table?.id.as_str();
+                let key = TableKey {
+                    id: id.to_string(),
+                    ..key.clone()
+                };
+                (!by_hand(&key)).then_some((key, rect.min))
+            });
+        places.collect()
+    }
+
+    /// Takes a database that has been read again. If there were changes to keep and they do not
+    /// fit in it, the design stays as it was and the question comes back with the reasons.
+    pub fn rebase(&mut self, source: DiagramSource) -> Option<DiagramSource> {
+        let keeps = std::mem::take(&mut self.keeps_changes);
+        let (Some(editing), Some(model)) = (&mut self.editing, &source.model) else {
+            return Some(source);
+        };
+        let model = model.as_ref().clone();
+        if !keeps || !editing.design.has_changes() {
+            editing.restart(Design::new(model));
+            return Some(source);
+        }
+        match reconcile(editing.design.base(), editing.design.current(), &model) {
+            Ok(merged) => {
+                editing.restart(Design::resumed(model, merged));
+                Some(DiagramSource::from_design(&editing.design))
+            }
+            Err(conflicts) => {
+                self.refresh_prompt = Some(RefreshPrompt { conflicts });
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "applying_tests.rs"]
+mod tests;

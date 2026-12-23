@@ -1,7 +1,9 @@
 use dbcraft_core::domain::schema::{ConstraintKind, ObjectId, SchemaModel};
+use dbcraft_core::EngineKind;
 use dbcraft_design::{Applied, Design, Edit};
 use dbcraft_schema::{Problem, Severity};
 
+use super::applying::{Applying, Outcome};
 use super::draft::{Draft, Field};
 use super::review::Review;
 
@@ -18,6 +20,10 @@ pub struct Editing {
     /// Field that takes the keyboard as soon as it is on the screen.
     pub focus: Option<Field>,
     pub review: Option<Review>,
+    /// The plan is running: until it ends nothing else can change.
+    pub applying: Option<Applying>,
+    /// How the last plan ended, until the user has seen it.
+    pub outcome: Option<Outcome>,
     /// A foreign key being chosen in the panel.
     pub new_key: Option<NewKey>,
 }
@@ -76,6 +82,8 @@ impl Editing {
             column: None,
             focus: None,
             review: None,
+            applying: None,
+            outcome: None,
             new_key: None,
         }
     }
@@ -104,6 +112,17 @@ impl Editing {
         }
     }
 
+    /// Goes on from another version of the database. What was being typed or chosen is gone.
+    pub fn restart(&mut self, design: Design) {
+        *self = Self {
+            problems: design.problems(),
+            column: self.column.take(),
+            outcome: self.outcome.take(),
+            design,
+            ..Self::new(SchemaModel::empty(EngineKind::Sqlite))
+        };
+    }
+
     pub fn undo(&mut self) {
         if self.design.undo() {
             self.changed();
@@ -120,6 +139,11 @@ impl Editing {
         self.problems = self.design.problems();
         self.notice = None;
         self.review = None;
+    }
+
+    /// Whether the plan, or how it ended, takes the place of the drawing.
+    pub fn shows_page(&self) -> bool {
+        self.review.is_some() || self.outcome.is_some()
     }
 
     pub fn errors(&self) -> usize {

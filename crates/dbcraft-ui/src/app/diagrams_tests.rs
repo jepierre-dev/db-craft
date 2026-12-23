@@ -8,7 +8,7 @@ use super::*;
 use crate::app::ActiveConnection;
 
 /// The app connected to a database that only answers what each test makes it answer.
-fn app() -> (DbCraftApp, egui::Context) {
+pub fn app() -> (DbCraftApp, egui::Context) {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
     let store = AppStore::open_in_memory();
@@ -44,13 +44,13 @@ fn reading(app: &DbCraftApp) -> u64 {
     app.diagram.as_ref().unwrap().reading.unwrap()
 }
 
-fn answer(app: &mut DbCraftApp, epoch: Epoch, source: DiagramSource) {
+pub fn answer(app: &mut DbCraftApp, epoch: Epoch, source: DiagramSource) {
     let read_id = reading(app);
     app.finish_diagram_read(epoch, read_id, Ok(source));
 }
 
 /// Waits for the arrangement, which is made on another thread.
-fn arranged(app: &mut DbCraftApp) -> &mut DiagramState {
+pub fn arranged(app: &mut DbCraftApp) -> &mut DiagramState {
     let start = Instant::now();
     let diagram = app.diagram.as_mut().unwrap();
     while diagram.is_arranging() {

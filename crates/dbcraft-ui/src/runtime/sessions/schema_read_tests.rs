@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_trait::async_trait;
 use dbcraft_core::domain::schema::{MigrationError, MigrationReport, MigrationRequest};
 use dbcraft_core::{
-    CancelHandle, ConnectionConfig, DatabaseDriver, DatabaseSession, DriverRegistry,
+    CancelHandle, ConnectionConfig, DatabaseDriver, DatabaseSession, DbValue, DriverRegistry,
     EngineCapabilities, EngineKind, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions,
-    ServerInfo, TableDetails, TxState,
+    ResultSet, ServerInfo, TableDetails, TxState,
 };
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -14,7 +14,7 @@ use super::*;
 
 /// An engine whose operations last until they are let go or cancelled.
 #[derive(Clone)]
-struct Engine(Arc<Shared>);
+pub struct Engine(Arc<Shared>);
 
 struct Shared {
     info: ServerInfo,
@@ -25,7 +25,7 @@ struct Shared {
 }
 
 impl Engine {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self(Arc::new(Shared {
             info: ServerInfo {
                 engine: EngineKind::Sqlite,
@@ -51,15 +51,15 @@ impl Engine {
         Ok(())
     }
 
-    async fn wait_until_busy(&self) {
+    pub async fn wait_until_busy(&self) {
         self.0.started.acquire().await.unwrap().forget();
     }
 
-    fn let_go(&self) {
+    pub fn let_go(&self) {
         self.0.let_go.add_permits(1);
     }
 
-    fn cancels(&self) -> usize {
+    pub fn cancels(&self) -> usize {
         self.0.cancels.load(Ordering::SeqCst)
     }
 }
@@ -129,11 +129,25 @@ impl DatabaseSession for Engine {
         &mut self,
         _: &MigrationRequest,
     ) -> Result<MigrationReport, MigrationError> {
-        unimplemented!()
+        let done = self.work().await;
+        done.map_err(|e| MigrationError::Failed {
+            step: None,
+            reason: e.to_string(),
+            state: "No se cambió nada".into(),
+            backups: Vec::new(),
+        })?;
+        Ok(MigrationReport::default())
     }
 
-    async fn execute(&mut self, _: &str, _: QueryOptions) -> Result<ExecutionOutcome, DbError> {
-        unimplemented!()
+    /// Every question is answered with its own length.
+    async fn execute(&mut self, sql: &str, _: QueryOptions) -> Result<ExecutionOutcome, DbError> {
+        self.work().await?;
+        Ok(ExecutionOutcome::Rows(ResultSet {
+            columns: Vec::new(),
+            rows: vec![vec![DbValue::Int(sql.len() as i64)]],
+            elapsed_ms: 0,
+            truncated: false,
+        }))
     }
 
     async fn close(self: Box<Self>) -> Result<(), DbError> {
@@ -141,7 +155,7 @@ impl DatabaseSession for Engine {
     }
 }
 
-fn run(test: impl std::future::Future<Output = ()>) {
+pub fn run(test: impl std::future::Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -149,13 +163,13 @@ fn run(test: impl std::future::Future<Output = ()>) {
     runtime.block_on(test);
 }
 
-fn sessions(engine: &Engine) -> Arc<Sessions> {
+pub fn sessions(engine: &Engine) -> Arc<Sessions> {
     let mut registry = DriverRegistry::new();
     registry.register(engine.clone());
     Arc::new(Sessions::new(registry))
 }
 
-async fn connect(sessions: &Sessions) -> Epoch {
+pub async fn connect(sessions: &Sessions) -> Epoch {
     let config = ConnectionConfig::sqlite_memory("prueba");
     let session = sessions.registry().open_session(&config).await.unwrap();
     sessions.activate(config, session).await

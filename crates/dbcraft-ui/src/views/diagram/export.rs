@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use dbcraft_diagram::{to_mermaid, to_svg, SvgTheme};
 use egui::Color32;
 
@@ -27,24 +29,33 @@ pub fn save_script(app: &DbCraftApp) {
     let editing = app.diagram.as_ref().and_then(|d| d.editing.as_ref());
     let plan = editing.and_then(|e| e.review.as_ref()?.plan());
     if let Some(plan) = plan {
-        save(app, "sql", "SQL", plan.to_sql());
+        save(app, "sql", "SQL", crate::runtime::script_text(plan));
+    }
+}
+
+/// The script of a design that may not have been reviewed.
+pub fn save_design_script(app: &mut DbCraftApp) {
+    if let Some(path) = choose_file(app, "sql", "SQL") {
+        app.save_design_script(path);
     }
 }
 
 fn save(app: &DbCraftApp, extension: &str, filter: &str, content: String) {
+    if let Some(path) = choose_file(app, extension, filter) {
+        app.worker.send(UiCommand::SaveTextFile {
+            path,
+            content,
+            note: None,
+        });
+    }
+}
+
+fn choose_file(app: &DbCraftApp, extension: &str, filter: &str) -> Option<PathBuf> {
     let title = app.diagram.as_ref().map(|d| d.title()).unwrap_or_default();
-    let Some(path) = rfd::FileDialog::new()
+    rfd::FileDialog::new()
         .set_file_name(format!("{}.{extension}", file_stem(&title)))
         .add_filter(filter, &[extension])
         .save_file()
-    else {
-        return;
-    };
-    app.worker.send(UiCommand::SaveTextFile {
-        path,
-        content,
-        note: None,
-    });
 }
 
 /// Titles come from database names, which may have characters a file name does not admit.

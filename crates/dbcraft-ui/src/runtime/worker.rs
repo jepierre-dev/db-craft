@@ -117,6 +117,10 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
             });
         }
         UiCommand::CancelDiagramRead { read_id } => sessions.cancel_schema_read(read_id).await,
+        UiCommand::Design(command) => {
+            let emit = |event| out.emit(AppEvent::Design(event));
+            crate::runtime::design::handle(command, &sessions, &emit).await;
+        }
         UiCommand::ExecuteQuery {
             epoch,
             tab_id,

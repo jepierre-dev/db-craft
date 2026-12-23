@@ -12,10 +12,13 @@ mod marks;
 mod minimap;
 mod notice;
 mod panel;
+mod refresh_dialog;
 mod review;
 mod toolbar;
 mod view_bar;
 
+pub use export::save_design_script;
+pub use refresh_dialog::render_refresh_dialog;
 pub use review::Target;
 
 use crate::app::DbCraftApp;
@@ -41,6 +44,9 @@ enum Request {
     CloseReview,
     SaveScript,
     ApplyDesign,
+    InterruptDesign,
+    /// Read the database again with the changes over it.
+    RefreshKeeping,
 }
 
 /// `None` if there is no diagram or a console is in front of it.
@@ -58,7 +64,7 @@ pub fn handle_shortcuts(app: &mut DbCraftApp, ctx: &egui::Context) {
     };
     let pressed = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
     if pressed(egui::Key::W) {
-        app.close_diagram();
+        app.request_close_diagram(ctx);
     } else if pressed(egui::Key::Tab) {
         diagram.visible = false;
         app.focus_editor = true;
@@ -87,12 +93,15 @@ pub fn render_diagram_view(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette)
         Some(Request::SaveMermaid) => export::save_mermaid(app),
         Some(Request::CopyMermaid) => export::copy_mermaid(app, ui.ctx()),
         Some(Request::StartEditing) => app.start_design(),
-        Some(Request::StopEditing) => app.stop_design(),
+        Some(Request::StopEditing) => app.request_stop_design(ui.ctx()),
         Some(Request::CloseReview) => app.close_review(),
         Some(Request::SaveScript) => export::save_script(app),
         Some(Request::ApplyDesign) => app.apply_design(),
+        Some(Request::InterruptDesign) => app.interrupt_design(),
+        Some(Request::RefreshKeeping) => app.refresh_keeping_changes(),
         None => {}
     }
+    app.follow_review();
 }
 
 /// The whole view. It does not need the rest of the app, so it can be tested and measured alone.
@@ -110,7 +119,7 @@ fn render(
     theme::hairline(ui, p.border_subtle);
 
     let mut rect = ui.available_rect_before_wrap();
-    if let Some(editing) = diagram.editing.as_mut().filter(|e| e.review.is_some()) {
+    if let Some(editing) = diagram.editing.as_mut().filter(|e| e.shows_page()) {
         return review::render(editing, ui, p, rect, target).or(request);
     }
     if diagram.editing.is_some() && diagram.scene.is_some() {

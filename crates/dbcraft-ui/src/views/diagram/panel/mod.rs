@@ -7,6 +7,8 @@ mod keys;
 mod overview;
 mod table;
 
+pub use table::problem_text;
+
 use egui::{Margin, Rect, RichText, Ui, UiBuilder};
 
 use crate::state::DiagramState;

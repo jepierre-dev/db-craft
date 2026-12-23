@@ -1,13 +1,17 @@
 //! Changes to the database prepared on its diagram.
 
+use std::time::Instant;
+
 use dbcraft_core::domain::schema::{
-    MigrationOptions, MigrationPlan, MigrationRequest, SchemaModel,
+    MigrationError, MigrationOptions, MigrationPlan, MigrationRequest, SchemaModel,
 };
 use dbcraft_core::services::MigrationPolicy;
 use dbcraft_core::{EngineKind, TxState};
+use dbcraft_schema::MigrationResult;
 
 use crate::app::DbCraftApp;
-use crate::state::Level;
+use crate::runtime::{DesignCommand, DesignEvent, UiCommand};
+use crate::state::{Applying, Failure, Level, ScriptCopy};
 use crate::views::database_label;
 use crate::views::diagram::Target;
 
@@ -28,6 +32,7 @@ impl DbCraftApp {
         let editing = self.diagram.as_mut().and_then(|d| d.editing.as_mut());
         if let Some(editing) = editing {
             editing.review = None;
+            editing.outcome = None;
         }
     }
 
@@ -53,10 +58,202 @@ impl DbCraftApp {
         }
     }
 
-    pub(crate) fn apply_design(&mut self) {
-        let text = "Aplicar todavía no está conectado en esta versión.";
-        self.messages.notify(Level::Warning, text.to_string());
+    /// Asks how much each loss of the plan is, once. A count for a plan that is no longer in
+    /// view is stopped.
+    pub(crate) fn follow_review(&mut self) {
+        let is_connected = self.can_refresh_diagram();
+        let (Some(diagram), Some(active)) = (&mut self.diagram, &self.active_connection) else {
+            return;
+        };
+        let editing = diagram.editing.as_mut();
+        let review = editing.and_then(|e| e.review.as_mut());
+        let counting = review.as_ref().and_then(|r| r.counting);
+        if let Some(old) = diagram.counting.filter(|old| counting != Some(*old)) {
+            let stop = DesignCommand::Interrupt { work_id: old };
+            self.worker.send(UiCommand::Design(stop));
+        }
+        diagram.counting = counting;
+        let Some(review) = review.filter(|_| is_connected) else {
+            return;
+        };
+        let questions = review.questions();
+        if questions.is_empty() {
+            return;
+        }
+        let work_id = self.next_run_id;
+        self.next_run_id += 1;
+        review.counting = Some(work_id);
+        diagram.counting = Some(work_id);
+        self.worker.send(UiCommand::Design(DesignCommand::Count {
+            epoch: active.epoch,
+            work_id,
+            questions,
+        }));
     }
+
+    pub(crate) fn apply_design(&mut self) {
+        if self.migration_target().refusal.is_some() {
+            return;
+        }
+        let (Some(diagram), Some(active)) = (&mut self.diagram, &self.active_connection) else {
+            return;
+        };
+        let Some(editing) = &mut diagram.editing else {
+            return;
+        };
+        let can_apply = editing.applying.is_none() && editing.errors() == 0;
+        let Some(review) = editing.review.as_mut().filter(|_| can_apply) else {
+            return;
+        };
+        let Some(migration) = review.ready_to_apply().cloned() else {
+            return;
+        };
+        let work_id = self.next_run_id;
+        self.next_run_id += 1;
+        review.failure = None;
+        // It would only be in the way.
+        review.counting = None;
+        let confirmed = review.accepted.iter().cloned().collect();
+        editing.applying = Some(Applying {
+            work_id,
+            started: Instant::now(),
+            interrupted: false,
+        });
+        self.worker.send(UiCommand::Design(DesignCommand::Apply {
+            epoch: active.epoch,
+            work_id,
+            migration: Box::new(migration),
+            confirmed,
+        }));
+    }
+
+    pub(crate) fn interrupt_design(&mut self) {
+        let editing = self.diagram.as_mut().and_then(|d| d.editing.as_mut());
+        if let Some(applying) = editing.and_then(|e| e.applying.as_mut()) {
+            applying.interrupted = true;
+            let work_id = applying.work_id;
+            self.worker
+                .send(UiCommand::Design(DesignCommand::Interrupt { work_id }));
+        }
+    }
+
+    pub(super) fn finish_design_work(&mut self, event: DesignEvent) {
+        match event {
+            DesignEvent::Counted {
+                work_id,
+                object,
+                count,
+            } => {
+                let editing = self.diagram.as_mut().and_then(|d| d.editing.as_mut());
+                if let Some(review) = editing.and_then(|e| e.review.as_mut()) {
+                    review.counted(work_id, object, count);
+                }
+            }
+            DesignEvent::Applied { work_id, result } => self.finish_applying(work_id, *result),
+            DesignEvent::ScriptSaved(result) => {
+                let copy = match result {
+                    Ok(path) => {
+                        let text = format!("Script guardado en {}", path.display());
+                        self.messages.notify(Level::Success, text);
+                        ScriptCopy::Saved
+                    }
+                    Err(err) => {
+                        let text = format!("No se pudo guardar el script: {err}");
+                        self.messages.notify(Level::Error, text.clone());
+                        ScriptCopy::Failed(text)
+                    }
+                };
+                // Unless the user has given up what it was for.
+                let diagram = self.diagram.as_mut();
+                if let Some(d) = diagram.filter(|d| d.script == ScriptCopy::Saving) {
+                    d.script = copy;
+                }
+            }
+        }
+    }
+
+    fn finish_applying(&mut self, work_id: u64, result: Result<MigrationResult, MigrationError>) {
+        let consoles = self.consoles_with_transaction();
+        let editing = self.diagram.as_mut().and_then(|d| d.editing.as_mut());
+        let expected =
+            editing.filter(|e| e.applying.as_ref().is_some_and(|a| a.work_id == work_id));
+        let steps = expected.map(|editing| {
+            editing.applying = None;
+            let plan = editing.review.as_ref().and_then(|r| r.plan());
+            plan.map_or(0, |plan| plan.steps.len())
+        });
+        match result {
+            Ok(done) => {
+                let text = match &done.report.backups[..] {
+                    [] => "Los cambios del diagrama están aplicados.".to_string(),
+                    paths => format!(
+                        "Los cambios del diagrama están aplicados. Copia anterior: {}",
+                        paths.join(", ")
+                    ),
+                };
+                self.messages.notify(Level::Success, text);
+                let was_read = done.schema.is_some();
+                if let (Some(steps), Some(diagram)) = (steps, &mut self.diagram) {
+                    let places = diagram.applied(done, steps);
+                    self.save_places(places);
+                    if !was_read {
+                        self.refresh_diagram();
+                    }
+                }
+                self.refresh_schema();
+            }
+            Err(error) => {
+                self.messages
+                    .notify(Level::Error, format!("No se aplicó el diseño: {error}"));
+                let editing = self.diagram.as_mut().and_then(|d| d.editing.as_mut());
+                let review = editing.and_then(|e| e.review.as_mut());
+                if let (Some(_), Some(review)) = (steps, review) {
+                    review.failure = Some(Failure::new(error, &consoles));
+                }
+            }
+        }
+    }
+
+    fn consoles_with_transaction(&self) -> Vec<String> {
+        let open = self.tabs.iter().filter(|t| t.tx_state != TxState::Idle);
+        open.map(|t| t.title.clone()).collect()
+    }
+
+    /// What closing the app would lose of the diagram, for the only question before doing it.
+    pub(crate) fn design_lost_on_exit(&self) -> Option<String> {
+        let diagram = self.diagram.as_ref()?;
+        if diagram.is_applying() {
+            return Some(applying_text(&diagram.title()));
+        }
+        diagram.has_unapplied_changes().then(|| {
+            format!(
+                "«{}» tiene cambios sin aplicar: se perderán.",
+                diagram.title()
+            )
+        })
+    }
+
+    /// The same for losing the connection, which leaves the changes in view.
+    pub(super) fn design_without_connection(&self) -> Option<String> {
+        let diagram = self.diagram.as_ref()?;
+        if !self.can_refresh_diagram() {
+            return None;
+        }
+        if diagram.is_applying() {
+            return Some(applying_text(&diagram.title()));
+        }
+        diagram.has_unapplied_changes().then(|| {
+            format!(
+                "«{}» tiene cambios sin aplicar: solo podrás aplicarlos si vuelves a conectar \
+                 antes de cerrarlo.",
+                diagram.title()
+            )
+        })
+    }
+}
+
+fn applying_text(title: &str) -> String {
+    format!("«{title}» está aplicando cambios a la base: se interrumpirán.")
 }
 
 /// Enough to ask what a connection admits, whatever the plan is.

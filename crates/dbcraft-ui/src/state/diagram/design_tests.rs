@@ -25,7 +25,7 @@ fn column(table: &str, name: &str) -> Column {
     }
 }
 
-fn table(name: &str, columns: &[&str]) -> Table {
+pub fn table(name: &str, columns: &[&str]) -> Table {
     Table {
         id: ObjectId::from_name(name),
         name: QualifiedName::new("main", name),
@@ -44,13 +44,13 @@ fn table(name: &str, columns: &[&str]) -> Table {
     }
 }
 
-struct Session {
-    state: DiagramState,
+pub struct Session {
+    pub state: DiagramState,
     done: mpsc::Receiver<()>,
 }
 
 impl Session {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let (sender, done) = mpsc::channel();
         let wake = Arc::new(move || {
             let _ = sender.send(());
@@ -71,7 +71,7 @@ impl Session {
         this
     }
 
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         while self.state.is_arranging() {
             self.done.recv().unwrap();
             self.state.poll();

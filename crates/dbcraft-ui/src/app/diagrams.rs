@@ -5,7 +5,7 @@ use dbcraft_storage::{DiagramPosition, StorageError};
 
 use crate::app::DbCraftApp;
 use crate::runtime::{Epoch, UiCommand};
-use crate::state::{DiagramSource, DiagramState, DiagramView, Level, TableKey};
+use crate::state::{DiagramSource, DiagramState, DiagramView, Level, RefreshPrompt, TableKey};
 use crate::views::database_label;
 
 const MINIMAP: &str = "diagram_minimap";
@@ -44,7 +44,9 @@ impl DbCraftApp {
 
     pub(crate) fn close_diagram(&mut self) {
         self.stop_reading();
+        self.interrupt_design();
         self.diagram = None;
+        self.follow_review();
     }
 
     /// Whether the diagram can be read again: its connection is the active one.
@@ -57,11 +59,15 @@ impl DbCraftApp {
         if !self.can_refresh_diagram() {
             return;
         }
-        let diagram = self.diagram.as_ref();
-        if diagram.is_some_and(|d| d.has_unapplied_changes()) {
-            let text = "Hay cambios sin aplicar: descártalos antes de actualizar el diagrama.";
-            self.messages.notify(Level::Warning, text.to_string());
-            return;
+        if let Some(diagram) = self.diagram.as_mut().filter(|d| d.has_unapplied_changes()) {
+            if diagram.is_applying() {
+                return;
+            }
+            if !diagram.keeps_changes {
+                diagram.finish_draft();
+                diagram.refresh_prompt = Some(RefreshPrompt::default());
+                return;
+            }
         }
         self.stop_reading();
         let (Some(active), Some(diagram)) = (&self.active_connection, &mut self.diagram) else {
@@ -111,6 +117,7 @@ impl DbCraftApp {
         let source = match result {
             Ok(source) => source,
             Err(err) => {
+                diagram.keeps_changes = false;
                 let text = format!("No se pudo leer la base de datos para el diagrama: {err}");
                 if diagram.scene.is_none() {
                     diagram.error = Some(text.clone());
@@ -122,6 +129,9 @@ impl DbCraftApp {
             }
         };
 
+        let Some(source) = diagram.rebase(source) else {
+            return;
+        };
         let view = diagram.view.clone();
         let is_refresh = diagram.scene.is_some();
         if !diagram.receive(source) {
@@ -183,14 +193,24 @@ impl DbCraftApp {
             return;
         };
         let corner = scene.table_rects()[table].min;
-        let position = DiagramPosition {
-            object_id: key.id.clone(),
-            schema: key.schema.clone(),
-            table: key.name.clone(),
-            x: corner.x,
-            y: corner.y,
-        };
-        self.with_positions(|store, id, view| store.save_diagram_position(id, view, &position));
+        // A table that does not exist yet has its place saved when it does.
+        if !key.is_new() {
+            let place = (key.clone(), corner);
+            self.save_places(vec![place]);
+        }
+    }
+
+    pub(super) fn save_places(&mut self, places: Vec<(TableKey, Point)>) {
+        for (key, corner) in places {
+            let position = DiagramPosition {
+                object_id: key.id,
+                schema: key.schema,
+                table: key.name,
+                x: corner.x,
+                y: corner.y,
+            };
+            self.with_positions(|store, id, view| store.save_diagram_position(id, view, &position));
+        }
     }
 
     pub(crate) fn toggle_minimap(&mut self) {
@@ -222,4 +242,4 @@ impl DbCraftApp {
 
 #[cfg(test)]
 #[path = "diagrams_tests.rs"]
-mod tests;
+pub mod tests;

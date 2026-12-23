@@ -3,6 +3,7 @@ use dbcraft_core::{
 };
 use uuid::Uuid;
 
+use crate::runtime::design::DesignEvent;
 use crate::runtime::Epoch;
 use crate::state::{DiagramSource, Level};
 
@@ -38,6 +39,7 @@ pub enum AppEvent {
         read_id: u64,
         result: Result<DiagramSource, String>,
     },
+    Design(DesignEvent),
     QueryFinished {
         run_id: u64,
         result: Result<ExecutionOutcome, String>,

@@ -1,5 +1,6 @@
 mod connections;
 mod design;
+mod design_exit;
 mod diagrams;
 mod events;
 mod queries;
@@ -235,6 +236,10 @@ impl DbCraftApp {
     pub(crate) fn dialog_open(&self) -> bool {
         self.confirmation.is_some()
             || self.conn_form.open
+            || self
+                .diagram
+                .as_ref()
+                .is_some_and(|d| d.refresh_prompt.is_some())
             || self.command_palette_open
             || self
                 .tabs
@@ -279,6 +284,7 @@ impl eframe::App for DbCraftApp {
         views::connection_modal::render_connection_modal(self, ctx);
         views::diff_modal::render_diff_modal(self, ctx);
         views::command_palette::render_command_palette(self, ctx);
+        views::diagram::render_refresh_dialog(self, ctx);
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         views::toasts::render_toasts(self, ctx);
     }

@@ -268,6 +268,7 @@ impl DbCraftApp {
     }
 
     fn unsaved_work(&self) -> Vec<String> {
-        self.tabs.iter().flat_map(QueryTab::unsaved_work).collect()
+        let tabs = self.tabs.iter().flat_map(QueryTab::unsaved_work);
+        tabs.chain(self.design_without_connection()).collect()
     }
 }

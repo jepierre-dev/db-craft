@@ -16,6 +16,18 @@ pub struct TableKey {
     pub name: String,
 }
 
+impl TableKey {
+    /// It is not in the database yet, so its identity is not worth remembering.
+    pub fn is_new(&self) -> bool {
+        self.id.starts_with("g:")
+    }
+
+    /// The same table, even if it has been renamed.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self == other || (!self.id.is_empty() && self.id == other.id)
+    }
+}
+
 /// Which of `known` is each of `tables`. Nothing is given to two tables.
 pub fn match_tables(known: &[TableKey], tables: &[TableKey]) -> Vec<Option<usize>> {
     let by_id: HashMap<&str, usize> = known

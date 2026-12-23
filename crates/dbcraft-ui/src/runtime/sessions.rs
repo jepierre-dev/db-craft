@@ -1,3 +1,4 @@
+pub mod design_work;
 mod schema_read;
 
 use std::collections::{HashMap, HashSet};
