@@ -8,31 +8,20 @@ use async_trait::async_trait;
 use dbcraft_core::domain::schema::{
     MigrationError, MigrationReport, MigrationRequest, SchemaModel,
 };
-use dbcraft_core::services::MigrationPolicy;
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
     CancelHandle, ColumnMeta, ConnectionConfig, DatabaseSession, DbError, DbValue,
     ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, ServerInfo, TableDetails,
     TxState,
 };
-use rusqlite::{types::ValueRef, Connection, ErrorCode, InterruptHandle};
+use rusqlite::{types::ValueRef, Connection, ErrorCode};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::cancellation::{Cancellation, Operation};
 use crate::driver::{open_sqlite_connection, read_server_info};
 use crate::introspection::{handle_list_children, handle_table_details};
 use crate::migrator;
 use crate::schema_reader;
-
-struct SqliteCancelHandle {
-    handle: InterruptHandle,
-}
-
-#[async_trait]
-impl CancelHandle for SqliteCancelHandle {
-    async fn cancel(&self) -> Result<(), DbError> {
-        self.handle.interrupt();
-        Ok(())
-    }
-}
 
 enum WorkerCommand {
     ListChildren {
@@ -46,8 +35,12 @@ enum WorkerCommand {
     ReadSchema {
         reply: oneshot::Sender<Result<SchemaModel, DbError>>,
     },
+    SchemaVersion {
+        reply: oneshot::Sender<Result<Option<String>, DbError>>,
+    },
     Migrate {
         request: Box<MigrationRequest>,
+        operation: Operation,
         reply: oneshot::Sender<Result<MigrationReport, MigrationError>>,
     },
     Execute {
@@ -63,7 +56,7 @@ enum WorkerCommand {
 pub struct SqliteSession {
     server_info: ServerInfo,
     tx_state: Arc<AtomicU8>,
-    cancel_handle: Arc<dyn CancelHandle>,
+    cancellation: Arc<Cancellation>,
     cmd_tx: mpsc::UnboundedSender<WorkerCommand>,
 }
 
@@ -71,6 +64,7 @@ pub(crate) async fn spawn_sqlite_session(
     config: &ConnectionConfig,
 ) -> Result<Box<dyn DatabaseSession>, DbError> {
     let cfg = config.clone();
+    let guard = MigrationGuard::open(config);
     let (init_tx, init_rx) = oneshot::channel();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<WorkerCommand>();
     let tx_state_flag = Arc::new(AtomicU8::new(tx_state_to_u8(TxState::Idle)));
@@ -113,9 +107,18 @@ pub(crate) async fn spawn_sqlite_session(
                     WorkerCommand::ReadSchema { reply } => {
                         let _ = reply.send(schema_reader::read_schema(&conn));
                     }
-                    WorkerCommand::Migrate { request, reply } => {
-                        let policy = MigrationPolicy::new(&cfg);
-                        let _ = reply.send(migrator::apply(&conn, policy, &request));
+                    WorkerCommand::SchemaVersion { reply } => {
+                        let _ = reply.send(schema_reader::schema_version(&conn));
+                    }
+                    WorkerCommand::Migrate {
+                        request,
+                        operation,
+                        reply,
+                    } => {
+                        let result = migrator::apply(&conn, &guard, &request, &operation);
+                        // Before anybody can ask for something else.
+                        drop(operation);
+                        let _ = reply.send(result);
                     }
                     WorkerCommand::Execute {
                         sql,
@@ -150,9 +153,7 @@ pub(crate) async fn spawn_sqlite_session(
     Ok(Box::new(SqliteSession {
         server_info,
         tx_state: tx_state_flag,
-        cancel_handle: Arc::new(SqliteCancelHandle {
-            handle: interrupt_handle,
-        }),
+        cancellation: Arc::new(Cancellation::new(interrupt_handle)),
         cmd_tx,
     }))
 }
@@ -168,7 +169,7 @@ impl DatabaseSession for SqliteSession {
     }
 
     fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
-        Arc::clone(&self.cancel_handle)
+        Arc::clone(&self.cancellation) as Arc<dyn CancelHandle>
     }
 
     async fn list_children(
@@ -207,6 +208,15 @@ impl DatabaseSession for SqliteSession {
             .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?
     }
 
+    async fn schema_version(&mut self) -> Result<Option<String>, DbError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(WorkerCommand::SchemaVersion { reply })
+            .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?;
+        rx.await
+            .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?
+    }
+
     async fn apply_migration(
         &mut self,
         request: &MigrationRequest,
@@ -215,7 +225,12 @@ impl DatabaseSession for SqliteSession {
         let (reply, rx) = oneshot::channel();
         let request = Box::new(request.clone());
         self.cmd_tx
-            .send(WorkerCommand::Migrate { request, reply })
+            .send(WorkerCommand::Migrate {
+                request,
+                // Now and not when its turn comes: the user can already cancel it.
+                operation: self.cancellation.begin(),
+                reply,
+            })
             .map_err(|_| MigrationError::Rejected("la sesión SQLite está cerrada".to_string()))?;
         rx.await.map_err(closed)?
     }
