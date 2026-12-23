@@ -6,12 +6,14 @@ use std::time::Duration;
 
 use dbcraft_core::domain::schema::{MigrationError, ObjectId};
 use dbcraft_core::services::SchemaCache;
-use dbcraft_core::{DatabaseSession, DbError, DbValue, ExecutionOutcome, QueryOptions};
+use dbcraft_core::{
+    CancelHandle, DatabaseSession, DbError, DbValue, ExecutionOutcome, QueryOptions,
+};
 use dbcraft_schema::{apply_migration, Migration, MigrationResult};
 use tokio::sync::Mutex;
 use tokio::time::{sleep, Instant};
 
-use super::{no_connection, Cancel, Sessions, SharedSession};
+use super::{no_connection, Sessions, SharedSession};
 use crate::runtime::Epoch;
 
 /// How long one count may take, and all of them together.
@@ -31,7 +33,7 @@ const INSIST: Duration = Duration::from_millis(200);
 
 impl Sessions {
     /// Each `:memory:` connection is another database, so there it has to be the only one.
-    async fn session_for_design(&self, epoch: Epoch) -> Result<(SharedSession, Cancel), DbError> {
+    async fn session_for_design(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
         let config = {
             let state = self.state.lock().await;
             let config = state.check(epoch)?.clone();
@@ -41,10 +43,9 @@ impl Sessions {
             config
         };
         let session = self.registry.open_session(&config).await?;
-        let cancel = session.cancel_handle();
         // The user may have disconnected while this one was opening.
         self.state.lock().await.check(epoch)?;
-        Ok((Arc::new(Mutex::new(session)), cancel))
+        Ok(Arc::new(Mutex::new(session)))
     }
 
     /// Answers every question, with `None` for the ones that failed or took too long.
@@ -58,27 +59,26 @@ impl Sessions {
     ) {
         let mut left = questions.into_iter();
         if let Ok(work) = self.register(epoch, work_id).await {
-            if let Ok((session, cancel)) = self.session_for_design(epoch).await {
+            if let Ok(session) = self.session_for_design(epoch).await {
                 let until = Instant::now() + limits.total;
                 let locked = tokio::select! {
-                    session = session.lock() => Some(session),
-                    () = work.stop.notified() => None,
+                    session = work.take(&session) => session.ok(),
                     () = sleep(limits.one) => None,
                 };
                 if let Some(mut session) = locked {
-                    if work.begin(Arc::clone(&cancel)).await {
-                        for (object, sql) in left.by_ref() {
-                            let limit = limits.one.min(until.duration_since(Instant::now()));
-                            let count = match sql {
-                                Some(sql) if !limit.is_zero() => {
-                                    count_one(session.as_mut(), &cancel, &sql, limit).await
-                                }
-                                _ => None,
-                            };
-                            answer(object, count);
-                        }
-                        work.end().await;
+                    let cancel = session.cancel_handle();
+                    for (object, sql) in left.by_ref() {
+                        let limit = limits.one.min(until.duration_since(Instant::now()));
+                        let count = match sql {
+                            Some(sql) if !limit.is_zero() => {
+                                count_one(session.as_mut(), cancel.as_ref(), &sql, limit).await
+                            }
+                            _ => None,
+                        };
+                        answer(object, count);
                     }
+                    // Stopping it only leaves without an answer what had none yet.
+                    let _ = work.leave().await;
                 }
             }
             self.forget_work(work_id).await;
@@ -99,16 +99,11 @@ impl Sessions {
         };
         let work = self.register(epoch, work_id).await.map_err(refuse)?;
         let result = async {
-            let (session, cancel) = self.session_for_design(epoch).await.map_err(refuse)?;
-            let mut session = tokio::select! {
-                session = session.lock() => session,
-                () = work.stop.notified() => return Err(refuse(DbError::Cancelled)),
-            };
-            if !work.begin(cancel).await {
-                return Err(refuse(DbError::Cancelled));
-            }
+            let session = self.session_for_design(epoch).await.map_err(refuse)?;
+            let mut session = work.take(&session).await.map_err(refuse)?;
             let result = apply_migration(session.as_mut(), migration, confirmed).await;
-            work.end().await;
+            // What has been done is done, even if the connection was closed meanwhile.
+            let _ = work.leave().await;
             result
         }
         .await;
@@ -122,7 +117,7 @@ impl Sessions {
         result
     }
 
-    async fn cache_of(&self, epoch: Epoch) -> Result<Arc<SchemaCache>, DbError> {
+    pub(super) async fn cache_of(&self, epoch: Epoch) -> Result<Arc<SchemaCache>, DbError> {
         let state = self.state.lock().await;
         state.check(epoch).map(|_| Arc::clone(&state.schema))
     }
@@ -138,7 +133,9 @@ impl Sessions {
             work
         };
         if let Some(work) = work {
-            work.interrupt().await;
+            if let Err(err) = work.interrupt().await {
+                tracing::warn!("no se pudo interrumpir el cambio de esquema: {err}");
+            }
         }
     }
 
@@ -150,7 +147,7 @@ impl Sessions {
 
 async fn count_one(
     session: &mut dyn DatabaseSession,
-    cancel: &Cancel,
+    cancel: &dyn CancelHandle,
     sql: &str,
     limit: Duration,
 ) -> Option<i64> {

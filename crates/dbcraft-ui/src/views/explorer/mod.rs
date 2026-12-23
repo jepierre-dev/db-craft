@@ -104,8 +104,32 @@ fn header(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Ex
             {
                 actions.push(ExplorerAction::NewConnection(EngineKind::Postgres));
             }
+            diagram_button(ui, p, connected, actions);
         });
     });
+}
+
+/// With its name while it fits, because an icon alone does not say what a diagram is.
+fn diagram_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    connected: bool,
+    actions: &mut Vec<ExplorerAction>,
+) {
+    let tip = if connected {
+        "Ver diagrama de la base de datos"
+    } else {
+        "Ver diagrama de la base de datos: conéctate antes a una"
+    };
+    let button = if ui.available_width() > 92.0 {
+        let icon = Some((Icon::Diagram, p.accent_fg));
+        theme::ghost_button(ui, p, "Diagrama", icon, connected).on_hover_text(tip)
+    } else {
+        theme::icon_button(ui, p, Icon::Diagram, p.accent_fg, tip, connected)
+    };
+    if button.clicked() {
+        actions.push(ExplorerAction::ShowDiagram(DiagramView::All));
+    }
 }
 
 fn filter_box(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {

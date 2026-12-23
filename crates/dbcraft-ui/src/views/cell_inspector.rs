@@ -5,6 +5,10 @@ use crate::state::{CellPos, QueryTab};
 use crate::theme::{self, Icon, Palette};
 use crate::views::results_grid::copyable;
 
+pub fn editor_id() -> egui::Id {
+    egui::Id::new("cell_inspector_editor")
+}
+
 /// Space to leave under the grid for the inspector.
 pub fn reserved_height(visible: bool, editable: bool) -> f32 {
     match (visible, editable) {
@@ -50,7 +54,7 @@ pub fn render_cell_inspector(
         tab.edit_buffer = editable_text(&value).unwrap_or_default();
     }
     let has_text_form = editable_text(&value).is_some();
-    let editor_id = egui::Id::new("cell_inspector_editor");
+    let editor_id = editor_id();
     let mut save = editable
         && ui.memory(|m| m.has_focus(editor_id))
         && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));

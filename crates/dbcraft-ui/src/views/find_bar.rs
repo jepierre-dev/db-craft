@@ -21,7 +21,7 @@ pub fn has_focus(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.has_focus(query_id()) || m.has_focus(replacement_id()))
 }
 
-fn query_id() -> egui::Id {
+pub fn query_id() -> egui::Id {
     egui::Id::new("find_query")
 }
 

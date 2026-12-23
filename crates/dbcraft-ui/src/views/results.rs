@@ -172,7 +172,7 @@ fn render_connection_failure(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palett
             theme::status_banner(ui, &text, p.danger, p.danger_bg, p.danger_border);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                retry = ui.add(theme::primary_button(p, "Reintentar")).clicked();
+                retry = theme::clicked_once(&ui.add(theme::primary_button(p, "Reintentar")));
                 edit = ui
                     .add(theme::secondary_button(p, "Editar conexión"))
                     .clicked();

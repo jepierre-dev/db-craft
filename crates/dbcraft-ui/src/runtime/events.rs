@@ -40,22 +40,24 @@ pub enum AppEvent {
         result: Result<DiagramRead, String>,
     },
     Design(DesignEvent),
+    /// `tx_state` is `None` in these three when it was cancelled before getting to the session,
+    /// so nothing has changed there.
     QueryFinished {
         run_id: u64,
         result: Result<ExecutionOutcome, String>,
-        tx_state: TxState,
+        tx_state: Option<TxState>,
     },
     RowEditsApplied {
         run_id: u64,
         result: Result<usize, String>,
-        tx_state: TxState,
+        tx_state: Option<TxState>,
     },
     SqlFile(FileEvent),
     PageRead {
         tab_id: Uuid,
         request: u64,
         result: Result<RowPage, DbError>,
-        tx_state: TxState,
+        tx_state: Option<TxState>,
     },
     SummaryReady {
         tab_id: Uuid,

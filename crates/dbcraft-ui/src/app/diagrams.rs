@@ -16,12 +16,25 @@ const MINIMAP: &str = "diagram_minimap";
 const PANEL: &str = "diagram_panel_width";
 
 impl DbCraftApp {
-    /// Reads the active connection and shows part of it, in place of the previous diagram.
+    /// Reads the active connection and shows part of it, in place of the previous diagram. If
+    /// it is already open, or its read is on the way, it only goes there.
     pub(crate) fn show_diagram(&mut self, ctx: &egui::Context, view: DiagramView) {
         let Some(active) = &self.active_connection else {
             return;
         };
         let (name, id) = (database_label(active).to_string(), active.config.id);
+        let open = self.diagram.as_mut().filter(|diagram| {
+            let same = diagram.connection == Some(id) && diagram.error.is_none();
+            // A read brings the whole database, whatever the view.
+            same && (diagram.view == view || diagram.reading.is_some())
+        });
+        if let Some(diagram) = open {
+            diagram.visible = true;
+            if diagram.view != view {
+                self.set_diagram_view(view);
+            }
+            return;
+        }
         let mut diagram = self.new_diagram(ctx, name, view);
         diagram.connection = Some(id);
         self.close_diagram();

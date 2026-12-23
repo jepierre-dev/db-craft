@@ -58,7 +58,7 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
             ui.add_space(16.0);
             theme::button_row(ui, |ui| {
                 let accept = theme::danger_button(&p, confirmation.accept_label, !is_saving);
-                accepted = ui.add_enabled(!is_saving, accept).clicked();
+                accepted = theme::clicked_once(&ui.add_enabled(!is_saving, accept));
                 if offers_script {
                     let label = if is_saving {
                         "Guardando..."
@@ -68,18 +68,18 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     let save = theme::secondary_button(&p, label);
                     let tip = "Guarda los cambios del diagrama como SQL y después continúa";
                     let save = ui.add_enabled(!is_saving, save).on_hover_text(tip);
-                    save_script = save.clicked();
+                    save_script = theme::clicked_once(&save);
                 }
                 let cancel = ui.add(theme::secondary_button(&p, "Cancelar"));
                 // The safe answer holds the focus: a reflex Enter destroys nothing.
                 if ui.memory(|m| m.focused().is_none()) {
                     cancel.request_focus();
                 }
-                cancelled = cancel.clicked();
+                cancelled = theme::clicked_once(&cancel);
             });
         });
 
-    if cancelled || modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if cancelled || theme::dismissed(&modal) || ctx.input(|i| i.key_pressed(Key::Escape)) {
         app.confirmation = None;
         app.forget_script();
     } else if save_script {

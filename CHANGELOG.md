@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - release date pending
+
 ### Security
 - **Breaking:** PostgreSQL connections to other computers are encrypted and verify the server's certificate by default. Servers without TLS, or with a certificate your system does not trust, are rejected until you change "Cifrado" in the connection. The `sslmode` of a URL is honored.
 - Passwords written inside a connection URL are moved to the OS credential store. Existing connections are migrated on first start.
@@ -21,7 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Saved consoles are encrypted with AES-256-GCM and a key kept in the OS credential store. Without one, they are saved unencrypted, the app says so, and text with a detected secret is not saved.
 
 ### Added
-- Diagrams of the connected database: all of it, a schema, or a table and the ones related to it. Search tables, move them (their places are remembered) and use the minimap. Export to SVG or Mermaid. Diagrams are read-only.
+- Diagrams of the connected database: all of it, a schema, or a table and the ones related to it. Open them with the "Diagrama" button of the explorer. Search tables, move them (their places are remembered) and use the minimap. Export to SVG or Mermaid. Diagrams are read-only.
 - Consoles are saved while you type and come back the next time, even after a crash. Restoring them never connects nor runs anything. `Ctrl+Shift+T` reopens the last closed one.
 - Open and save `.sql` files with `Ctrl+O`, `Ctrl+S` and `Ctrl+Shift+S`, with a warning if another program changed the file.
 - `:name` parameters in consoles and in table filters: the app asks for their values and shows the final SQL before running it.
@@ -44,12 +46,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Scripts over 96 KB are shown without colors so that the editor stays responsive, and undo history has a memory limit.
 - The explorer filter also finds columns, and whole rows are clickable.
 - New logo: a database cylinder made of two pieces held by a dovetail joint.
+- The release binary takes about half the space: 14.5 MB instead of 28.9 MB on Windows.
 - Text colors meet a 4.5:1 contrast ratio in both themes.
 
 ### Fixed
-- A failed export no longer replaces the existing file or leaves a partial one.
+- Holding Ctrl+Enter no longer runs the statement again. The same goes for every other shortcut that gives an order, for a held Enter or Space in dialogs and buttons, and for double clicks on the buttons that run SQL.
+- Cancelling or closing a console that waits its turn in a `:memory:` database no longer stops the diagram or the query in front.
+- The app says why when its window cannot be opened on Windows, instead of closing without a word.
+- A failed export no longer replaces the existing file or leaves a partial one, and neither does a power cut.
 - Reading a PostgreSQL schema, exploring it or viewing a table no longer fails when another session drops objects at the same time.
 - Viewing a PostgreSQL table no longer waits forever when a transaction left open has changed it: after 5 seconds the app explains why.
+- The Windows release no longer opens a console window next to the app.
 - `Ctrl+K` and `Ctrl+W` no longer delete text from the editor.
 - Line numbers stay aligned when a long line wraps, and long file paths no longer break the layout.
 - A truncated PostgreSQL result no longer delays the next statement.

@@ -24,7 +24,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - Dedicated session per SQL tab with live transaction state and `COMMIT`/`ROLLBACK` one click away.
   - `Ctrl+Enter` runs the statement under the cursor (or the selection); `Ctrl+Shift+Enter` runs the whole script. Statements that can destroy data ask first.
   - Large results read by pages as you scroll, sorted and filtered by the server.
-  - Diagrams of your real tables and relations, exportable to SVG and Mermaid.
+  - Diagrams of your real tables and relations, one click away in the explorer ("Diagrama") and exportable to SVG and Mermaid.
   - Consoles come back the next time, encrypted, even after a crash.
   - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
