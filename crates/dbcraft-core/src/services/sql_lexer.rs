@@ -135,7 +135,7 @@ fn skip_quoted(bytes: &[u8], open: usize, quote: u8, backslash_escapes: bool) ->
     bytes.len()
 }
 
-fn skip_block_comment(bytes: &[u8], open: usize) -> usize {
+pub(crate) fn skip_block_comment(bytes: &[u8], open: usize) -> usize {
     let mut i = open + 2;
     let mut depth = 1usize;
     while i < bytes.len() && depth > 0 {

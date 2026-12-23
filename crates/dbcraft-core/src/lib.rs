@@ -10,8 +10,9 @@ pub use domain::{
 pub use ports::{CancelHandle, DatabaseDriver, DatabaseSession};
 pub use services::{
     apply_row_edits, assess_risk, build_diff_sql, build_explain_sql, escapes_read_only, export_csv,
-    export_csv_for_spreadsheet, export_json, export_sql_inserts, format_row_json, format_row_tsv,
-    leading_keywords, redact_sql_secrets, split_statements, split_url_param, split_url_password,
-    statement_at_offset, DriverRegistry, ExportFormat, GridChangeSet, PendingCellEdit,
-    SqlStatement, StatementRisk,
+    export_csv_for_spreadsheet, export_json, export_sql_inserts, find_parameters, format_row_json,
+    format_row_tsv, format_sql, format_statements_in, leading_keywords, parameter_names,
+    redact_sql_secrets, split_statements, split_url_param, split_url_password, statement_at_offset,
+    substitute_parameters, DriverRegistry, ExportFormat, GridChangeSet, ParameterValue,
+    PendingCellEdit, SqlParameter, SqlStatement, StatementRisk,
 };
