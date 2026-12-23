@@ -18,7 +18,7 @@
 ## Diagramas
 
 - Se leen con la sesión del explorador, no con la de una consola: no ven cambios sin confirmar ni afectan a la transacción del usuario. En `:memory:` la sesión es la misma para todos; la lectura abierta y la transacción siguen donde estaban.
-- En PostgreSQL, el texto de una vista exige acceso a sus tablas. Si una transacción sin terminar las bloquea más de 5 s, la lectura se detiene y lo explica.
+- En PostgreSQL, el texto de una vista exige acceso a sus tablas. Si una transacción sin terminar las bloquea más de 5 s, la lectura se detiene y lo explica. Lo mismo vale para el explorador y la estructura de una tabla (`catalog_race.rs`), que además repiten la lectura si otra sesión borra algo mientras tanto.
 - No son consolas: no se autoguardan ni vuelven con `Ctrl+Shift+T`. Solo se guarda dónde dejó el usuario cada tabla.
 
 ## Resultados grandes

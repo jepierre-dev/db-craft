@@ -400,7 +400,20 @@ fn postgres_tables_are_read_edited_and_never_left_locked() {
     program.frame();
     assert!(program.rows().more.is_none());
     assert!(program.tab().view.paging.stopped.is_some());
-    program.run(&format!("DROP TABLE {}", table.quoted('"')));
+
+    // With the table locked by this very console, asking the explorer about it must not wait
+    // for a COMMIT that the user could no longer send.
+    let name = table.quoted('"');
+    program.run("BEGIN");
+    program.run(&format!(
+        "ALTER TABLE {name} ADD COLUMN extra int DEFAULT 1"
+    ));
+    let (_, listing) = program.tab().preview.clone().expect("a table");
+    program.run(&listing);
+    assert_eq!(program.rows().columns.len(), 3);
+    assert_eq!(program.tab().tx_state, TxState::InTransaction);
+    program.run("ROLLBACK");
+    program.run(&format!("DROP TABLE {name}"));
 }
 
 #[test]

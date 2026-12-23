@@ -48,6 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - A failed export no longer replaces the existing file or leaves a partial one.
+- Reading a PostgreSQL schema, exploring it or viewing a table no longer fails when another session drops objects at the same time.
+- Viewing a PostgreSQL table no longer waits forever when a transaction left open has changed it: after 5 seconds the app explains why.
 - `Ctrl+K` and `Ctrl+W` no longer delete text from the editor.
 - Line numbers stay aligned when a long line wraps, and long file paths no longer break the layout.
 - A truncated PostgreSQL result no longer delays the next statement.

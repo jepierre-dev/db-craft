@@ -13,7 +13,6 @@ use dbcraft_core::{
 };
 use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
-use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{CancelToken, Client, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -229,27 +228,20 @@ impl DatabaseSession for PostgresSession {
         parent: Option<&ObjectPath>,
     ) -> Result<Vec<MetadataNode>, DbError> {
         self.finish_read().await;
-        introspection::list_children(&self.client, parent).await
+        introspection::list_children(&self.client, self.tx_state, parent).await
     }
 
     async fn table_details(&mut self, path: &ObjectPath) -> Result<TableDetails, DbError> {
         self.finish_read().await;
-        introspection::table_details(&self.client, path).await
+        introspection::table_details(&self.client, self.tx_state, path).await
     }
 
     async fn read_schema(&mut self) -> Result<SchemaModel, DbError> {
         let tx_state = self.tx_state;
+        // It uses savepoints with the same name as this read, whose cursor has to be gone.
         self.finish_read().await;
         let client = wait_for_client(&mut self.client).await?;
-        let schema = schema_reader::read_schema(client, tx_state).await;
-        schema.map_err(|err| match err.code() {
-            Some(&SqlState::LOCK_NOT_AVAILABLE) => DbError::Query(
-                "una transacción sin terminar tiene bloqueada alguna tabla. Si es la de una de \
-                 tus consolas, confírmala o reviértela y vuelve a intentarlo"
-                    .to_string(),
-            ),
-            _ => map_pg_err(err),
-        })
+        Ok(schema_reader::read_schema(client, tx_state).await?)
     }
 
     async fn schema_version(&mut self) -> Result<Option<String>, DbError> {

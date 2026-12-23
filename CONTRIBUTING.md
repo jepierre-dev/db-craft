@@ -97,11 +97,12 @@ cargo test -p dbcraft-postgres --test live -- --ignored
 cargo test -p dbcraft-postgres --test live_paging -- --ignored
 cargo test -p dbcraft-postgres --test schema_live -- --ignored
 cargo test -p dbcraft-postgres --test schema_cache_live -- --ignored
+cargo test -p dbcraft-postgres --test schema_race_live -- --ignored
 cargo test -p dbcraft-postgres --test migration_live -- --ignored
 cargo test -p dbcraft-ui postgres_ -- --ignored
 ```
 
-**Do not run `migration_live`, `schema_live`, `schema_cache_live` and `schema_speed` at the same time on the same database.** Migrations stop when the schema changes under them, and the others create thousands of tables. One `cargo test` after another, as above, is safe. To run them in parallel, give each one its own database. `tests/schema_speed.rs` only measures; run it alone and with `--release`.
+**Do not run `migration_live`, `schema_live`, `schema_cache_live`, `schema_race_live` and `schema_speed` at the same time on the same database.** Migrations stop when the schema changes under them, and the others create and drop many tables. One `cargo test` after another, as above, is safe. To run them in parallel, give each one its own database. `tests/schema_speed.rs` only measures; run it alone and with `--release`.
 
 In PowerShell, set the variable with `$env:DBCRAFT_TEST_PG_URL = '...'`. Never use a server with data you care about.
 
