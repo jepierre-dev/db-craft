@@ -8,7 +8,7 @@ use egui::{EventFilter, Galley, Pos2, Response};
 use crate::state::completion::{Accepted, Outcome, Place, Typed};
 use crate::state::{CompletionState, Field, ListKey};
 use crate::views::completion_events::{
-    event_of, follow_composition, is_ask, is_input, list_key, typed,
+    event_of, follow_composition, is_ask, is_input, is_repeated, list_key, pressed_key, typed,
 };
 
 /// Handles the keys of the list before the text box sees them. The caller has already taken its
@@ -42,9 +42,18 @@ pub fn before(
 
         let mut after_text = false;
         i.events.retain(|event| {
+            let repeated = is_repeated(event);
             if is_ask(event) {
-                state.ask(Instant::now());
+                if !repeated {
+                    state.ask(Instant::now());
+                }
                 return false;
+            }
+            if state.spent.is_some() && state.spent == pressed_key(event) {
+                if repeated {
+                    return false;
+                }
+                state.spent = None;
             }
             let key = list_key(event).filter(|k| !(escape_is_taken && *k == ListKey::Escape));
             let outcome = match key {
@@ -54,6 +63,9 @@ pub fn before(
                 _ => Outcome::Pass,
             };
             after_text |= is_input(event);
+            if outcome != Outcome::Pass && matches!(key, Some(ListKey::Tab | ListKey::Enter)) {
+                state.spent = pressed_key(event);
+            }
             match outcome {
                 Outcome::Accept(chosen) => accepted = Some(chosen),
                 Outcome::Taken => {}
@@ -89,7 +101,9 @@ pub fn after(
             _ => None,
         },
     );
-    let on_list = pressed.is_some_and(|at| state.area.is_some_and(|a| a.contains(at)));
+    let clicked = state.clicked.map(|(_, area)| area);
+    let areas = [state.area, clicked];
+    let on_list = pressed.is_some_and(|at| areas.iter().flatten().any(|a| a.contains(at)));
     if on_list {
         // Pressing anywhere else takes the keyboard from a text box.
         response.request_focus();

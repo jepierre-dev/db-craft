@@ -47,7 +47,8 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
                 } else {
                     "Elige primero una base de datos"
                 };
-                if theme::icon_button(ui, p, Icon::Play, p.success, tip, can_run).clicked() {
+                let run = theme::icon_button(ui, p, Icon::Play, p.success, tip, can_run);
+                if theme::clicked_once(&run) {
                     action = Some(Action::Run(RunScope::Current));
                 }
                 if theme::icon_button(
@@ -78,7 +79,7 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
                     let icon = Some((Icon::Lightning, p.warning));
                     theme::ghost_button(ui, p, "EXPLAIN", icon, can_run).on_hover_text(tip)
                 };
-                if explain.clicked() {
+                if theme::clicked_once(&explain) {
                     action = Some(Action::Explain);
                 }
 
@@ -183,10 +184,8 @@ fn console_menu(
         ui.separator();
         let mut checked = completes_as_typed;
         let tip = "Con Ctrl+Espacio las tienes siempre";
-        if theme::checkbox(ui, p, &mut checked, "Sugerir al escribir")
-            .on_hover_text(tip)
-            .clicked()
-        {
+        let choice = theme::checkbox(ui, p, &mut checked, "Sugerir al escribir");
+        if theme::clicked_once(&choice.on_hover_text(tip)) {
             *action = Some(Action::ToggleCompletion);
             ui.close_menu();
         }
@@ -298,20 +297,18 @@ fn transaction_strip(
                             .fill(p.success_bg)
                             .stroke(Stroke::new(1.0_f32, p.success))
                             .corner_radius(CornerRadius::same(6));
-                    if ui
+                    let commit = ui
                         .add_enabled(!is_running, commit)
-                        .on_hover_text("Guardar los cambios de la transacción")
-                        .clicked()
-                    {
+                        .on_hover_text("Guardar los cambios de la transacción");
+                    if theme::clicked_once(&commit) {
                         *action = Some(Action::QuickSql("COMMIT"));
                     }
                 }
                 let rollback = theme::danger_button(p, "ROLLBACK", !is_running);
-                if ui
+                let rollback = ui
                     .add_enabled(!is_running, rollback)
-                    .on_hover_text("Deshacer los cambios de la transacción")
-                    .clicked()
-                {
+                    .on_hover_text("Deshacer los cambios de la transacción");
+                if theme::clicked_once(&rollback) {
                     *action = Some(Action::QuickSql("ROLLBACK"));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

@@ -5,55 +5,22 @@ use std::sync::Arc;
 use dbcraft_core::domain::schema::SchemaModel;
 use dbcraft_core::services::{Refresh, SchemaCache};
 use dbcraft_core::{DatabaseSession, DbError};
-use tokio::sync::{Mutex, Notify};
 
-use super::{no_connection, Cancel, Sessions};
+use super::{cancel_all, Sessions, Turn};
 use crate::runtime::Epoch;
 
-/// Reads of the whole schema. They use the explorer session, so they are cancelled only while
-/// they hold it: at any other moment the same handle would stop somebody else's query.
+/// Reads of the whole schema, which use the explorer session.
 #[derive(Default)]
 pub(super) struct SchemaReads {
-    active: HashMap<u64, Arc<Read>>,
+    active: HashMap<u64, Arc<Turn>>,
     /// Cancelled before they had started, since commands run at the same time.
     cancelled: HashSet<u64>,
-}
-
-#[derive(Default)]
-struct Read {
-    stop: Notify,
-    phase: Mutex<Phase>,
-}
-
-#[derive(Default)]
-enum Phase {
-    #[default]
-    Waiting,
-    Reading(Cancel),
-    Over,
-}
-
-impl Read {
-    /// Keeps the phase locked until the engine has been told, and the reader needs it to let go
-    /// of the session. So whatever comes next on that session is safe.
-    async fn cancel(&self) {
-        let mut phase = self.phase.lock().await;
-        if let Phase::Reading(cancel) = &*phase {
-            if let Err(err) = cancel.cancel().await {
-                tracing::warn!("no se pudo cancelar la lectura del esquema: {err}");
-            }
-        }
-        *phase = Phase::Over;
-        self.stop.notify_one();
-    }
 }
 
 impl SchemaReads {
     /// The connection is going away: nobody is waiting for these any more.
     pub(super) fn cancel_all(&mut self) {
-        for (_, read) in self.active.drain() {
-            tokio::spawn(async move { read.cancel().await });
-        }
+        cancel_all(self.active.drain().map(|(_, read)| read));
     }
 }
 
@@ -111,7 +78,7 @@ impl Sessions {
         read_id: u64,
         reading: &R,
     ) -> Result<R::Output, DbError> {
-        let read = Arc::new(Read::default());
+        let read = Arc::new(Turn::default());
         {
             let mut state = self.state.lock().await;
             state.check(epoch)?;
@@ -144,38 +111,22 @@ impl Sessions {
             read
         };
         if let Some(read) = read {
-            read.cancel().await;
+            if let Err(err) = read.cancel().await {
+                tracing::warn!("no se pudo cancelar la lectura del esquema: {err}");
+            }
         }
     }
 
     async fn read_once<R: Reading>(
         &self,
         epoch: Epoch,
-        read: &Read,
+        read: &Turn,
         reading: &R,
     ) -> Result<R::Output, DbError> {
-        let (session, cancel) = {
-            let state = self.state.lock().await;
-            state.check(epoch)?;
-            state.explorer.clone().ok_or_else(no_connection)?
-        };
-        let mut session = tokio::select! {
-            session = session.lock() => session,
-            () = read.stop.notified() => return Err(DbError::Cancelled),
-        };
-        {
-            let mut phase = read.phase.lock().await;
-            if let Phase::Over = *phase {
-                return Err(DbError::Cancelled);
-            }
-            *phase = Phase::Reading(cancel);
-        }
+        let session = self.explorer(epoch).await?;
+        let mut session = read.take(&session).await?;
         let result = reading.run(session.as_mut()).await;
-        let mut phase = read.phase.lock().await;
-        if let Phase::Over = *phase {
-            return Err(DbError::Cancelled);
-        }
-        *phase = Phase::Waiting;
+        read.leave().await?;
         result
     }
 }

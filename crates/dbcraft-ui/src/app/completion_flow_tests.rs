@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use dbcraft_core::{ConnectionConfig, ObjectKind, ObjectPath};
 use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Pos2};
 
-use super::tests::Harness;
+use super::tests::{key_event, Harness};
 use crate::app::editing::{editor_id, filter_id};
 use crate::state::{RunScope, SchemaWatch};
 use crate::views::completion_popup::POPUP;
@@ -66,14 +66,13 @@ impl Harness {
     }
 }
 
-fn press(key: Key) -> Event {
-    Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: NONE,
-    }
+/// Something typed and a key right after, all in one frame.
+fn then(text: &str, key: Key) -> Vec<Event> {
+    vec![
+        Event::Text(text.into()),
+        key_event(key, NONE, true),
+        key_event(key, NONE, false),
+    ]
 }
 
 #[test]
@@ -135,8 +134,7 @@ fn enter_right_after_a_letter_waits_for_the_list_of_that_text() {
     h.type_text("o");
     h.wait_for_list();
     // In the same frame, as after a slow one.
-    let events = vec![Event::Text("r".into()), press(Key::Enter)];
-    h.frame(events, NONE);
+    h.frame(then("r", Key::Enter), NONE);
     h.settle();
     assert_eq!(h.sql(), "SELECT * FROM order_lines");
 
@@ -144,7 +142,7 @@ fn enter_right_after_a_letter_waits_for_the_list_of_that_text() {
     h.write("SELECT * FROM ");
     h.type_text("o");
     h.wait_for_list();
-    h.frame(vec![Event::Text("zz".into()), press(Key::Enter)], NONE);
+    h.frame(then("zz", Key::Enter), NONE);
     h.settle();
     assert_eq!(h.sql(), "SELECT * FROM ozz\n");
 
@@ -152,7 +150,7 @@ fn enter_right_after_a_letter_waits_for_the_list_of_that_text() {
     h.write("SELECT * FROM ");
     h.type_text("o");
     h.wait_for_list();
-    h.frame(vec![Event::Text("zz".into()), press(Key::Enter)], NONE);
+    h.frame(then("zz", Key::Enter), NONE);
     h.type_text("x");
     h.settle();
     assert_eq!(h.sql(), "SELECT * FROM ozz\nx");
@@ -181,14 +179,35 @@ fn arrows_held_down_repeat() {
     h.key(CTRL, Key::Space);
     h.wait_for_list();
     for _ in 0..12 {
-        let mut event = press(Key::ArrowDown);
-        if let Event::Key { repeat, .. } = &mut event {
-            *repeat = true;
-        }
-        h.frame(vec![event], NONE);
+        h.press(NONE, Key::ArrowDown);
     }
     let list = h.app.completion.list.as_ref().unwrap();
     assert_eq!(list.selected, Some(12));
+}
+
+#[test]
+fn a_key_held_after_accepting_does_nothing_more() {
+    for key in [Key::Enter, Key::Tab] {
+        let mut h = shop();
+        h.write("SELECT * FROM ");
+        h.type_text("ord");
+        h.wait_for_list();
+        for _ in 0..5 {
+            h.press(NONE, key);
+        }
+        assert_eq!(h.sql(), "SELECT * FROM order_lines");
+        h.release(key);
+        h.key(NONE, key);
+        let end = if key == Key::Enter { "\n" } else { "\t" };
+        assert_eq!(h.sql(), format!("SELECT * FROM order_lines{end}"));
+        // Without a list, it writes for as long as it is held.
+        h.press(NONE, key);
+        h.press(NONE, key);
+        assert_eq!(
+            h.sql(),
+            format!("SELECT * FROM order_lines{}", end.repeat(3))
+        );
+    }
 }
 
 #[test]
@@ -198,10 +217,15 @@ fn a_character_halfway_neither_opens_nor_accepts() {
     h.type_text("o");
     h.wait_for_list();
     // The dead key of an accent, and then the letter with it.
-    h.frame(vec![press(Key::Quote)], NONE);
+    h.key(NONE, Key::Quote);
     assert!(!h.app.completion.is_open());
     h.no_list();
-    h.frame(vec![press(Key::A), Event::Text("á".into())], NONE);
+    let letter = vec![
+        key_event(Key::A, NONE, true),
+        Event::Text("á".into()),
+        key_event(Key::A, NONE, false),
+    ];
+    h.frame(letter, NONE);
     assert_eq!(h.sql(), "SELECT * FROM oá");
 
     h.write("SELECT * FROM ");
@@ -283,6 +307,9 @@ fn a_click_on_a_row_accepts_it_and_keeps_writing() {
     h.frame(vec![Event::PointerMoved(at)], NONE);
     h.frame(vec![button(true)], NONE);
     assert!(h.app.completion.is_open());
+    h.frame(vec![button(false)], NONE);
+    // A double click: the second one does not move the cursor behind the list.
+    h.frame(vec![button(true)], NONE);
     h.frame(vec![button(false)], NONE);
     h.frame(Vec::new(), NONE);
     assert_eq!(h.sql(), "SELECT * FROM orders");

@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use super::{Accepted, CompletionState, Held, List, ListKey, Outcome};
 
 /// Keys and clicks over the list.
@@ -63,6 +65,7 @@ impl CompletionState {
     /// The user has clicked on a row. Nothing if the list is of another text.
     pub fn click(&mut self, row: usize) -> Option<Accepted> {
         let list = self.list.take_if(|l| self.current == Some(l.place))?;
+        self.clicked = self.area.map(|area| (Instant::now(), area));
         self.close();
         self.accepted_at(&list, row)
     }

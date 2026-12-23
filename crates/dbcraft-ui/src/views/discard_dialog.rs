@@ -37,7 +37,7 @@ pub fn render_discard_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                 // While the copy is being written, the originals stay.
                 let ready = prompt.copy != CopyState::Saving;
                 let discard = theme::danger_button(&p, &label, ready);
-                if ui.add_enabled(ready, discard).clicked() {
+                if theme::clicked_once(&ui.add_enabled(ready, discard)) {
                     choice = Some(Choice::Discard);
                 }
                 let cancel = ui.add(theme::secondary_button(&p, "Cancelar"));
@@ -50,7 +50,7 @@ pub fn render_discard_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                 }
             });
         });
-    if modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if theme::dismissed(&modal) || ctx.input(|i| i.key_pressed(Key::Escape)) {
         choice = Some(Choice::Cancel);
     }
 

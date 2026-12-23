@@ -445,3 +445,28 @@ pub fn status_banner(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32, bo
             ui.add(Label::new(RichText::new(text).color(fg)).selectable(true));
         });
 }
+
+fn second_click_id() -> egui::Id {
+    egui::Id::new("second_click")
+}
+
+/// Notes whether the last press of the mouse is the second one of a double click.
+pub fn set_second_click(ctx: &egui::Context, second: bool) {
+    ctx.data_mut(|d| d.insert_temp(second_click_id(), second));
+}
+
+fn is_second_click(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(second_click_id()).unwrap_or(false))
+}
+
+/// A click on something that runs SQL or answers a question. A double click counts once, even
+/// if the first click has put another button under the pointer.
+pub fn clicked_once(response: &egui::Response) -> bool {
+    response.clicked() && !is_second_click(&response.ctx)
+}
+
+/// Escape or a click outside, except the second one of the double click that opened the dialog.
+pub fn dismissed<T>(modal: &egui::ModalResponse<T>) -> bool {
+    let outside = modal.backdrop_response.clicked();
+    modal.should_close() && !(outside && is_second_click(&modal.backdrop_response.ctx))
+}

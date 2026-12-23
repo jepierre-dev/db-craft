@@ -11,7 +11,7 @@ use dbcraft_core::{
 use dbcraft_storage::{AppStore, MemorySecretStore, SecretStore, StorageError};
 use egui::{Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, ViewportEvent, ViewportId};
 
-use super::tests::{Harness, TempDir};
+use super::tests::{key_event, Harness, TempDir};
 use crate::app::editing::editor_id;
 use crate::state::{CellPos, ConfirmedAction, ParameterKind, QueryTab, RunScope};
 
@@ -203,7 +203,8 @@ fn copied(h: &mut Harness) -> Vec<String> {
     let mut texts = Vec::new();
     for round in 0..40 {
         let events = if round == 0 {
-            vec![Event::Copy]
+            // What Ctrl+C sends when pressed and when let go of.
+            vec![Event::Copy, key_event(Key::C, Modifiers::COMMAND, false)]
         } else {
             Vec::new()
         };

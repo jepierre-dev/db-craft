@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use dbcraft_complete::Proposal;
 use egui::{
     Context, CornerRadius, FontId, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
@@ -16,6 +18,8 @@ const INDENT: f32 = 27.0;
 const WIDTHS: std::ops::RangeInclusive<f32> = 230.0..=520.0;
 const LABEL: FontId = FontId::monospace(13.0);
 const DETAIL: FontId = FontId::proportional(11.5);
+/// What Windows takes for a double click by default.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 pub const POPUP: &str = "completion_list";
 
 pub enum PopupAction {
@@ -32,6 +36,7 @@ pub fn render(
     connected: bool,
 ) -> Option<PopupAction> {
     state.area = None;
+    absorb_second_click(ctx, state);
     let (Some(list), Some(anchor)) = (&mut state.list, state.anchor) else {
         return None;
     };
@@ -87,6 +92,21 @@ pub fn render(
         });
     state.area = Some(area.response.rect);
     action
+}
+
+/// Once a row is clicked the list is gone, and a second click would move the cursor behind it.
+fn absorb_second_click(ctx: &Context, state: &mut CompletionState) {
+    let recent = |at: &Instant| at.elapsed() < DOUBLE_CLICK;
+    state.clicked.take_if(|(at, _)| !recent(at));
+    if let Some((_, area)) = state.clicked {
+        egui::Area::new(egui::Id::new("completion_clicked"))
+            .order(Order::Foreground)
+            .fixed_pos(area.min)
+            .constrain(false)
+            .fade_in(false)
+            .show(ctx, |ui| ui.allocate_response(area.size(), Sense::click()));
+        ctx.request_repaint_after(DOUBLE_CLICK);
+    }
 }
 
 /// Enough for the longest of all the rows, so that it does not change while scrolling.
@@ -181,7 +201,7 @@ fn render_row(
             &item.label,
         )
     });
-    response.clicked()
+    theme::clicked_once(&response)
 }
 
 fn foot(ui: &mut egui::Ui, p: &Palette, content: impl FnOnce(&mut egui::Ui)) {
@@ -225,5 +245,5 @@ fn render_notice(ui: &mut egui::Ui, p: &Palette, notice: &SchemaNotice, connecte
     ui.spacing_mut().interact_size.y = 0.0;
     ui.spacing_mut().button_padding = Vec2::ZERO;
     let link = egui::Button::new(RichText::new(retry).size(11.5).color(p.accent_fg)).frame(false);
-    ui.add(link).clicked()
+    theme::clicked_once(&ui.add(link))
 }

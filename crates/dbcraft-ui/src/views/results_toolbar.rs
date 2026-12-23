@@ -122,9 +122,7 @@ fn reading(
         );
         badge(ui, p, format!("Solo las primeras {read}"), reason);
         if paging.stopped.is_some()
-            && ui
-                .add(theme::secondary_button(p, "Volver a ejecutar"))
-                .clicked()
+            && theme::clicked_once(&ui.add(theme::secondary_button(p, "Volver a ejecutar")))
         {
             *action = Some(ResultAction::RunAgain);
         }
@@ -215,7 +213,7 @@ pub fn render_filter(
                 let field = filter_box(ui, p, tab, completion, width).labelled_by(label.id);
                 let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let apply = ui.add_enabled(!busy, theme::secondary_button(p, "Filtrar"));
-                if (entered || apply.clicked()) && !busy {
+                if (entered || theme::clicked_once(&apply)) && !busy {
                     wanted = Some(tab.view.filter_draft.trim().to_string());
                 }
                 let is_filtered = !tab.view.query.filter.is_empty();

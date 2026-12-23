@@ -45,6 +45,20 @@ pub fn is_ask(event: &Event) -> bool {
         if modifiers.command && !modifiers.shift && !modifiers.alt)
 }
 
+pub fn pressed_key(event: &Event) -> Option<Key> {
+    match event {
+        Event::Key {
+            key, pressed: true, ..
+        } => Some(*key),
+        _ => None,
+    }
+}
+
+/// Sent again by the system because the key is held.
+pub fn is_repeated(event: &Event) -> bool {
+    matches!(event, Event::Key { repeat: true, .. })
+}
+
 pub fn is_input(event: &Event) -> bool {
     matches!(
         event,

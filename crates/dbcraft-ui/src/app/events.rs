@@ -184,12 +184,14 @@ impl DbCraftApp {
     }
 
     /// Ends the run with that id. `None` means nobody is waiting for it any more.
-    fn take_run(&mut self, run_id: u64, tx_state: TxState) -> Option<(usize, Run)> {
+    fn take_run(&mut self, run_id: u64, tx_state: Option<TxState>) -> Option<(usize, Run)> {
         let idx = self
             .tabs
             .iter()
             .position(|t| t.run.as_ref().is_some_and(|r| r.id == run_id))?;
-        self.tabs[idx].tx_state = tx_state;
+        if let Some(tx_state) = tx_state {
+            self.tabs[idx].tx_state = tx_state;
+        }
         self.tabs[idx].run.take().map(|run| (idx, run))
     }
 
@@ -197,7 +199,7 @@ impl DbCraftApp {
         &mut self,
         run_id: u64,
         result: Result<ExecutionOutcome, String>,
-        tx_state: TxState,
+        tx_state: Option<TxState>,
     ) {
         let Some((idx, run)) = self.take_run(run_id, tx_state) else {
             return;
@@ -279,7 +281,12 @@ impl DbCraftApp {
         }
     }
 
-    fn finish_row_edits(&mut self, run_id: u64, result: Result<usize, String>, tx_state: TxState) {
+    fn finish_row_edits(
+        &mut self,
+        run_id: u64,
+        result: Result<usize, String>,
+        tx_state: Option<TxState>,
+    ) {
         let Some((idx, run)) = self.take_run(run_id, tx_state) else {
             return;
         };

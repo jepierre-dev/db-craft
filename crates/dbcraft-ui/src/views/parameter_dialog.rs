@@ -54,12 +54,12 @@ pub fn render_parameter_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
             ui.add_space(14.0);
             theme::button_row(ui, |ui| {
                 let button = theme::primary_button(&p, "Ejecutar");
-                run |= ui.add_enabled(values.is_some(), button).clicked();
+                run |= theme::clicked_once(&ui.add_enabled(values.is_some(), button));
                 cancel |= ui.add(theme::secondary_button(&p, "Cancelar")).clicked();
             });
         });
 
-    if cancel || modal.should_close() {
+    if cancel || theme::dismissed(&modal) {
         app.parameter_prompt = None;
         app.focus_active_editor();
     } else if run {

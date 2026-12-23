@@ -112,6 +112,11 @@ pub struct CompletionState {
     pub area: Option<Rect>,
     /// A character is halfway: a dead key or an input method.
     pub composing: bool,
+    /// Key that has already accepted or waits to. While it is held it does nothing else.
+    pub spent: Option<egui::Key>,
+    /// Where the list was when it was clicked, and when. The second click of a double one must
+    /// not reach what was behind.
+    pub clicked: Option<(Instant, Rect)>,
     current: Option<Place>,
     /// The field with the keyboard was drawn in this frame.
     seen: bool,
@@ -135,6 +140,8 @@ impl CompletionState {
             anchor: None,
             area: None,
             composing: false,
+            spent: None,
+            clicked: None,
             current: None,
             seen: false,
             wanted: None,
