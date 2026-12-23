@@ -36,10 +36,22 @@ impl Token {
 /// Single source of truth for reading SQL text. Every service that needs to know whether a
 /// character is code, string or comment goes through here, so they can never disagree.
 pub fn tokenize(sql: &str) -> Vec<Token> {
+    tokens(sql).collect()
+}
+
+/// The same as `tokenize`, one by one, for those that do not need to keep them all.
+pub fn tokens(sql: &str) -> impl Iterator<Item = Token> + '_ {
+    let mut position = 0;
+    std::iter::from_fn(move || {
+        let token = next_token(sql, position)?;
+        position = token.end;
+        Some(token)
+    })
+}
+
+fn next_token(sql: &str, mut i: usize) -> Option<Token> {
     let bytes = sql.as_bytes();
     let len = bytes.len();
-    let mut tokens = Vec::new();
-    let mut i = 0;
 
     while i < len {
         let start = i;
@@ -94,14 +106,14 @@ pub fn tokenize(sql: &str) -> Vec<Token> {
                 TokenKind::Symbol
             }
         };
-        tokens.push(Token {
+        return Some(Token {
             kind,
             start,
             end: i,
         });
     }
 
-    tokens
+    None
 }
 
 /// Bare words that open the statement, in uppercase and ignoring any comments before them.
