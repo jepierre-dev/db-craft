@@ -1,14 +1,14 @@
 mod order;
-mod table;
+pub(crate) mod table;
 
 use std::collections::HashSet;
 
-use dbcraft_core::domain::schema::{OpaqueKind, OpaqueObject, SchemaModel, Table};
+use dbcraft_core::domain::schema::{EnumType, OpaqueKind, OpaqueObject, SchemaModel, Table};
 use dbcraft_core::EngineKind;
 
 use crate::convert::convert;
 use crate::sql_text::{default_schema, quote, quote_qualified, string_literal};
-use order::creation_order;
+pub(crate) use order::creation_order;
 use table::{add_constraint, create_index, create_table, is_added_later};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +32,7 @@ impl DdlScript {
 /// Something that must exist before anything that mentions it.
 #[derive(Clone, Copy)]
 pub(crate) enum Node<'a> {
-    Enum(&'a dbcraft_core::domain::schema::EnumType),
+    Enum(&'a EnumType),
     Table(&'a Table),
     Opaque(&'a OpaqueObject),
 }
@@ -54,12 +54,7 @@ pub fn generate_ddl(model: &SchemaModel, target: EngineKind) -> DdlScript {
     for node in creation_order(model) {
         match node {
             Node::Enum(e) => {
-                let values = e.values.iter().map(|v| string_literal(v, target));
-                script.push(format!(
-                    "CREATE TYPE {} AS ENUM ({})",
-                    quote_qualified(&e.name),
-                    values.collect::<Vec<_>>().join(", ")
-                ));
+                script.push(create_enum(e));
             }
             Node::Table(table) => script.push(create_table(table, target)),
             Node::Opaque(object) => script.push_opaque(object),
@@ -93,6 +88,18 @@ pub fn generate_ddl(model: &SchemaModel, target: EngineKind) -> DdlScript {
         script.push("RESET check_function_bodies".to_string());
     }
     script
+}
+
+pub(crate) fn create_enum(enum_type: &EnumType) -> String {
+    let values = enum_type.values.iter();
+    let values: Vec<String> = values
+        .map(|v| string_literal(v, EngineKind::Postgres))
+        .collect();
+    format!(
+        "CREATE TYPE {} AS ENUM ({})",
+        quote_qualified(&enum_type.name),
+        values.join(", ")
+    )
 }
 
 impl DdlScript {

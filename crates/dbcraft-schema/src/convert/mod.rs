@@ -1,6 +1,8 @@
 mod expression;
 mod native_type;
 
+pub(crate) use expression::without_casts;
+
 use std::collections::HashSet;
 
 use dbcraft_core::domain::schema::{

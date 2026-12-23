@@ -6,15 +6,20 @@ mod objects;
 mod renames;
 mod type_risk;
 
-use dbcraft_core::domain::schema::{QualifiedName, SchemaModel, Table};
+use std::collections::HashMap;
+
+use dbcraft_core::domain::schema::{ObjectId, QualifiedName, SchemaModel, Table};
 use dbcraft_core::EngineKind;
 
 use crate::convert::convert;
 use crate::sql_text::{default_schema, normalized};
 pub(crate) use change::opaque_label;
-pub use change::{Action, Change, ColumnAspect, Risk};
+pub use change::{Action, Change, ColumnAspect};
+pub use dbcraft_core::domain::schema::Risk;
+pub(crate) use matching::Ids;
 use matching::{match_tables, Candidate, Match};
 use renames::Renames;
+pub(crate) use type_risk::type_change_risk;
 
 /// Steps from one schema to another. The order of the columns is not compared, since no engine
 /// can change it in an existing table.
@@ -40,39 +45,49 @@ impl SchemaDiff {
 /// What has to change in `from` to make it like `to`. If their engines differ, `from` is
 /// converted first.
 pub fn diff(from: &SchemaModel, to: &SchemaModel) -> SchemaDiff {
+    compare(from, to, Ids::MayRepeat).0
+}
+
+/// Original object of each one that is in both models, by its id in the target model.
+pub(crate) type Links = HashMap<ObjectId, ObjectId>;
+
+pub(crate) fn compare(from: &SchemaModel, to: &SchemaModel, ids: Ids) -> (SchemaDiff, Links) {
     let conversion = convert(from, to.engine);
     let mut comparison = Comparison {
         engine: to.engine,
         same_engine: from.engine == to.engine,
         renames: Renames::new(default_schema(to.engine)),
+        links: Links::new(),
+        ids,
         diff: SchemaDiff {
             changes: Vec::new(),
             warnings: conversion.warnings,
         },
     };
     comparison.run(&conversion.model, to);
-    comparison.diff
+    (comparison.diff, comparison.links)
 }
 
 struct Comparison {
     engine: EngineKind,
     same_engine: bool,
     renames: Renames,
+    links: Links,
+    ids: Ids,
     diff: SchemaDiff,
 }
 
 impl Comparison {
-    fn push(
-        &mut self,
-        object: &dbcraft_core::domain::schema::ObjectId,
-        action: Action,
-        risk: Risk,
-    ) {
+    fn push(&mut self, object: &ObjectId, action: Action, risk: Risk) {
         self.diff.changes.push(Change {
             object: object.clone(),
             action,
             risk,
         });
+    }
+
+    fn link(&mut self, from: &ObjectId, to: &ObjectId) {
+        self.links.insert(to.clone(), from.clone());
     }
 
     fn key(&self, name: &str) -> String {
@@ -101,12 +116,14 @@ impl Comparison {
             match_tables(
                 &candidates(from.tables.iter().map(|t| &t.id), from_keys),
                 &candidates(to.tables.iter().map(|t| &t.id), to_keys),
+                self.ids,
             )
         };
         // Every rename has to be known before comparing anything that may mention it.
         let mut columns = Vec::new();
         for pair in &tables.pairs {
             let (old, new) = (&from.tables[pair.from], &to.tables[pair.to]);
+            self.link(&old.id, &new.id);
             self.renames.add_object(&old.name, &new.name);
             let matches = self.match_columns(old, new);
             for Match { from, to, .. } in &matches.pairs {
@@ -173,7 +190,7 @@ impl Comparison {
 }
 
 fn candidates<'a>(
-    ids: impl Iterator<Item = &'a dbcraft_core::domain::schema::ObjectId>,
+    ids: impl Iterator<Item = &'a ObjectId>,
     keys: Vec<(Option<String>, String)>,
 ) -> Vec<Candidate<'a>> {
     let all = ids.zip(keys);

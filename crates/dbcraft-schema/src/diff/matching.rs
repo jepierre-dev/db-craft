@@ -5,6 +5,16 @@ use dbcraft_core::domain::schema::ObjectId;
 /// Two unrelated databases would otherwise compare every table with all the others.
 const MAX_SIMILARITY_CHECKS: usize = 250_000;
 
+/// How far equal ids can be trusted when they are made of names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ids {
+    /// Either side may have been read again after the other one was made.
+    MayRepeat,
+    /// The second model was made by editing the first one, or both were just read: the same id
+    /// is the same object, even if its name now belongs to something else.
+    Exact,
+}
+
 /// What identifies an object when looking for it in the other model.
 pub(crate) struct Candidate<'a> {
     pub(crate) id: &'a ObjectId,
@@ -30,22 +40,23 @@ pub(crate) struct Matches {
 /// Finds which objects are the same on both sides: by identity, then by name, and finally by
 /// shape. The last step only applies when the ids cannot rule it out, and it prefers a rename to
 /// a loss: at worst the user sees a rename marked as deduced instead of a drop.
-pub(crate) fn match_objects(from: &[Candidate], to: &[Candidate]) -> Matches {
-    let mut matcher = Matcher::new(from, to);
+pub(crate) fn match_objects(from: &[Candidate], to: &[Candidate], ids: Ids) -> Matches {
+    let mut matcher = Matcher::new(from, to, ids);
     matcher.by_everything_but_similarity();
     matcher.finish()
 }
 
 /// Like `match_objects`, for shapes that are lists separated by `\0`. It also recognizes a table
 /// that was renamed and had some of its columns changed.
-pub(crate) fn match_tables(from: &[Candidate], to: &[Candidate]) -> Matches {
-    let mut matcher = Matcher::new(from, to);
+pub(crate) fn match_tables(from: &[Candidate], to: &[Candidate], ids: Ids) -> Matches {
+    let mut matcher = Matcher::new(from, to, ids);
     matcher.by_everything_but_similarity();
     matcher.by_similarity();
     matcher.finish()
 }
 
 struct Matcher<'a, 'b> {
+    ids: Ids,
     from: &'b [Candidate<'a>],
     to: &'b [Candidate<'a>],
     pairs: Vec<Match>,
@@ -54,8 +65,9 @@ struct Matcher<'a, 'b> {
 }
 
 impl<'a, 'b> Matcher<'a, 'b> {
-    fn new(from: &'b [Candidate<'a>], to: &'b [Candidate<'a>]) -> Self {
+    fn new(from: &'b [Candidate<'a>], to: &'b [Candidate<'a>], ids: Ids) -> Self {
         Self {
+            ids,
             from,
             to,
             pairs: Vec::new(),
@@ -132,6 +144,7 @@ impl<'a, 'b> Matcher<'a, 'b> {
             // Ids made of names repeat when a name is reused. If `users` was renamed to `people`
             // and a new `users` appeared, reading again gives `users` the id `people` has.
             let is_reused = from.name != to.name
+                && (self.ids == Ids::MayRepeat || from.name.is_none() || to.name.is_none())
                 && to.id.is_name_based()
                 && (from.name.as_ref().is_some_and(|n| reread_to.contains(n))
                     || to.name.as_ref().is_some_and(|n| reread_from.contains(n))
@@ -229,7 +242,7 @@ mod tests {
         };
         let from: &'static [_] = Box::leak(from.into_boxed_slice());
         let to: &'static [_] = Box::leak(to.into_boxed_slice());
-        let matches = match_objects(&candidates(from), &candidates(to));
+        let matches = match_objects(&candidates(from), &candidates(to), Ids::MayRepeat);
         let pairs = matches.pairs.iter();
         pairs
             .map(|m| (from[m.from].1.clone(), to[m.to].1.clone()))
