@@ -27,7 +27,12 @@ pub trait TunnelProvider: Send + Sync {
         secret: Option<&str>,
     ) -> Result<Arc<dyn StreamConnector>, SshError>;
 
-    /// Reuses the tunnel that other sessions already have open with the same configuration.
+    /// The tunnel that other sessions have open with the same configuration, if there is one. It
+    /// never logs in: it is for work that nobody has asked for.
+    async fn existing(&self, config: &SshConfig) -> Option<Arc<dyn StreamConnector>>;
+
+    /// Reuses the tunnel that other sessions already have open with the same configuration, or
+    /// opens it.
     async fn shared(
         &self,
         config: &SshConfig,

@@ -90,6 +90,12 @@ impl TunnelProvider for FakeTunnels {
         Ok(self.record("nuevo", secret))
     }
 
+    async fn existing(&self, _: &SshConfig) -> Option<Arc<dyn StreamConnector>> {
+        let events = self.0.lock().unwrap().clone();
+        let is_open = events.iter().any(|e| e.starts_with("compartido"));
+        is_open.then(|| self.record("ya abierto", None))
+    }
+
     async fn shared(
         &self,
         _: &SshConfig,
@@ -130,9 +136,18 @@ async fn a_connection_with_a_tunnel_never_goes_direct() {
     // Testing logs in again, so that it checks the secret and not a tunnel already open.
     let tunnels = Arc::new(FakeTunnels::default());
     registry.set_tunnels(tunnels.clone());
+    let in_background = registry.open_session_in_background(&config).await;
+    let lost = matches!(in_background, Err(DbError::Ssh(SshError::ConnectionLost)));
+    assert!(lost && tunnels.0.lock().unwrap().is_empty());
     for text in outcomes(&registry, &config).await {
         assert!(text.contains("por el túnel"), "{text}");
     }
+    let in_background = registry.open_session_in_background(&config).await;
+    assert!(in_background
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("por el túnel"));
     let events = tunnels.0.lock().unwrap().clone();
-    assert_eq!(events, ["nuevo clave", "compartido clave"]);
+    assert_eq!(events, ["nuevo clave", "compartido clave", "ya abierto -"]);
 }

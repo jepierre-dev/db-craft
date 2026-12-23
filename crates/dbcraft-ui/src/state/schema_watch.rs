@@ -90,6 +90,11 @@ impl SchemaWatch {
         self.confirmed.is_none_or(|at| since(at) >= fresh)
     }
 
+    #[cfg(test)]
+    pub fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
     /// Notes that a read is wanted. False if it has to wait for the one going on.
     pub fn start(&mut self, read_id: u64) -> bool {
         if self.reading.is_some() {

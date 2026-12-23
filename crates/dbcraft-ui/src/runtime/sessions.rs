@@ -242,6 +242,21 @@ impl Sessions {
     async fn reopen_explorer(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
         let config = self.state.lock().await.check(epoch)?.clone();
         let session = self.registry.open_session(&config).await?;
+        self.replace_explorer(epoch, session).await
+    }
+
+    /// The same for something nobody asked for: it never opens a tunnel.
+    async fn reopen_explorer_in_background(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
+        let config = self.state.lock().await.check(epoch)?.clone();
+        let session = self.registry.open_session_in_background(&config).await?;
+        self.replace_explorer(epoch, session).await
+    }
+
+    async fn replace_explorer(
+        &self,
+        epoch: Epoch,
+        session: Box<dyn DatabaseSession>,
+    ) -> Result<SharedSession, DbError> {
         let session: SharedSession = Arc::new(Mutex::new(session));
         let mut state = self.state.lock().await;
         state.check(epoch)?;

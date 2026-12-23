@@ -60,14 +60,22 @@ impl DbCraftApp {
             }
             AppEvent::HostTrusted { result } => self.finish_trust(result),
             AppEvent::Reached { epoch, reached } => {
-                if let Some(active) = &mut self.active_connection {
-                    if active.epoch == epoch {
-                        active.lost = !reached;
+                let active = self.active_connection.as_mut();
+                if let Some(active) = active.filter(|c| c.epoch == epoch) {
+                    let was_lost = std::mem::replace(&mut active.lost, !reached);
+                    if was_lost && reached {
+                        // Reading in the background could not do it by itself.
+                        self.refresh_completion_schema();
                     }
                 }
             }
             AppEvent::Disconnected => {
-                self.active_connection = None;
+                if let Some(closed) = self.active_connection.take() {
+                    let mut saved = self.saved_connections.iter();
+                    if let Some(now) = saved.find(|c| c.id == closed.config.id).cloned() {
+                        self.forget_schema_if_moved(&closed.config, &now);
+                    }
+                }
                 if let Some(watch) = &mut self.schema_watch {
                     watch.disconnected();
                 }

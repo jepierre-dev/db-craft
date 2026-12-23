@@ -43,6 +43,12 @@ impl TunnelProvider for SshTunnels {
         Ok(Arc::new(tunnel))
     }
 
+    async fn existing(&self, config: &SshConfig) -> Option<Arc<dyn StreamConnector>> {
+        let slot = self.slot(config);
+        let tunnel = slot.lock().await.upgrade().filter(|t| !t.is_closed())?;
+        Some(tunnel)
+    }
+
     async fn shared(
         &self,
         config: &SshConfig,

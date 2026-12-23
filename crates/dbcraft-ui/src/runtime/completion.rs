@@ -69,6 +69,10 @@ pub(super) async fn refresh(
     let result = sessions
         .refresh_schema(epoch, read_id, LONGEST_REFRESH)
         .await;
+    // It may be the first to notice a cut. Failing to open one more session is not that.
+    if matches!(result, Ok(_) | Err(DbError::Ssh(_))) {
+        out.reached(epoch, &result);
+    }
     let (news, search_path) = match result {
         Ok((refresh, path)) => (update_index(refresh, index).await, Some(path)),
         Err(DbError::UnsupportedOperation(_)) => (SchemaNews::Busy, None),

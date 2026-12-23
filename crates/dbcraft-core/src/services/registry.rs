@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::domain::{ConnectionConfig, DbError, EngineCapabilities, EngineKind, ServerInfo};
+use crate::domain::{
+    ConnectionConfig, DbError, EngineCapabilities, EngineKind, ServerInfo, SshError,
+};
 use crate::ports::{DatabaseDriver, DatabaseSession, StreamConnector, TunnelProvider};
 
 /// Multi-engine registry mapping `EngineKind` to its concrete `DatabaseDriver` adapter.
@@ -57,6 +59,21 @@ impl DriverRegistry {
         match self.tunnel(config).await? {
             Some(tunnel) => driver.open_session_through(config, tunnel).await,
             None => driver.open_session(config).await,
+        }
+    }
+
+    /// For work in the background. After a cut, only what somebody does opens a tunnel again.
+    pub async fn open_session_in_background(
+        &self,
+        config: &ConnectionConfig,
+    ) -> Result<Box<dyn DatabaseSession>, DbError> {
+        let driver = self.driver(config)?;
+        let Some(ssh) = &config.ssh else {
+            return driver.open_session(config).await;
+        };
+        match self.tunnels()?.existing(ssh).await {
+            Some(tunnel) => driver.open_session_through(config, tunnel).await,
+            None => Err(SshError::ConnectionLost.into()),
         }
     }
 

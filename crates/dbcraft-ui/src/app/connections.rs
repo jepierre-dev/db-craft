@@ -54,6 +54,12 @@ impl DbCraftApp {
             }
         }
 
+        let saved = self.saved_connections.iter().find(|c| c.id == public.id);
+        // While connected, what is known is from the session that is open.
+        if let Some(before) = saved.filter(|c| !self.is_active(c.id)).cloned() {
+            self.forget_schema_if_moved(&before, &public);
+        }
+
         match self
             .saved_connections
             .iter_mut()

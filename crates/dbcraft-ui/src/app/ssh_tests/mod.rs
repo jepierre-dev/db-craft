@@ -1,6 +1,7 @@
 //! The whole app going through a real SSH server, which runs inside the test. Nothing here looks
 //! at the keys, the agent or the `known_hosts` of whoever runs it.
 
+mod completion;
 mod database;
 mod design;
 mod flow;
