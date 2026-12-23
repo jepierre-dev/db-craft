@@ -13,6 +13,8 @@ use crate::state::Level;
 struct Disk {
     room: Arc<AtomicUsize>,
     broken: Arc<AtomicBool>,
+    /// Reads wait while it is set.
+    held: Arc<AtomicBool>,
     data: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -34,6 +36,9 @@ impl SpillFile for Disk {
     }
 
     fn read(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        while self.held.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         if self.broken.load(Ordering::Relaxed) {
             return Err(io::Error::other("dispositivo desconectado"));
         }
@@ -238,3 +243,6 @@ fn measure(name: &str, limit: usize) {
         start.elapsed().as_secs_f64()
     );
 }
+
+#[path = "results_missing_tests.rs"]
+mod missing;

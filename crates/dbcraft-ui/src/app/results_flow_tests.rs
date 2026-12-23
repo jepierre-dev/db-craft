@@ -38,16 +38,32 @@ impl Program {
     }
 
     fn frame(&mut self) {
+        self.frame_with(Vec::new());
+    }
+
+    /// Shows a frame and returns every text painted in it.
+    fn frame_with(&mut self, events: Vec<egui::Event>) -> Vec<String> {
         let mut frame = eframe::Frame::_new_kittest();
+        let modifiers = events.iter().find_map(|event| match event {
+            egui::Event::Key { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        });
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1280.0, 800.0),
             )),
+            modifiers: modifiers.unwrap_or_default(),
+            events,
             ..egui::RawInput::default()
         };
         let app = &mut self.app;
-        let _ = self.ctx.run(input, |ctx| app.update(ctx, &mut frame));
+        let output = self.ctx.run(input, |ctx| app.update(ctx, &mut frame));
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_texts(&clipped.shape, &mut texts);
+        }
+        texts
     }
 
     fn wait(&mut self, what: &str, done: impl Fn(&DbCraftApp) -> bool) {
@@ -99,6 +115,14 @@ impl Program {
         };
         self.app.request_table_query(query);
         self.settle();
+    }
+}
+
+fn collect_texts(shape: &egui::Shape, texts: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(text) => texts.push(text.galley.text().to_string()),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_texts(s, texts)),
+        _ => {}
     }
 }
 

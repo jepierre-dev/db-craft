@@ -23,6 +23,8 @@ pub(super) enum Body {
         offset: u64,
         cached: Mutex<Option<Arc<Vec<u8>>>>,
         loading: AtomicBool,
+        /// The file failed: these rows will never be shown.
+        lost: AtomicBool,
     },
 }
 
@@ -33,6 +35,7 @@ impl Body {
             offset,
             cached: Mutex::default(),
             loading: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
         }
     }
 }
@@ -100,13 +103,20 @@ impl Block {
         }
     }
 
+    pub fn is_lost(&self) -> bool {
+        matches!(&self.body, Body::Disk { lost, .. } if lost.load(Ordering::Relaxed))
+    }
+
     /// Reads the block from disk and keeps it for a while. Blocks the thread.
     ///
     /// A block that fails stays claimed: asking again on every frame would never end. Only the
     /// first failure of a result is returned, because the rest have the same cause.
     pub fn load(self: &Arc<Self>) -> io::Result<()> {
         let Body::Disk {
-            cached, loading, ..
+            cached,
+            loading,
+            lost,
+            ..
         } = &self.body
         else {
             return Ok(());
@@ -118,8 +128,14 @@ impl Block {
                 loading.store(false, Ordering::Relaxed);
                 Ok(())
             }
-            Err(err) if self.space.mark_unreadable() => Err(err),
-            Err(_) => Ok(()),
+            Err(err) => {
+                lost.store(true, Ordering::Relaxed);
+                if self.space.mark_unreadable() {
+                    Err(err)
+                } else {
+                    Ok(())
+                }
+            }
         }
     }
 

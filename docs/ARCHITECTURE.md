@@ -48,7 +48,8 @@ Contienen datos del usuario **sin cifrar**, en `<carpeta de datos>/results`, y s
 - **Permisos.** En Unix, carpeta `0700` y archivos `0600`. En Windows heredan los de la carpeta de datos, que en su ubicación normal solo da acceso al usuario, a los administradores y al sistema, y se abren sin compartir. Con `DBCRAFT_DATA_DIR`, los permisos dependen de la carpeta elegida.
 - **Borrado.** Al cerrar o reemplazar el resultado. Si el programa termina a la fuerza, los borra el sistema operativo: en Unix pierden su nombre nada más crearse y en Windows se abren con `FILE_FLAG_DELETE_ON_CLOSE`.
 - **Disco lleno.** La lectura se detiene, conserva las filas que ya cabían y explica cómo liberar espacio. La sesión sigue sirviendo.
-- **Archivo ilegible.** Las filas afectadas quedan en blanco y se avisa una sola vez por resultado, sin reintentar en cada fotograma.
+- **Archivo ilegible.** Las filas afectadas muestran «no disponible», nunca un vacío ni `NULL`, y se avisa una sola vez por resultado. No se pueden editar, y copiarlas, exportarlas o sumarlas falla entero.
+- **Exportación.** Se escribe con otro nombre, terminado en `.incompleto`, y solo al acabar sustituye al archivo elegido.
 - **Corte de corriente.** Lo que pudiera quedar se elimina en el siguiente arranque. El borrado no sobrescribe el disco: para eso hace falta cifrar la unidad.
 
 ### Orden, filtro y selección

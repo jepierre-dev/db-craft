@@ -1,10 +1,10 @@
-use dbcraft_core::{DbValue, PendingRows, ResultSet};
+use dbcraft_core::{DbValue, PendingRows, ResultSet, RowAccess};
 use egui::{Id, Margin, Pos2, Rect, RichText, Sense, Vec2, WidgetInfo};
 
 use crate::runtime::CopyFormat;
 use crate::state::{selected_range, QueryTab};
 use crate::theme::Palette;
-use crate::views::cell_inspector::{current_value, editable_text};
+use crate::views::cell_inspector::{current_value, editable_text, original_row};
 use crate::views::grid_select::{everything, select_range, select_rows, select_with_mouse};
 use crate::views::{grid_header, grid_keys, grid_paint, grid_scrollbar};
 
@@ -22,6 +22,8 @@ pub struct GridRequests {
     /// The user is getting to the end of the rows read so far.
     pub more: bool,
     pub copy: Option<CopyFormat>,
+    /// Copying was not possible because the value is not in memory.
+    pub copy_failed: Option<&'static str>,
     /// Column to sort by, and whether to keep the others.
     pub sort: Option<(usize, bool)>,
 }
@@ -115,11 +117,28 @@ pub fn render_result_grid(
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(cells));
         note(&mut inner, p, "La consulta no devolvió filas.");
     }
+    // The inspector shows the selected row even when it is not on screen.
+    if let Some(RowAccess::Pending(row)) =
+        tab.selected_cell.and_then(|cell| rs.rows.access(cell.row))
+    {
+        if row.claim() {
+            requests.load.push(row);
+        }
+    }
     let visible = tab.view.grid.visible_rows(rows);
     let near_end = visible.end + visible.len() * SCREENS_AHEAD >= rows;
     // The first page is enough until the user moves, or tries to when everything fits.
     requests.more |= near_end && (tab.view.grid.top() > 0.0 || pushing_down);
     requests
+}
+
+/// What to say instead of a value that is not in memory, so it never looks empty.
+fn missing(rs: &ResultSet, row: usize) -> &'static str {
+    if rs.rows.is_lost(row) {
+        "valor no disponible"
+    } else {
+        "leyendo la fila"
+    }
 }
 
 fn note(ui: &mut egui::Ui, p: &Palette, text: &str) {
@@ -137,7 +156,7 @@ fn describe(rs: &ResultSet, tab: &QueryTab, enabled: bool) -> WidgetInfo {
         text = format!(
             "{text}. Fila {}, {column}: {}",
             cell.row + 1,
-            value.unwrap_or_default()
+            value.unwrap_or_else(|| missing(rs, cell.row).to_string())
         );
     }
     WidgetInfo::labeled(egui::WidgetType::Other, enabled, text)
@@ -191,16 +210,18 @@ fn context_menu(
         } else {
             "Marcar fila para eliminar (Supr)"
         };
-        if ui.button(label).clicked() {
+        let known = original_row(rs, tab, cell.row).is_some();
+        if ui.add_enabled(known, egui::Button::new(label)).clicked() {
             toggle_delete(rs, tab, cell.row);
             ui.close_menu();
         }
     }
 }
 
+/// Does nothing to a row that is not in memory: its key would be unknown.
 pub fn toggle_delete(rs: &ResultSet, tab: &mut QueryTab, row: usize) {
-    if let Some(view) = rs.rows.view(row) {
-        tab.changes.keep_original(row, view.to_values());
+    if let Some(original) = original_row(rs, tab, row) {
+        tab.changes.keep_original(row, original);
         tab.changes.toggle_delete_row(row);
     }
 }
@@ -216,6 +237,8 @@ pub fn copy(ui: &egui::Ui, rs: &ResultSet, tab: &QueryTab, requests: &mut GridRe
         Some(cell) if tab.view.anchor.is_none() => {
             if let Some(value) = current_value(rs, tab, cell) {
                 ui.ctx().copy_text(copyable(&value));
+            } else {
+                requests.copy_failed = Some(missing(rs, cell.row));
             }
         }
         Some(_) => requests.copy = Some(CopyFormat::Tsv { headers: false }),

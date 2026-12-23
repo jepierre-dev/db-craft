@@ -3,7 +3,7 @@ use egui::{Margin, RichText};
 
 use crate::app::DbCraftApp;
 use crate::runtime::UiCommand;
-use crate::state::QueryTab;
+use crate::state::{Level, QueryTab};
 use crate::theme::{self, Palette};
 use crate::views::results_grid::{render_result_grid, GridOptions, GridRequests};
 use crate::views::results_toolbar::{self, ResultAction};
@@ -116,6 +116,10 @@ pub fn render_results_panel(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette
     }
     if requests.more {
         app.read_more(false);
+    }
+    if let Some(reason) = requests.copy_failed {
+        let text = format!("No se copió nada: {reason}.");
+        app.messages.notify(Level::Error, text);
     }
     if let Some(format) = requests.copy {
         app.copy_selection(format);

@@ -104,7 +104,7 @@ fn selection_summary(tab: &QueryTab) -> Option<String> {
     };
     let summary = match result {
         Ok(summary) => summary,
-        Err(err) => return Some(format!("{cells} · {err}")),
+        Err(err) => return Some(format!("{cells} · sin calcular · {err}")),
     };
     let mut parts = vec![cells];
     if summary.nulls > 0 {
