@@ -221,7 +221,7 @@ fn finish_test(w: &mut World) -> Result<String, String> {
 fn testing_says_which_half_failed() {
     let mut w = World::new(Setup::default());
     let asked = test_form(&mut w, |_| {}).unwrap_err();
-    assert!(asked.starts_with("Falló el servidor SSH"), "{asked}");
+    assert!(asked.contains("se detuvo en el servidor SSH"), "{asked}");
     w.click("Confiar y probar");
     let right = finish_test(&mut w).unwrap();
     assert!(right.contains("por el túnel SSH"), "{right}");
@@ -229,7 +229,10 @@ fn testing_says_which_half_failed() {
 
     let secret = |c: &mut ConnectionConfig| c.ssh_secret = Some("hunter2".to_string());
     let failure = test_form(&mut w, secret).unwrap_err();
-    assert!(failure.starts_with("Falló el servidor SSH"), "{failure}");
+    assert!(
+        failure.contains("se detuvo en el servidor SSH"),
+        "{failure}"
+    );
     assert!(!failure.contains("hunter2"));
 
     let failure = test_form(&mut w, |c| c.port = Some(1)).unwrap_err();

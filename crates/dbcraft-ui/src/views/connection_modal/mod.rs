@@ -10,6 +10,8 @@ use crate::theme::{self, Palette};
 use crate::views::transport_warning;
 
 const FIELD_WIDTH: f32 = 300.0;
+/// Room for the longest label, so that both parts of the form line up.
+const LABEL_WIDTH: f32 = 92.0;
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -45,10 +47,12 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
             let result_id = ui.id().with("test_result_height");
             let result_height: f32 = ui.data(|d| d.get_temp(result_id)).unwrap_or_default();
             egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
                 .max_height((ctx.screen_rect().height() - 170.0 - result_height).max(120.0))
                 .show(ui, |ui| {
                     egui::Grid::new("conn_form_grid")
                         .num_columns(2)
+                        .min_col_width(LABEL_WIDTH)
                         .spacing([16.0, 10.0])
                         .show(ui, |ui| fields::form_fields(app, ui, &p));
                     if app.conn_form.engine == EngineKind::Postgres {

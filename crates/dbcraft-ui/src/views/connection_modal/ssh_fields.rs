@@ -1,7 +1,7 @@
 use egui::{RichText, TextEdit};
 
 use super::fields::{label, text_field};
-use super::FIELD_WIDTH;
+use super::{FIELD_WIDTH, LABEL_WIDTH};
 use crate::state::{SshField, SshForm, SshMethod};
 use crate::theme::{self, Palette};
 
@@ -14,6 +14,7 @@ const METHODS: [(SshMethod, &str); 3] = [
 /// Folded until somebody needs it. Returns whether to forget the fingerprint of the server.
 pub(super) fn ssh_section(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) -> bool {
     let mut forget = false;
+    let before = (form.enabled, form.method);
     ui.add_space(10.0);
     let title = match form.enabled && !form.host.trim().is_empty() {
         true => format!("Túnel SSH · {}", form.host.trim()),
@@ -33,6 +34,7 @@ pub(super) fn ssh_section(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) ->
             ui.add_space(8.0);
             egui::Grid::new("ssh_form_grid")
                 .num_columns(2)
+                .min_col_width(LABEL_WIDTH)
                 .spacing([16.0, 10.0])
                 .show(ui, |ui| forget = fields(form, ui, p));
         });
@@ -42,15 +44,16 @@ pub(super) fn ssh_section(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) ->
         ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
         form.unfolding = section.openness < 1.0;
     }
+    form.unfolding |= before != (form.enabled, form.method);
     forget
 }
 
 fn fields(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) -> bool {
-    label(ui, p, "Servidor SSH");
+    label(ui, p, "Servidor");
     checked_field(form, ui, p, SshField::Host, "bastion.ejemplo.com");
-    label(ui, p, "Puerto SSH");
+    label(ui, p, "Puerto");
     checked_field(form, ui, p, SshField::Port, "22");
-    label(ui, p, "Usuario SSH");
+    label(ui, p, "Usuario");
     checked_field(form, ui, p, SshField::Username, "");
 
     label(ui, p, "Entrar con");
@@ -69,7 +72,7 @@ fn fields(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) -> bool {
                 true => "Vacío: conservar la actual",
                 false => "",
             };
-            secret_field(form, ui, p, "Contraseña SSH", hint);
+            secret_field(form, ui, p, "Contraseña", hint);
         }
         SshMethod::PrivateKey => {
             key_field(form, ui, p);
@@ -77,7 +80,7 @@ fn fields(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) -> bool {
                 true => "Vacío: conservar la actual",
                 false => "Vacío si la clave no tiene",
             };
-            secret_field(form, ui, p, "Frase de la clave", hint);
+            secret_field(form, ui, p, "Frase", hint);
         }
         SshMethod::Agent => {
             label(ui, p, "");
@@ -123,7 +126,7 @@ fn show_error(form: &SshForm, ui: &mut egui::Ui, p: &Palette, field: SshField) {
 }
 
 fn key_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) {
-    label(ui, p, "Archivo de la clave");
+    label(ui, p, "Archivo");
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             let edit = TextEdit::singleline(&mut form.key_path).desired_width(FIELD_WIDTH - 82.0);

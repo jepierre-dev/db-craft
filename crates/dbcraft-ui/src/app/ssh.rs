@@ -21,7 +21,7 @@ pub(crate) fn failure_text(config: &ConnectionConfig, error: &DbError) -> String
             )
         }
         DbError::Ssh(_) => format!(
-            "Falló el servidor SSH ({}). No se llegó a la base de datos.\n{error}",
+            "La conexión se detuvo en el servidor SSH ({}), antes de llegar a la base.\n{error}",
             ssh.host
         ),
         DbError::Connection(_) | DbError::Query(_) => {
@@ -230,9 +230,8 @@ mod tests {
             port: 5432,
             reason: "rechazada".to_string(),
         };
-        assert!(
-            first_line(SshError::PassphraseRequired.into()).starts_with("Falló el servidor SSH")
-        );
+        assert!(first_line(SshError::PassphraseRequired.into())
+            .contains("se detuvo en el servidor SSH"));
         assert!(first_line(destination.into()).contains("no se llega a la base"));
         assert!(first_line(refused).contains("Falló la base de datos"));
     }

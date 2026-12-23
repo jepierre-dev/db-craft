@@ -87,6 +87,7 @@ fn unknown_host(
             SshRetry::Test => "Confiar y probar",
         };
         let trust = ui.add_enabled(!prompt.saving, theme::secondary_button(p, label));
+        show_focus(ui, p, &trust);
         if settled && deliberate(&trust) {
             choice = Some(Choice::Trust);
         }
@@ -262,5 +263,16 @@ fn safe_button(ui: &mut egui::Ui, p: &Palette, label: &str, appearing: bool) -> 
     if appearing {
         button.request_focus();
     }
+    show_focus(ui, p, &button);
     button.clicked()
+}
+
+/// Which button the keyboard would press matters here more than anywhere else.
+fn show_focus(ui: &egui::Ui, p: &Palette, button: &egui::Response) {
+    if button.has_focus() {
+        let stroke = egui::Stroke::new(1.5_f32, p.accent_fg);
+        let radius = egui::CornerRadius::same(6);
+        ui.painter()
+            .rect_stroke(button.rect, radius, stroke, egui::StrokeKind::Outside);
+    }
 }
