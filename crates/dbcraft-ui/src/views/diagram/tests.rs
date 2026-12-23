@@ -64,9 +64,13 @@ impl Window {
     }
 
     fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.drag_with(PointerButton::Primary, from, to);
+    }
+
+    fn drag_with(&mut self, button: PointerButton, from: Pos2, to: Pos2) {
         let button = |pos, pressed| Event::PointerButton {
             pos,
-            button: PointerButton::Primary,
+            button,
             pressed,
             modifiers: Modifiers::NONE,
         };
@@ -186,6 +190,28 @@ fn a_database_with_too_many_tables_offers_a_part_and_can_be_drawn_anyway() {
         .iter()
         .any(|t| t == "Este diagrama tendría 301 tablas"));
     assert!(shown.iter().any(|t| t == "Dibujar las 301"));
+}
+
+#[test]
+fn the_menu_of_a_table_leads_to_its_neighbours() {
+    let mut window = Window::new(sample::workshop(), vec2(1_200.0, 800.0));
+    let table = window.screen(window.table(2).center());
+    window.drag_with(PointerButton::Secondary, table, table);
+    let output = window.frame(Vec::new());
+    let label = "Ver esta tabla y sus vecinas";
+    let mut shapes = output.shapes.iter();
+    let item = shapes.find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+        _ => None,
+    });
+    let item = item.expect("the menu is open") + vec2(5.0, 5.0);
+    window.drag(item, item);
+    let key = window.diagram.key(2).unwrap().clone();
+    let view = DiagramView::Around {
+        table: key,
+        levels: 1,
+    };
+    assert_eq!(window.requests, [Request::SetView(view)]);
 }
 
 #[test]

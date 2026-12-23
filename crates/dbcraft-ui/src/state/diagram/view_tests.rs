@@ -110,6 +110,10 @@ fn what_is_left_out_belongs_to_the_view() {
     // What belongs to no schema is always told.
     let ventas = left_out(DiagramView::Schema("ventas".into()));
     assert_eq!((ventas.total, ventas.outside), (2, 1));
+    let around = left_out(DiagramView::around("ventas", "pagos"));
+    assert_eq!((around.total, around.outside), (2, 1));
+    let around = left_out(DiagramView::around("public", "clientes"));
+    assert_eq!((around.total, around.outside), (3, 1));
 }
 
 #[test]

@@ -50,8 +50,7 @@ impl DiagramScene {
         }
         for table in covered {
             let rect = self.table_rects()[table];
-            let free = room.find(rect, Some(Side::Here(rect)));
-            room.take(free);
+            let free = room.place(rect, Some(Side::Here(rect)));
             self.move_table(table, free.min);
         }
     }
@@ -80,11 +79,21 @@ impl DiagramScene {
         for area in kept.iter().flatten().flat_map(|route| pieces(route)) {
             room.block(area);
         }
-        for (table, rect) in new_tables(&graph, &tables) {
-            let near = neighbour(&graph, table, &tables);
-            let rect = room.find(rect, near);
-            room.take(rect);
-            tables[table] = Some(rect);
+        let mut new = new_tables(&graph, &tables);
+        while !new.is_empty() {
+            let before = new.len();
+            // The ones related to something in place first, since each may bring others along.
+            new.retain(|&(table, rect)| {
+                let near = neighbour(&graph, table, &tables);
+                if near.is_some() {
+                    tables[table] = Some(room.place(rect, near));
+                }
+                near.is_none()
+            });
+            if new.len() == before {
+                let (table, rect) = new.remove(0);
+                tables[table] = Some(room.place(rect, None));
+            }
         }
 
         let tables: Vec<Rect> = tables.into_iter().flatten().collect();
@@ -130,7 +139,7 @@ impl DiagramScene {
     }
 }
 
-/// Tables without a place, referenced ones first so that each finds its neighbours placed.
+/// Tables without a place, referenced ones first.
 fn new_tables(graph: &DiagramGraph, tables: &[Option<Rect>]) -> Vec<(usize, Rect)> {
     let new: Vec<usize> = (0..tables.len()).filter(|&i| tables[i].is_none()).collect();
     // The automatic layout already goes from the referenced tables to the others.
@@ -205,6 +214,12 @@ impl Room {
         let area = table.expanded(TABLE_GAP * 0.5);
         let near = self.index.query(area);
         !near.iter().any(|&i| self.taken[i as usize].touches(&area))
+    }
+
+    fn place(&mut self, table: Rect, near: Option<Side>) -> Rect {
+        let rect = self.find(table, near);
+        self.take(rect);
+        rect
     }
 
     fn find(&mut self, table: Rect, near: Option<Side>) -> Rect {

@@ -186,3 +186,17 @@ fn many_new_tables_without_relations_do_not_make_a_column() {
         assert!((0..new).all(|other| !rects[new].overlaps(&rects[other])));
     }
 }
+
+#[test]
+fn a_new_table_known_only_by_another_new_one_goes_next_to_it() {
+    let scene = DiagramScene::build(sample::synthetic(60, 90));
+    let mut graph = scene.graph().clone();
+    let mut previous = same_tables(&graph);
+    graph.tables.extend([table("seguros"), table("polizas")]);
+    previous.extend([None, None]);
+    graph.relations.extend([relation(61, 60), relation(61, 7)]);
+    let updated = scene.updated(graph, &previous);
+    let rects = updated.table_rects();
+    let distance = (rects[60].center().y - rects[61].center().y).abs();
+    assert!(distance < 1_500.0, "{distance}");
+}

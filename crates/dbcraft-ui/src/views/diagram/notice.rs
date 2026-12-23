@@ -74,9 +74,14 @@ fn offer_a_part(
             .size(16.0)
             .strong(),
     );
+    let Some(source) = diagram.source.clone() else {
+        return;
+    };
+    let by_schema = diagram.view == DiagramView::All && source.schemas.len() > 1;
+    let schema = if by_schema { " elige un esquema," } else { "" };
     let text = format!(
-        "Con más de {MANY_TABLES} cuesta orientarse. Busca una tabla para ver solo sus vecinas, \
-         elige un esquema, o dibújalo todo."
+        "Con más de {MANY_TABLES} cuesta orientarse. Busca una tabla para ver solo sus \
+         vecinas,{schema} o dibújalo todo."
     );
     ui.label(RichText::new(text).color(p.text_secondary).size(13.0));
     ui.add_space(6.0);
@@ -89,10 +94,6 @@ fn offer_a_part(
             .desired_width(f32::INFINITY),
     );
     let found = diagram.matches_in_database();
-    let Some(source) = diagram.source.clone() else {
-        return;
-    };
-    let is_whole = diagram.view == DiagramView::All;
     let mut chosen = None;
     let bottom = 44.0;
     egui::ScrollArea::vertical()
@@ -119,7 +120,7 @@ fn offer_a_part(
                 if !text.is_empty() {
                     ui.label(RichText::new(text).color(p.text_muted).size(11.0));
                 }
-            } else if is_whole && source.schemas.len() > 1 {
+            } else if by_schema {
                 for (schema, tables) in &source.schemas {
                     let icon = (Icon::Schema, p.text_secondary);
                     let detail = count(*tables, "tabla");

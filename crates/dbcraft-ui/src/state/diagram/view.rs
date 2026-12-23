@@ -87,14 +87,18 @@ const NAMES_PER_LINE: usize = 5;
 
 impl LeftOut {
     pub fn of(source: &DiagramSource, view: &DiagramView, tables: &[usize]) -> Self {
+        let mut schemas: HashSet<&str> = tables
+            .iter()
+            .map(|&i| source.keys[i].schema.as_str())
+            .collect();
+        if let DiagramView::Schema(schema) = view {
+            schemas.insert(schema);
+        }
         let mut kinds: BTreeMap<&UndrawnKind, Vec<&str>> = BTreeMap::new();
         for undrawn in &source.undrawn {
-            let elsewhere = match view {
-                DiagramView::Schema(schema) => {
-                    !undrawn.schema.is_empty() && undrawn.schema != *schema
-                }
-                _ => false,
-            };
+            let elsewhere = *view != DiagramView::All
+                && !undrawn.schema.is_empty()
+                && !schemas.contains(undrawn.schema.as_str());
             if !elsewhere {
                 kinds.entry(&undrawn.kind).or_default().push(&undrawn.name);
             }
