@@ -1,12 +1,15 @@
 mod console_cipher;
 pub mod consoles;
 pub mod error;
+pub mod host_keys;
 pub mod models;
 pub mod secrets;
+mod ssh;
 pub mod store;
 
 pub use consoles::{ConsoleSource, ConsoleStore};
 pub use error::StorageError;
+pub use host_keys::SshHostKeys;
 pub use models::{
     ConsoleBatch, ConsoleFile, ConsoleNotice, QueryHistoryEntry, RestoredConsoles, SavedConsole,
 };

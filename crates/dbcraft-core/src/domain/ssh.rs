@@ -6,7 +6,7 @@ use thiserror::Error;
 
 /// SSH server used to reach a database that is not directly accessible. Holds no secrets: the
 /// password or key passphrase is handed over separately when connecting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SshConfig {
     pub host: String,
     #[serde(default = "default_ssh_port")]
@@ -22,7 +22,7 @@ fn default_ssh_port() -> u16 {
 }
 
 /// How the user proves who they are to the SSH server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SshAuthMethod {
     Password,
     /// Private key in OpenSSH format. If it is encrypted, the secret is its passphrase.
@@ -64,17 +64,6 @@ impl fmt::Display for HostFingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({})", self.sha256, self.algorithm)
     }
-}
-
-/// Port to the app's own list of trusted SSH servers, kept apart from the user's `known_hosts`.
-///
-/// Calls may block; the tunnel makes them outside the async runtime.
-pub trait HostKeyStore: Send + Sync {
-    fn trusted(&self, host: &str, port: u16) -> Result<Vec<HostFingerprint>, String>;
-
-    /// Records a server the user has just accepted after `SshError::UnknownHost`. It must fail
-    /// instead of replacing another fingerprint: a changed key is never accepted on the spot.
-    fn trust(&self, host: &str, port: u16, fingerprint: &HostFingerprint) -> Result<(), String>;
 }
 
 /// Why an SSH tunnel failed. Each variant calls for a different reaction from the user.

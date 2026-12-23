@@ -1,0 +1,138 @@
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+
+use super::*;
+use crate::domain::{ConnectionMode, SshAuthMethod, SshConfig, SshError};
+use crate::ports::{ByteStream, StreamConnector};
+
+/// Fails every connection saying which way it was opened.
+struct FakeDriver;
+
+fn opened(how: &str) -> DbError {
+    DbError::Connection(how.to_string())
+}
+
+#[async_trait]
+impl DatabaseDriver for FakeDriver {
+    fn kind(&self) -> EngineKind {
+        EngineKind::Postgres
+    }
+
+    fn capabilities(&self) -> EngineCapabilities {
+        EngineCapabilities {
+            supports_schemas: false,
+            supports_catalogs: false,
+            supports_transactions: false,
+            supports_server_cancel: false,
+            supports_explain: false,
+            supports_tls: false,
+            identifier_quote: '"',
+            connection_mode: ConnectionMode::Network { default_port: 1 },
+        }
+    }
+
+    async fn test_connection(&self, _: &ConnectionConfig) -> Result<ServerInfo, DbError> {
+        Err(opened("directa"))
+    }
+
+    async fn open_session(
+        &self,
+        _: &ConnectionConfig,
+    ) -> Result<Box<dyn DatabaseSession>, DbError> {
+        Err(opened("directa"))
+    }
+
+    async fn test_connection_through(
+        &self,
+        _: &ConnectionConfig,
+        _: Arc<dyn StreamConnector>,
+    ) -> Result<ServerInfo, DbError> {
+        Err(opened("por el túnel"))
+    }
+
+    async fn open_session_through(
+        &self,
+        _: &ConnectionConfig,
+        _: Arc<dyn StreamConnector>,
+    ) -> Result<Box<dyn DatabaseSession>, DbError> {
+        Err(opened("por el túnel"))
+    }
+}
+
+#[derive(Default)]
+struct FakeTunnels(Mutex<Vec<String>>);
+
+struct FakeTunnel;
+
+#[async_trait]
+impl StreamConnector for FakeTunnel {
+    async fn open(&self, _: &str, _: u16) -> Result<Box<dyn ByteStream>, SshError> {
+        Err(SshError::ConnectionLost)
+    }
+}
+
+impl FakeTunnels {
+    fn record(&self, how: &str, secret: Option<&str>) -> Arc<dyn StreamConnector> {
+        let event = format!("{how} {}", secret.unwrap_or("-"));
+        self.0.lock().unwrap().push(event);
+        Arc::new(FakeTunnel)
+    }
+}
+
+#[async_trait]
+impl TunnelProvider for FakeTunnels {
+    async fn connect(
+        &self,
+        _: &SshConfig,
+        secret: Option<&str>,
+    ) -> Result<Arc<dyn StreamConnector>, SshError> {
+        Ok(self.record("nuevo", secret))
+    }
+
+    async fn shared(
+        &self,
+        _: &SshConfig,
+        secret: Option<&str>,
+    ) -> Result<Arc<dyn StreamConnector>, SshError> {
+        Ok(self.record("compartido", secret))
+    }
+}
+
+async fn outcomes(registry: &DriverRegistry, config: &ConnectionConfig) -> [String; 2] {
+    [
+        registry.test_connection(config).await.err().unwrap(),
+        registry.open_session(config).await.err().unwrap(),
+    ]
+    .map(|e| e.to_string())
+}
+
+#[tokio::test]
+async fn a_connection_with_a_tunnel_never_goes_direct() {
+    let mut registry = DriverRegistry::new();
+    registry.register(FakeDriver);
+    let mut config = ConnectionConfig::postgres("pg", "db", 5432, "app", "ana", None);
+    for text in outcomes(&registry, &config).await {
+        assert!(text.contains("directa"), "{text}");
+    }
+
+    config.ssh = Some(SshConfig {
+        host: "bastion".to_string(),
+        port: 22,
+        username: "ana".to_string(),
+        auth: SshAuthMethod::Password,
+    });
+    config.ssh_secret = Some("clave".to_string());
+    for text in outcomes(&registry, &config).await {
+        assert!(text.contains("no admite túneles"), "{text}");
+    }
+
+    // Testing logs in again, so that it checks the secret and not a tunnel already open.
+    let tunnels = Arc::new(FakeTunnels::default());
+    registry.set_tunnels(tunnels.clone());
+    for text in outcomes(&registry, &config).await {
+        assert!(text.contains("por el túnel"), "{text}");
+    }
+    let events = tunnels.0.lock().unwrap().clone();
+    assert_eq!(events, ["nuevo clave", "compartido clave"]);
+}

@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::domain::ssh::SshConfig;
 use crate::domain::transport::TlsMode;
 use crate::services::connection_url::{redact_url_credentials, split_url_password};
 
@@ -81,6 +82,12 @@ pub struct ConnectionConfig {
     /// Encryption chosen by the user. `None` leaves it to `required_tls`.
     #[serde(default)]
     pub tls: Option<TlsMode>,
+    /// SSH server to go through. `host` and `url` are then resolved by that server.
+    #[serde(default)]
+    pub ssh: Option<SshConfig>,
+    /// SSH password or key passphrase. Like `password`, it only lives in memory.
+    #[serde(skip_serializing, default)]
+    pub ssh_secret: Option<String>,
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -97,11 +104,19 @@ impl fmt::Debug for ConnectionConfig {
             .field("url", &self.url.as_deref().map(redact_url_credentials))
             .field("read_only", &self.read_only)
             .field("tls", &self.tls)
+            .field("ssh", &self.ssh)
+            .field("ssh_secret", &self.ssh_secret.as_ref().map(|_| "***"))
             .finish_non_exhaustive()
     }
 }
 
 impl ConnectionConfig {
+    /// Removes every secret, for the copies that are shown or kept around.
+    pub fn forget_secrets(&mut self) {
+        self.password = None;
+        self.ssh_secret = None;
+    }
+
     /// Moves a password embedded in `url` to the `password` field, so that persisting the
     /// configuration can never write it to disk. Returns whether anything changed.
     pub fn move_url_password_to_secret(&mut self) -> bool {
@@ -128,6 +143,8 @@ impl ConnectionConfig {
             group: Some("Local".to_string()),
             color_tag: Some("local".to_string()),
             tls: None,
+            ssh: None,
+            ssh_secret: None,
         }
     }
 
@@ -157,6 +174,8 @@ impl ConnectionConfig {
             group: None,
             color_tag: None,
             tls: None,
+            ssh: None,
+            ssh_secret: None,
         }
     }
 }
@@ -189,12 +208,13 @@ mod tests {
 
     #[test]
     fn debug_and_serialization_never_expose_the_password() {
-        let mut cfg = with_url("postgres://u:url-secret@db/app");
-        cfg.password = Some("field-secret".to_string());
-        assert!(!format!("{cfg:?}").contains("secret"));
+        let mut cfg = with_url("postgres://u:url-hunter2@db/app");
+        cfg.password = Some("field-hunter2".to_string());
+        cfg.ssh_secret = Some("ssh-hunter2".to_string());
+        assert!(!format!("{cfg:?}").contains("hunter2"));
 
         cfg.move_url_password_to_secret();
-        assert_eq!(cfg.password.as_deref(), Some("url-secret"));
-        assert!(!serde_json::to_string(&cfg).unwrap().contains("secret"));
+        assert_eq!(cfg.password.as_deref(), Some("url-hunter2"));
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("hunter2"));
     }
 }

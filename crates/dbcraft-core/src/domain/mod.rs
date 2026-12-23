@@ -12,8 +12,6 @@ pub use connection::{
 pub use error::DbError;
 pub use metadata::{ForeignKeyMeta, IndexMeta, MetadataNode, ObjectKind, ObjectPath, TableDetails};
 pub use query::{ColumnMeta, ExecutionOutcome, QueryOptions, ResultSet};
-pub use ssh::{
-    HostFingerprint, HostKeyStore, SshAuthMethod, SshConfig, SshError, DEFAULT_SSH_PORT,
-};
+pub use ssh::{HostFingerprint, SshAuthMethod, SshConfig, SshError, DEFAULT_SSH_PORT};
 pub use transport::TlsMode;
 pub use value::DbValue;
