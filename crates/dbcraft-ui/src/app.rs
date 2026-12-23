@@ -2,6 +2,8 @@ mod connections;
 #[cfg(test)]
 mod console_results_tests;
 mod consoles;
+#[cfg(test)]
+mod diagram_flow_tests;
 mod diagrams;
 mod discard;
 pub(crate) mod editing;

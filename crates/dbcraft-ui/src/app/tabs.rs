@@ -19,6 +19,10 @@ impl DbCraftApp {
         self.show_consoles();
     }
 
+    pub(crate) fn diagram_in_front(&self) -> bool {
+        self.diagram.as_ref().is_some_and(|d| d.visible)
+    }
+
     /// Puts the consoles in front of the diagram, which stays open.
     pub(crate) fn show_consoles(&mut self) {
         if let Some(diagram) = &mut self.diagram {
@@ -98,13 +102,18 @@ impl DbCraftApp {
         }
         forget_editor(&self.ctx, id);
         self.worker.send(UiCommand::CloseTab { tab_id: id });
-        // Closing a tab on the left must not change which one the user is looking at.
+        // Closing a tab on the left must not change which one the user is looking at,
+        // nor bring the consoles in front of the diagram.
         let active = if idx < self.active_tab_idx {
             self.active_tab_idx - 1
         } else {
             self.active_tab_idx
         };
+        let in_front = self.diagram_in_front();
         self.activate_tab(active);
+        if let Some(diagram) = &mut self.diagram {
+            diagram.visible = in_front;
+        }
     }
 
     /// Brings back the last closed console with its text, without its results nor its session.

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dbcraft_core::{ConnectionConfig, DbValue, DriverRegistry, ExecutionOutcome, RowPool};
+use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
 use dbcraft_storage::{AppStore, MemorySecretStore};
 use eframe::App;
@@ -29,6 +30,7 @@ impl Harness {
         let ctx = egui::Context::default();
         let mut registry = DriverRegistry::new();
         registry.register(SqliteDriver::new());
+        registry.register(PostgresDriver::new());
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let app = DbCraftApp::new(&cc, registry, Ok(store), RowPool::new(usize::MAX, None));
         let mut harness = Self {

@@ -46,7 +46,8 @@ impl DbCraftApp {
         if open_file {
             self.open_sql_file();
         }
-        if save || save_as {
+        // With the diagram in front it would write a console that is not in sight.
+        if (save || save_as) && !self.diagram_in_front() {
             self.save_active_tab(save_as);
         }
         if close_tab {
