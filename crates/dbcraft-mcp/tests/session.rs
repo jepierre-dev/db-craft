@@ -38,7 +38,7 @@ fn a_whole_session() {
     assert_eq!(*versions, json!(["2026-07-28"]));
     let tools = client.request("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
     assert!(tools
         .iter()
         .all(|t| t["annotations"]["readOnlyHint"] == true));
@@ -81,12 +81,20 @@ fn a_whole_session() {
         .unwrap()
         .contains("customer"));
 
+    let drawn = json!({ "connection": "old" });
+    let drawn = client.call("draw_diagram", drawn).ok().data;
+    let drawn = drawn["mermaid"].as_str().unwrap();
+    assert!(drawn.starts_with("erDiagram") && drawn.contains("customer"));
+
     let both = json!({ "wanted_connection": "shop", "current_connection": "old" });
-    let draft = client.call("draft_migration", both).ok().data.to_string();
-    assert!(
-        draft.contains("CREATE TABLE") && draft.contains("sale"),
-        "{draft}"
-    );
+    let draft = client.call("draft_migration", both).ok().data;
+    assert_eq!(draft["unsupported"], json!([]));
+    let steps = draft["steps"].as_array().unwrap();
+    let creates = |s: &Value| s["sql"].as_str().unwrap().contains("CREATE TABLE");
+    assert!(steps.iter().any(creates), "{draft}");
+    assert!(steps
+        .iter()
+        .all(|s| s["risk"].is_string() && s["explanation"].is_string()));
     let other = json!({ "wanted_connection": "shop", "engine": "postgres" });
     let draft = client.call("draft_migration", other).ok().data;
     assert!(!draft["steps"].as_array().unwrap().is_empty());
@@ -102,6 +110,7 @@ fn a_whole_session() {
             "describe_schema",
             "run_read_query",
             "explain_query",
+            "draw_diagram",
             "draft_migration",
             "draft_migration",
             "draft_migration"
@@ -113,7 +122,7 @@ fn a_whole_session() {
     assert!(activity
         .iter()
         .all(|e| e.client.as_deref() == Some("prueba 1")));
-    let query = &activity[4];
+    let query = &activity[5];
     assert_eq!(query.sql.as_deref(), Some(sql));
     assert_eq!(query.row_count, Some(2));
     assert!(!format!("{activity:?}").contains("ana@x.es"));

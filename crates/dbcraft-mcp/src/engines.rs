@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::schema_session::SchemaSession;
 use dbcraft_core::{
-    ConnectionConfig, DatabaseDriver, DatabaseSession, DbError, DriverRegistry, EngineKind,
-    GuardedDriver, GuardedSession,
+    ConnectionConfig, DatabaseDriver, DbError, DriverRegistry, EngineKind, GuardedDriver,
+    GuardedSession,
 };
 
 /// The drivers, registered by `main`. The rest of the crate does not know any of them.
@@ -27,10 +28,8 @@ impl Engines {
     pub(crate) async fn open_for_schema(
         &self,
         config: &ConnectionConfig,
-    ) -> Result<Box<dyn DatabaseSession>, DbError> {
-        let mut config = config.clone();
-        config.read_only = true;
-        self.registry.open_session(&config).await
+    ) -> Result<SchemaSession, DbError> {
+        SchemaSession::open(&self.registry, config).await
     }
 
     /// For statements written by the agent.

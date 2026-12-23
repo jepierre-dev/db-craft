@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 dbcraft-core.workspace = true
+dbcraft-diagram.workspace = true
 dbcraft-postgres.workspace = true
 dbcraft-schema.workspace = true
 dbcraft-sqlite.workspace = true

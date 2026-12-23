@@ -921,6 +921,7 @@ name = "dbcraft-mcp"
 version = "0.1.0"
 dependencies = [
  "dbcraft-core",
+ "dbcraft-diagram",
  "dbcraft-postgres",
  "dbcraft-schema",
  "dbcraft-sqlite",

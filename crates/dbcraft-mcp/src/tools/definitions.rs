@@ -4,15 +4,17 @@ use serde_json::{json, Value};
 pub(crate) enum Tool {
     ListConnections,
     DescribeSchema,
+    DrawDiagram,
     RunReadQuery,
     ExplainQuery,
     DraftMigration,
 }
 
 impl Tool {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::ListConnections,
         Self::DescribeSchema,
+        Self::DrawDiagram,
         Self::RunReadQuery,
         Self::ExplainQuery,
         Self::DraftMigration,
@@ -22,6 +24,7 @@ impl Tool {
         match self {
             Self::ListConnections => "list_connections",
             Self::DescribeSchema => "describe_schema",
+            Self::DrawDiagram => "draw_diagram",
             Self::RunReadQuery => "run_read_query",
             Self::ExplainQuery => "explain_query",
             Self::DraftMigration => "draft_migration",
@@ -36,6 +39,7 @@ impl Tool {
         match self {
             Self::ListConnections => "Ver conexiones permitidas",
             Self::DescribeSchema => "Ver el esquema",
+            Self::DrawDiagram => "Dibujar un diagrama",
             Self::RunReadQuery => "Consultar filas",
             Self::ExplainQuery => "Ver el plan de una consulta",
             Self::DraftMigration => "Redactar una migración",
@@ -52,6 +56,11 @@ impl Tool {
                 "Describe tablas, columnas, claves, índices, enumerados y demás objetos de una \
                  base de datos, por orden alfabético y por páginas. No lee filas."
             }
+            Self::DrawDiagram => {
+                "Devuelve un diagrama entidad-relación en Mermaid con las tablas, sus claves y \
+                 sus relaciones. Se puede limitar a un esquema o a una tabla y sus vecinas. Dice \
+                 lo que queda fuera. No lee filas."
+            }
             Self::RunReadQuery => {
                 "Ejecuta una sola consulta SELECT, VALUES, TABLE o WITH y devuelve sus filas. El \
                  motor rechaza cualquier escritura. Avisa si el resultado está recortado: en ese \
@@ -63,7 +72,7 @@ impl Tool {
             }
             Self::DraftMigration => {
                 "Redacta el SQL que lleva la estructura de una base de datos a la de otra, o el \
-                 que la crea desde cero si no se indica «current_connection». No ejecuta nada: es \
+                 que la crea desde cero si no se indica «current_connection». Explica cada paso, su riesgo, lo que se perdería y lo que no puede hacer. No ejecuta nada: es \
                  un borrador para que lo revise una persona. No lee filas."
             }
         }
@@ -105,6 +114,30 @@ impl Tool {
                         "description": "Objetos que se saltan: el «next_offset» anterior."
                     },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                }),
+                json!(["connection"]),
+            ),
+            Self::DrawDiagram => (
+                json!({
+                    "connection": connection,
+                    "schema": { "type": "string", "description": "Solo las tablas de este esquema." },
+                    "table": {
+                        "type": "string",
+                        "description": "Solo esta tabla y sus vecinas. Admite «esquema.tabla»."
+                    },
+                    "levels": {
+                        "type": "integer", "minimum": 0, "maximum": 5,
+                        "description": "Con «table», a cuántas relaciones de distancia llegar. 1 \
+                            si no se indica."
+                    },
+                    "columns": {
+                        "type": "string", "enum": ["keys", "all"],
+                        "description": "«keys», lo normal, dibuja solo las columnas de las claves."
+                    },
+                    "max_tables": {
+                        "type": "integer", "minimum": 1,
+                        "description": "40 si no se indica; nunca más de 150."
+                    }
                 }),
                 json!(["connection"]),
             ),

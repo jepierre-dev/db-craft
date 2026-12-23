@@ -10,6 +10,7 @@ mod gate;
 mod limits;
 mod protocol;
 mod reply;
+mod schema_session;
 mod server;
 mod supervise;
 mod tools;

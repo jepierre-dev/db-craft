@@ -1,6 +1,8 @@
 //! What an agent can do. Nothing here writes in any database.
 mod connections;
 mod definitions;
+mod diagram;
+mod diagram_graph;
 mod job;
 mod migration;
 mod query;
@@ -75,7 +77,7 @@ pub(crate) async fn run(server: &Server, call: Call, signal: CancelSignal) -> Va
             .map(str::to_string),
     };
     let mut job = Job::new(server, signal, template.clone());
-    let result = execute(&mut job, tool, arguments).await;
+    let result = dispatch(&mut job, tool, arguments).await;
 
     let (outcome, rows) = match &result {
         Ok(reply) => (reply.outcome(), reply.rows),
@@ -96,7 +98,7 @@ pub(crate) async fn run(server: &Server, call: Call, signal: CancelSignal) -> Va
     }
 }
 
-async fn execute(
+async fn dispatch(
     job: &mut Job<'_>,
     tool: Tool,
     arguments: Map<String, Value>,
@@ -109,6 +111,7 @@ async fn execute(
         Tool::DescribeSchema => schema::describe(job, decode(arguments)?).await,
         Tool::RunReadQuery => query::run(job, decode(arguments)?, GuardedAction::Rows).await,
         Tool::ExplainQuery => query::run(job, decode(arguments)?, GuardedAction::Plan).await,
+        Tool::DrawDiagram => diagram::draw(job, decode(arguments)?).await,
         Tool::DraftMigration => migration::draft(job, decode(arguments)?).await,
     }
 }
