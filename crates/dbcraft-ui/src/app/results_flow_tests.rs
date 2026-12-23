@@ -275,6 +275,10 @@ fn sorting_and_filtering_happen_in_the_server_and_respect_the_draft() {
     assert_eq!(program.rows().rows.value(0, 0), Some(DbValue::Int(8)));
 }
 
+/// Names in the folder while a result is on disk. Unix removes the name as soon as the file is
+/// open. The folder itself only exists once something has been written there.
+const VISIBLE_FILES: usize = if cfg!(unix) { 0 } else { 1 };
+
 #[test]
 fn a_result_larger_than_the_memory_is_exported_and_added_whole() {
     let folder = Folder::new();
@@ -288,7 +292,7 @@ fn a_result_larger_than_the_memory_is_exported_and_added_whole() {
     program.app.read_more(true);
     program.wait("leer todo", |app| rows(app).is_some_and(|rs| !rs.truncated));
     assert!(program.pool.memory_used() <= 100_000);
-    assert_eq!(std::fs::read_dir(&spill).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&spill).unwrap().count(), VISIBLE_FILES);
 
     let last = CellPos {
         row: 29_999,
@@ -355,7 +359,7 @@ fn closing_the_program_with_an_open_read_is_quick_and_leaves_no_rows_on_disk() {
     program.settle();
     assert!(program.rows().more.is_some());
     let files = || std::fs::read_dir(&spill).unwrap().count();
-    assert_eq!(files(), 1);
+    assert_eq!(files(), VISIBLE_FILES);
     let start = Instant::now();
     drop(program);
     assert!(start.elapsed() < Duration::from_secs(1));

@@ -380,7 +380,14 @@ async fn a_redesign_keeps_rows_and_whatever_depends_on_them() {
     let [backup] = &folder.backups()[..] else {
         panic!()
     };
-    assert_eq!(result.report.backups, [backup.to_string_lossy()]);
+    let [reported] = &result.report.backups[..] else {
+        panic!()
+    };
+    // SQLite resolves links, and the temporary folder of macOS is one.
+    assert_eq!(
+        std::fs::canonicalize(reported).unwrap(),
+        std::fs::canonicalize(backup).unwrap()
+    );
     let mut config = folder.config();
     config.database = backup.to_string_lossy().into_owned();
     assert_eq!(snapshot(&mut open(&config).await).await, before);
