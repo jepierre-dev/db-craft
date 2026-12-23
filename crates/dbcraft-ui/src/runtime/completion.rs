@@ -89,25 +89,54 @@ pub(super) async fn refresh(
 
 async fn update_index(refresh: Refresh, schema: Arc<ConnectionSchema>) -> SchemaNews {
     match refresh {
-        Refresh::Updated(cached) => {
+        // Nothing new for the cache may still be new here: a refresh that is interrupted when it
+        // had just finished leaves its schema there, and nobody hears about it.
+        Refresh::Updated(cached) | Refresh::Unchanged(cached) => {
             let versioned = cached.has_version();
+            let updated = !Arc::ptr_eq(schema.slot.get().model(), &cached.model);
             let build = move || schema.slot.update(&cached.model);
             match tokio::task::spawn_blocking(build).await {
-                Ok(()) => SchemaNews::Confirmed {
-                    updated: true,
-                    versioned,
-                },
+                Ok(()) => SchemaNews::Confirmed { updated, versioned },
                 Err(err) => SchemaNews::Failed(format!("error interno: {err}")),
             }
         }
-        Refresh::Unchanged(cached) => SchemaNews::Confirmed {
-            updated: false,
-            versioned: cached.has_version(),
-        },
         Refresh::TooLarge(model) => {
             tokio::task::spawn_blocking(move || drop(model));
             SchemaNews::TooLarge
         }
         Refresh::InProgress => SchemaNews::Busy,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dbcraft_core::{ConnectionConfig, DatabaseDriver, EngineKind, QueryOptions};
+    use dbcraft_sqlite::SqliteDriver;
+
+    use super::*;
+
+    #[test]
+    fn a_schema_whose_refresh_was_interrupted_at_the_end_is_not_missed() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(async {
+            let config = ConnectionConfig::sqlite_memory("prueba");
+            let mut session = SqliteDriver::new().open_session(&config).await.unwrap();
+            let sql = "CREATE TABLE orders (id INTEGER)";
+            let done = session.execute(sql, QueryOptions::default()).await;
+            assert!(done.is_ok());
+            let schema = Arc::new(ConnectionSchema::new(EngineKind::Sqlite));
+            // Its answer is lost.
+            let lost = schema.cache.refresh(session.as_mut()).await;
+            assert!(matches!(lost, Ok(Refresh::Updated(_))));
+
+            for updated in [true, false] {
+                let refresh = schema.cache.refresh(session.as_mut()).await.unwrap();
+                assert!(matches!(refresh, Refresh::Unchanged(_)));
+                let news = update_index(refresh, Arc::clone(&schema)).await;
+                let versioned = true;
+                assert_eq!(news, SchemaNews::Confirmed { updated, versioned });
+                assert_eq!(schema.slot.get().model().tables.len(), 1);
+            }
+        });
     }
 }
