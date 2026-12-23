@@ -23,4 +23,15 @@ pub enum DbError {
 
     #[error("Error interno: {0}")]
     Internal(String),
+
+    /// The rows already read are still valid, but the rest need a new execution.
+    #[error("La lectura se cerró: {0}")]
+    ReadEnded(String),
+}
+
+impl DbError {
+    /// Somebody asked for more rows of a read that is not open any more.
+    pub fn read_ended() -> Self {
+        DbError::ReadEnded("pasó un tiempo sin usarse o se ejecutó otra cosa".to_string())
+    }
 }

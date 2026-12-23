@@ -1,4 +1,6 @@
-use crate::domain::{ColumnMeta, DbValue, EngineKind, ResultSet};
+use std::io::{self, Write};
+
+use crate::domain::{CellRef, ColumnMeta, DbValue, EngineKind, ResultSet};
 use crate::services::sql_literal::{quote_identifier, sql_literal};
 
 /// Supported result export formats.
@@ -21,114 +23,98 @@ impl ExportFormat {
     }
 }
 
-/// Exports a `ResultSet` to RFC 4180 compliant CSV, byte-for-byte faithful to the data.
-pub fn export_csv(rs: &ResultSet) -> String {
-    write_csv(rs, |text, _| csv_escape(text))
+/// Where the rows of an `INSERT` export would go.
+#[derive(Debug, Clone)]
+pub struct InsertTarget {
+    pub table: String,
+    pub quote: char,
+    pub engine: EngineKind,
 }
 
-/// Exports CSV meant to be opened in Excel / Sheets: text that a spreadsheet would run as a
-/// formula (`=`, `+`, `-`, `@`) is prefixed with an apostrophe. Numbers are left untouched.
-pub fn export_csv_for_spreadsheet(rs: &ResultSet) -> String {
-    write_csv(rs, |text, is_number| {
-        if !is_number && text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-            csv_escape(&format!("'{text}"))
-        } else {
-            csv_escape(text)
-        }
-    })
-}
-
-fn write_csv(rs: &ResultSet, cell: impl Fn(&str, bool) -> String) -> String {
-    let mut out = String::new();
-
-    for (idx, col) in rs.columns.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str(&cell(&col.name, false));
-    }
-    out.push('\n');
-
-    for row in &rs.rows {
-        for (idx, val) in row.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            if !val.is_null() {
-                let is_number = matches!(
-                    val,
-                    DbValue::Int(_) | DbValue::Float(_) | DbValue::Decimal(_)
-                );
-                out.push_str(&cell(&val.display_compact(), is_number));
-            }
-        }
-        out.push('\n');
-    }
-
-    out
-}
-
-/// Exports a `ResultSet` to a pretty-printed JSON array of objects.
-pub fn export_json(rs: &ResultSet) -> String {
-    let items: Vec<serde_json::Value> = rs
-        .rows
-        .iter()
-        .map(|row| row_to_json_value(&rs.columns, row))
-        .collect();
-    serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string())
-}
-
-/// Formats a single row as a JSON object string (for clipboard copy).
-pub fn format_row_json(columns: &[ColumnMeta], row: &[DbValue]) -> String {
-    let obj = row_to_json_value(columns, row);
-    serde_json::to_string_pretty(&obj).unwrap_or_else(|_| "{}".to_string())
-}
-
-/// Formats a single row as tab-separated values (pastes cleanly into Excel / Sheets).
-pub fn format_row_tsv(row: &[DbValue]) -> String {
-    row.iter()
-        .map(|v| {
-            if v.is_null() {
-                String::new()
-            } else {
-                v.display_compact().replace(['\t', '\n', '\r'], " ")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\t")
-}
-
-/// Exports a `ResultSet` as SQL `INSERT INTO ... VALUES (...);` statements.
-pub fn export_sql_inserts(
+/// Writes the loaded rows of a result, one at a time: the export never has to fit in memory.
+/// May read from disk.
+pub fn write_export(
     rs: &ResultSet,
-    table_name: &str,
-    quote: char,
-    engine: EngineKind,
-) -> String {
-    if rs.columns.is_empty() || rs.rows.is_empty() {
-        return String::new();
+    format: ExportFormat,
+    target: &InsertTarget,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    match format {
+        ExportFormat::Csv => write_csv(rs, out, |text, _| csv_escape(text)),
+        // Text that a spreadsheet would run as a formula is prefixed with an apostrophe.
+        // Numbers are left untouched.
+        ExportFormat::CsvSpreadsheet => write_csv(rs, out, |text, is_number| {
+            if !is_number && text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+                csv_escape(&format!("'{text}"))
+            } else {
+                csv_escape(text)
+            }
+        }),
+        ExportFormat::Json => write_json(rs, out),
+        ExportFormat::SqlInsert => write_inserts(rs, target, out),
     }
+}
 
-    let quoted_table = quote_identifier(table_name, quote);
-    let quoted_cols = rs
+/// RFC 4180.
+fn write_csv(
+    rs: &ResultSet,
+    out: &mut impl Write,
+    cell: impl Fn(&str, bool) -> String,
+) -> io::Result<()> {
+    let header: Vec<String> = rs.columns.iter().map(|c| cell(&c.name, false)).collect();
+    writeln!(out, "{}", header.join(","))?;
+
+    let mut text = String::new();
+    for row in rs.rows.iter() {
+        for (idx, value) in row.map_err(io::Error::other)?.cells().enumerate() {
+            if idx > 0 {
+                out.write_all(b",")?;
+            }
+            if !value.is_null() {
+                text.clear();
+                value.write_to(&mut text).map_err(io::Error::other)?;
+                out.write_all(cell(&text, value.is_number()).as_bytes())?;
+            }
+        }
+        out.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+/// A pretty-printed array of objects.
+fn write_json(rs: &ResultSet, out: &mut impl Write) -> io::Result<()> {
+    if rs.rows.is_empty() {
+        return out.write_all(b"[]");
+    }
+    out.write_all(b"[")?;
+    for (idx, row) in rs.rows.iter().enumerate() {
+        let row = row.map_err(io::Error::other)?;
+        let object = cells_to_json(&rs.columns, row.cells());
+        let text = serde_json::to_string_pretty(&object)?.replace('\n', "\n  ");
+        let separator = if idx > 0 { "," } else { "" };
+        write!(out, "{separator}\n  {text}")?;
+    }
+    out.write_all(b"\n]")
+}
+
+fn write_inserts(rs: &ResultSet, target: &InsertTarget, out: &mut impl Write) -> io::Result<()> {
+    let table = quote_identifier(&target.table, target.quote);
+    let columns = rs
         .columns
         .iter()
-        .map(|c| quote_identifier(&c.name, quote))
+        .map(|c| quote_identifier(&c.name, target.quote))
         .collect::<Vec<_>>()
         .join(", ");
-
-    let mut out = String::new();
-    for row in &rs.rows {
-        let vals = row
-            .iter()
-            .map(|v| sql_literal(v, engine))
+    for row in rs.rows.iter() {
+        let values = row
+            .map_err(io::Error::other)?
+            .cells()
+            .map(|v| sql_literal(&v.to_value(), target.engine))
             .collect::<Vec<_>>()
             .join(", ");
-        out.push_str(&format!(
-            "INSERT INTO {quoted_table} ({quoted_cols}) VALUES ({vals});\n"
-        ));
+        writeln!(out, "INSERT INTO {table} ({columns}) VALUES ({values});")?;
     }
-    out
+    Ok(())
 }
 
 fn csv_escape(field: &str) -> String {
@@ -160,10 +146,13 @@ fn db_value_to_json(val: &DbValue) -> serde_json::Value {
     }
 }
 
-fn row_to_json_value(columns: &[ColumnMeta], row: &[DbValue]) -> serde_json::Value {
+pub(crate) fn cells_to_json<'a>(
+    columns: &[ColumnMeta],
+    cells: impl Iterator<Item = CellRef<'a>>,
+) -> serde_json::Value {
     let mut map = serde_json::Map::with_capacity(columns.len());
-    for (col, val) in columns.iter().zip(row.iter()) {
-        map.insert(col.name.clone(), db_value_to_json(val));
+    for (col, val) in columns.iter().zip(cells) {
+        map.insert(col.name.clone(), db_value_to_json(&val.to_value()));
     }
     serde_json::Value::Object(map)
 }
@@ -171,6 +160,7 @@ fn row_to_json_value(columns: &[ColumnMeta], row: &[DbValue]) -> serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::RowStore;
 
     fn sample_result_set() -> ResultSet {
         ResultSet {
@@ -197,7 +187,7 @@ mod tests {
                     default_value: None,
                 },
             ],
-            rows: vec![
+            rows: RowStore::from(vec![
                 vec![
                     DbValue::Int(1),
                     DbValue::Text("O'Reilly, \"Inc\"".to_string()),
@@ -208,16 +198,28 @@ mod tests {
                     DbValue::Null,
                     DbValue::Decimal("0.00".to_string()),
                 ],
-            ],
+            ]),
             elapsed_ms: 5,
             truncated: false,
+            more: None,
         }
+    }
+
+    fn export(rs: &ResultSet, format: ExportFormat) -> String {
+        let target = InsertTarget {
+            table: "invoices".to_string(),
+            quote: '"',
+            engine: EngineKind::Postgres,
+        };
+        let mut out = Vec::new();
+        write_export(rs, format, &target, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
     }
 
     #[test]
     fn exports_valid_rfc4180_csv() {
         let rs = sample_result_set();
-        let csv = export_csv(&rs);
+        let csv = export(&rs, ExportFormat::Csv);
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(lines[0], "id,name,amount");
         assert_eq!(lines[1], "1,\"O'Reilly, \"\"Inc\"\"\",1234.56");
@@ -227,7 +229,7 @@ mod tests {
     #[test]
     fn exports_valid_json_preserving_decimal_strings() {
         let rs = sample_result_set();
-        let json_str = export_json(&rs);
+        let json_str = export(&rs, ExportFormat::Json);
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(parsed.as_array().unwrap().len(), 2);
         assert_eq!(parsed[0]["id"], 1);
@@ -238,31 +240,21 @@ mod tests {
     #[test]
     fn exports_escaped_sql_inserts() {
         let rs = sample_result_set();
-        let sql = export_sql_inserts(&rs, "invoices", '"', EngineKind::Postgres);
+        let sql = export(&rs, ExportFormat::SqlInsert);
         assert!(sql.contains("INSERT INTO \"invoices\" (\"id\", \"name\", \"amount\") VALUES (1, 'O''Reilly, \"Inc\"', 1234.56);"));
         assert!(sql.contains("VALUES (2, NULL, 0.00);"));
     }
 
     #[test]
-    fn formats_tsv_row_cleanly() {
-        let row = vec![
-            DbValue::Int(42),
-            DbValue::Null,
-            DbValue::Text("hello\tworld".to_string()),
-        ];
-        assert_eq!(format_row_tsv(&row), "42\t\thello world");
-    }
-
-    #[test]
     fn spreadsheet_csv_neutralizes_formulas_but_keeps_numbers() {
         let mut rs = sample_result_set();
-        rs.rows = vec![vec![
+        rs.rows = RowStore::from(vec![vec![
             DbValue::Int(-5),
             DbValue::Text("=HYPERLINK(\"http://x\")".to_string()),
             DbValue::Decimal("-1.50".to_string()),
-        ]];
-        let safe = export_csv_for_spreadsheet(&rs);
+        ]]);
+        let safe = export(&rs, ExportFormat::CsvSpreadsheet);
         assert!(safe.contains("-5,\"'=HYPERLINK(\"\"http://x\"\")\",-1.50"));
-        assert!(!export_csv(&rs).contains("'="));
+        assert!(!export(&rs, ExportFormat::Csv).contains("'="));
     }
 }
