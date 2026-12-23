@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use common::Folder;
 use dbcraft_mcp::clients::{
-    plan_register, plan_unregister, status, ClientConfigError, ClientKind, ClientPaths,
+    entry_text, plan_register, plan_unregister, status, ClientConfigError, ClientKind, ClientPaths,
     ClientStatus, ServerEntry,
 };
 use serde_json::{json, Value};
@@ -248,6 +248,60 @@ fn a_file_that_is_not_understood_is_never_touched() {
     };
     let paths = ClientPaths::under(Folder::new().0.clone());
     assert!(plan_register(json, &paths, &relative).is_err());
+}
+
+/// The text shown to the user is exactly what a new file gets, and an existing entry gains
+/// nothing that is not in it.
+#[test]
+fn what_is_shown_is_what_is_written() {
+    let mut entry = entry();
+    for data_dir in [None, Some(entry.command.with_file_name("datos"))] {
+        entry.data_dir = data_dir;
+        for kind in ClientKind::ALL {
+            let folder = Folder::new();
+            let paths = ClientPaths::under(&folder.0);
+            let change = plan_register(kind, &paths, &entry).unwrap().unwrap();
+            let shown = entry_text(kind, &entry, false).unwrap();
+            assert_eq!(change.new_text().trim(), shown);
+            assert!(shown.contains("dbcraft-mcp"));
+
+            let (old, secret) = match kind {
+                ClientKind::Codex => ("[mcp_servers.dbcraft]\nnota = \"clave\"\n", "clave"),
+                _ => (
+                    r#"{"mcpServers":{"dbcraft":{"nota":"clave"},"b":{}}}"#,
+                    "clave",
+                ),
+            };
+            write(&paths, kind, old);
+            let change = plan_register(kind, &paths, &entry).unwrap().unwrap();
+            let shown = entry_text(kind, &entry, true).unwrap();
+            assert!(!shown.contains(secret));
+            for word in shown.split_whitespace() {
+                assert!(
+                    change.new_text().contains(word.trim_end_matches(',')),
+                    "{word}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn without_a_server_to_compare_the_rest_is_still_known() {
+    let folder = Folder::new();
+    let paths = ClientPaths::under(&folder.0);
+    let kind = ClientKind::Cursor;
+    assert_eq!(status(kind, &paths, None), ClientStatus::NotInstalled);
+    write(&paths, kind, "{}");
+    assert_eq!(status(kind, &paths, None), ClientStatus::NotRegistered);
+    let other = ServerEntry {
+        command: entry().command.with_file_name("otro"),
+        data_dir: None,
+    };
+    let change = plan_register(kind, &paths, &other).unwrap().unwrap();
+    change.apply().unwrap();
+    assert_eq!(status(kind, &paths, None), ClientStatus::Registered);
+    assert_eq!(status(kind, &paths, &entry()), ClientStatus::Outdated);
 }
 
 #[test]

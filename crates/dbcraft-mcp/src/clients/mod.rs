@@ -99,7 +99,12 @@ pub enum ClientStatus {
     Unreadable(String),
 }
 
-pub fn status(kind: ClientKind, paths: &ClientPaths, entry: &ServerEntry) -> ClientStatus {
+/// Without an `entry` to compare with, a registered application is never `Outdated`.
+pub fn status<'a>(
+    kind: ClientKind,
+    paths: &ClientPaths,
+    entry: impl Into<Option<&'a ServerEntry>>,
+) -> ClientStatus {
     let unreadable = |error: ClientConfigError| ClientStatus::Unreadable(error.to_string());
     let text = match files::read(&paths.config_file(kind)) {
         Ok(None) if !paths.is_installed(kind) => return ClientStatus::NotInstalled,
@@ -118,13 +123,30 @@ pub fn status(kind: ClientKind, paths: &ClientPaths, entry: &ServerEntry) -> Cli
         Err(error) => unreadable(error),
         Ok(false) => ClientStatus::NotRegistered,
         // If registering again would change nothing, it is up to date.
-        Ok(true) => match plan_register(kind, paths, entry) {
-            Ok(None) => ClientStatus::Registered,
-            Ok(Some(_)) => ClientStatus::Outdated,
-            Err(error) => unreadable(error),
+        Ok(true) => match entry.into().map(|entry| plan_register(kind, paths, entry)) {
+            None | Some(Ok(None)) => ClientStatus::Registered,
+            Some(Ok(Some(_))) => ClientStatus::Outdated,
+            Some(Err(error)) => unreadable(error),
         },
     }
 }
+
+/// What registering writes, to show it before it happens. It is calculated over an empty file,
+/// so it cannot contain anything of the user's. `is_update` is for an entry that already exists.
+pub fn entry_text(
+    kind: ClientKind,
+    entry: &ServerEntry,
+    is_update: bool,
+) -> Result<String, ClientConfigError> {
+    let text = match (kind, is_update) {
+        (ClientKind::Codex, _) => toml::register("", entry),
+        (_, false) => json_edit::register("", kind, entry),
+        (_, true) => json_edit::register(EXISTING_ENTRY, kind, entry),
+    }?;
+    Ok(text.trim().to_string())
+}
+
+const EXISTING_ENTRY: &str = "{\n  \"mcpServers\": {\n    \"dbcraft\": {}\n  }\n}\n";
 
 /// The change that adds the server or brings its entry up to date. `None` if it already is.
 pub fn plan_register(
