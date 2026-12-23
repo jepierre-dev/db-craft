@@ -9,10 +9,7 @@ use dbcraft_core::EngineKind;
 use crate::convert::convert;
 use crate::sql_text::{default_schema, quote, quote_qualified, string_literal};
 use order::creation_order;
-pub(crate) use table::{
-    add_constraint, column as column_definition, create_index, create_table, default_value,
-    is_added_later,
-};
+use table::{add_constraint, create_index, create_table, is_added_later};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DdlScript {

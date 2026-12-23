@@ -3,7 +3,6 @@
 mod convert;
 mod ddl;
 mod diff;
-mod migration;
 mod rename;
 mod sql_text;
 mod validate;
@@ -11,6 +10,5 @@ mod validate;
 pub use convert::{convert, native_type, Conversion};
 pub use ddl::{generate_ddl, DdlScript};
 pub use diff::{diff, Action, Change, ColumnAspect, Risk, SchemaDiff};
-pub use migration::{draft_migration, MigrationScript, MigrationStep};
 pub use rename::{rename_column, rename_table};
 pub use validate::{validate, Problem, Severity};

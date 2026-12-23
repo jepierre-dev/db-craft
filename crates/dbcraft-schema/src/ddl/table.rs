@@ -53,7 +53,7 @@ fn is_autoincrement(column: &Column) -> bool {
     identity.is_some_and(|i| i.kind == IdentityKind::AutoIncrement)
 }
 
-pub(crate) fn column(column: &Column, engine: EngineKind) -> String {
+fn column(column: &Column, engine: EngineKind) -> String {
     let mut sql = quote(&column.name);
     let mut add = |text: &str| {
         sql.push(' ');
@@ -98,7 +98,7 @@ pub(crate) fn column(column: &Column, engine: EngineKind) -> String {
 }
 
 /// SQLite needs parentheses around anything that is not a literal.
-pub(crate) fn default_value(default: &str, engine: EngineKind) -> String {
+fn default_value(default: &str, engine: EngineKind) -> String {
     let is_wrapped = default.starts_with('(');
     let is_literal = default.starts_with(['\'', '"', '+', '-'])
         || !default.contains(|c: char| c.is_whitespace() || "()|*/<>=".contains(c))
