@@ -47,7 +47,7 @@ fn replace_now(sql: &str) -> String {
 }
 
 /// PostgreSQL adds casts everywhere when it prints an expression: `'a'::character varying(10)`.
-fn without_casts(sql: &str) -> String {
+pub(crate) fn without_casts(sql: &str) -> String {
     let tokens = tokenize(sql);
     let mut cuts = Vec::new();
     let mut i = 0;

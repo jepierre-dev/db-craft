@@ -53,7 +53,7 @@ fn is_autoincrement(column: &Column) -> bool {
     identity.is_some_and(|i| i.kind == IdentityKind::AutoIncrement)
 }
 
-fn column(column: &Column, engine: EngineKind) -> String {
+pub(crate) fn column(column: &Column, engine: EngineKind) -> String {
     let mut sql = quote(&column.name);
     let mut add = |text: &str| {
         sql.push(' ');
@@ -118,7 +118,7 @@ pub(crate) fn add_constraint(table: &Table, item: &Constraint) -> String {
     )
 }
 
-fn constraint(item: &Constraint, engine: EngineKind) -> String {
+pub(crate) fn constraint(item: &Constraint, engine: EngineKind) -> String {
     let definition = match &item.native {
         Some(native) => native.clone(),
         None => constraint_definition(&item.kind, engine),

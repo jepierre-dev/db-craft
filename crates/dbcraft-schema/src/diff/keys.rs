@@ -13,10 +13,12 @@ impl Comparison {
         let matches = match_objects(
             &candidates(old.constraints.iter().map(|c| &c.id), before.clone()),
             &candidates(new.constraints.iter().map(|c| &c.id), after.clone()),
+            self.ids,
         );
         let table = || new.name.clone();
         for pair in &matches.pairs {
             let (from, to) = (&old.constraints[pair.from], &new.constraints[pair.to]);
+            self.link(&from.id, &to.id);
             if before[pair.from].1 != after[pair.to].1 {
                 let action = Action::AlterConstraint {
                     table: table(),
@@ -55,6 +57,7 @@ impl Comparison {
         let matches = match_objects(
             &candidates(old.indexes.iter().map(|i| &i.id), before.clone()),
             &candidates(new.indexes.iter().map(|i| &i.id), after.clone()),
+            self.ids,
         );
         let table = || new.name.clone();
         // Existing duplicates make a unique index fail, and dropping it lets them in.
@@ -67,6 +70,7 @@ impl Comparison {
         };
         for pair in &matches.pairs {
             let (from, to) = (&old.indexes[pair.from], &new.indexes[pair.to]);
+            self.link(&from.id, &to.id);
             if before[pair.from].1 != after[pair.to].1 {
                 let action = Action::AlterIndex {
                     table: table(),

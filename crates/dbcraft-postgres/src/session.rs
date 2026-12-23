@@ -2,7 +2,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
-use dbcraft_core::domain::schema::SchemaModel;
+use dbcraft_core::domain::schema::{
+    MigrationError, MigrationReport, MigrationRequest, SchemaModel,
+};
+use dbcraft_core::services::MigrationPolicy;
 use dbcraft_core::{
     escapes_read_only, leading_keywords, CancelHandle, ColumnMeta, DatabaseSession, DbError,
     DbValue, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, ServerInfo,
@@ -16,6 +19,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::driver::map_pg_err;
 use crate::introspection;
+use crate::migrator;
 use crate::schema_reader;
 use crate::type_mapper::map_pg_cell;
 
@@ -41,6 +45,7 @@ pub struct PostgresSession {
     server_info: ServerInfo,
     tx_state: TxState,
     read_only: bool,
+    migration_policy: MigrationPolicy,
     cancel_handle: Arc<dyn CancelHandle>,
 }
 
@@ -50,6 +55,7 @@ impl PostgresSession {
         conn_task: JoinHandle<()>,
         server_info: ServerInfo,
         read_only: bool,
+        migration_policy: MigrationPolicy,
         tls: MakeRustlsConnect,
     ) -> Self {
         let cancel_handle = Arc::new(PostgresCancelHandle {
@@ -62,6 +68,7 @@ impl PostgresSession {
             server_info,
             tx_state: TxState::Idle,
             read_only,
+            migration_policy,
             cancel_handle,
         }
     }
@@ -199,6 +206,14 @@ impl DatabaseSession for PostgresSession {
         schema_reader::read_schema(&mut self.client, self.tx_state)
             .await
             .map_err(map_pg_err)
+    }
+
+    async fn apply_migration(
+        &mut self,
+        request: &MigrationRequest,
+    ) -> Result<MigrationReport, MigrationError> {
+        self.migration_policy.authorize(request, self.tx_state)?;
+        migrator::apply(&mut self.client, request).await
     }
 
     async fn execute(

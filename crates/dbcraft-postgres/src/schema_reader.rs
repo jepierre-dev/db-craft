@@ -30,7 +30,12 @@ pub(crate) async fn read_schema(
         tx.commit().await?;
         return Ok(rows.into_model());
     }
-    // Inside the user's transaction, a savepoint leaves both its state and `search_path` intact.
+    read_inside(client).await
+}
+
+/// Reads the schema as seen by the transaction that is already open.
+pub(crate) async fn read_inside(client: &Client) -> Result<SchemaModel, Error> {
+    // Whatever the transaction is for, a savepoint leaves both its state and `search_path` intact.
     client
         .batch_execute("SAVEPOINT dbcraft_read_schema; SET LOCAL search_path = ''")
         .await?;

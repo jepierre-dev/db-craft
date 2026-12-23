@@ -5,7 +5,10 @@ use std::sync::{
 use std::time::Instant;
 
 use async_trait::async_trait;
-use dbcraft_core::domain::schema::SchemaModel;
+use dbcraft_core::domain::schema::{
+    MigrationError, MigrationReport, MigrationRequest, SchemaModel,
+};
+use dbcraft_core::services::MigrationPolicy;
 use dbcraft_core::{
     CancelHandle, ColumnMeta, ConnectionConfig, DatabaseSession, DbError, DbValue,
     ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, ServerInfo, TableDetails,
@@ -16,6 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::driver::{open_sqlite_connection, read_server_info};
 use crate::introspection::{handle_list_children, handle_table_details};
+use crate::migrator;
 use crate::schema_reader;
 
 struct SqliteCancelHandle {
@@ -41,6 +45,10 @@ enum WorkerCommand {
     },
     ReadSchema {
         reply: oneshot::Sender<Result<SchemaModel, DbError>>,
+    },
+    Migrate {
+        request: Box<MigrationRequest>,
+        reply: oneshot::Sender<Result<MigrationReport, MigrationError>>,
     },
     Execute {
         sql: String,
@@ -104,6 +112,10 @@ pub(crate) async fn spawn_sqlite_session(
                     }
                     WorkerCommand::ReadSchema { reply } => {
                         let _ = reply.send(schema_reader::read_schema(&conn));
+                    }
+                    WorkerCommand::Migrate { request, reply } => {
+                        let policy = MigrationPolicy::new(&cfg);
+                        let _ = reply.send(migrator::apply(&conn, policy, &request));
                     }
                     WorkerCommand::Execute {
                         sql,
@@ -193,6 +205,19 @@ impl DatabaseSession for SqliteSession {
             .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?;
         rx.await
             .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?
+    }
+
+    async fn apply_migration(
+        &mut self,
+        request: &MigrationRequest,
+    ) -> Result<MigrationReport, MigrationError> {
+        let closed = |_| MigrationError::Rejected("la sesión SQLite está cerrada".to_string());
+        let (reply, rx) = oneshot::channel();
+        let request = Box::new(request.clone());
+        self.cmd_tx
+            .send(WorkerCommand::Migrate { request, reply })
+            .map_err(|_| MigrationError::Rejected("la sesión SQLite está cerrada".to_string()))?;
+        rx.await.map_err(closed)?
     }
 
     async fn execute(

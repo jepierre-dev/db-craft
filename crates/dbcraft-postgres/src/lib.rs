@@ -1,5 +1,6 @@
 mod driver;
 mod introspection;
+mod migrator;
 mod schema_keys;
 mod schema_opaque_sql;
 mod schema_reader;

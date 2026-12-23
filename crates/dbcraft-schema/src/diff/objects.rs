@@ -14,9 +14,11 @@ impl Comparison {
         let matches = match_objects(
             &candidates(old.iter().map(|e| &e.id), side(old)),
             &candidates(new.iter().map(|e| &e.id), side(new)),
+            self.ids,
         );
         for pair in &matches.pairs {
             let (from, to) = (&old[pair.from], &new[pair.to]);
+            self.link(&from.id, &to.id);
             self.renames.add_object(&from.name, &to.name);
             self.enum_type(from, to);
         }
@@ -100,6 +102,7 @@ impl Comparison {
         let matches = match_objects(
             &candidates(old.iter().map(|o| &o.id), before.clone()),
             &candidates(new.iter().map(|o| &o.id), after.clone()),
+            self.ids,
         );
         for &i in &matches.added {
             let object = &new[i];
@@ -108,6 +111,7 @@ impl Comparison {
         }
         for pair in &matches.pairs {
             let (from, to) = (&old[pair.from], &new[pair.to]);
+            self.link(&from.id, &to.id);
             if to.definition.is_none() {
                 let message = format!("No se puede comparar «{}»: falta su definición", to.name);
                 self.diff.warnings.push(message);
