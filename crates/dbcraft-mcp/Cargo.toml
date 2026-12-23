@@ -1,0 +1,21 @@
+[package]
+name = "dbcraft-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dbcraft-core.workspace = true
+dbcraft-postgres.workspace = true
+dbcraft-schema.workspace = true
+dbcraft-sqlite.workspace = true
+dbcraft-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml_edit.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
