@@ -128,7 +128,7 @@ impl AppStore {
         let _ = self
             .conn
             .execute("ALTER TABLE connections ADD COLUMN tls_mode TEXT", []);
-        self.conn.execute_batch(diagram_positions::DIAGRAM_SCHEMA)?;
+        diagram_positions::create_table(&self.conn)?;
         self.migrate_plaintext_secrets()
     }
 

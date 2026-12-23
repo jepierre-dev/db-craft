@@ -22,4 +22,4 @@ pub use graph::{Column, DiagramGraph, Mark, Relation, Table};
 pub use layout::{layout, Layout};
 pub use scene::DiagramScene;
 pub use spatial::GridIndex;
-pub use update::Updated;
+pub use update::{Place, Updated};

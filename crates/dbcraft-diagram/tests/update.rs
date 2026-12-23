@@ -1,6 +1,11 @@
 use dbcraft_diagram::{
-    sample, Column, DiagramGraph, DiagramScene, Mark, Point, Rect, Relation, Table,
+    sample, Column, DiagramGraph, DiagramScene, Mark, Place, Point, Rect, Relation, Table,
 };
+
+/// A place from when the sizes were not written down.
+fn at(corner: Point) -> Place {
+    Place { corner, size: None }
+}
 
 fn same_tables(graph: &DiagramGraph) -> Vec<Option<usize>> {
     (0..graph.tables.len()).map(Some).collect()
@@ -50,8 +55,8 @@ fn saved_positions_are_restored_and_the_rest_keeps_the_automatic_place() {
     let graph = sample::workshop();
     let auto = DiagramScene::build(graph.clone());
     let mut saved = vec![None; graph.tables.len()];
-    saved[2] = Some(Point::new(-900.0, 333.0));
-    let scene = DiagramScene::build_at(graph, &saved);
+    saved[2] = Some(at(Point::new(-900.0, 333.0)));
+    let scene = DiagramScene::build_at(graph, &saved).scene;
     assert_eq!(scene.table_rects()[2].min, Point::new(-900.0, 333.0));
     for i in (0..saved.len()).filter(|&i| i != 2) {
         assert_eq!(scene.table_rects()[i], auto.table_rects()[i]);
@@ -65,10 +70,10 @@ fn a_saved_position_never_hides_another_table() {
     let auto = DiagramScene::build(graph.clone());
     let mut saved = vec![None; graph.tables.len()];
     // Right on top of the third one.
-    saved[2] = Some(auto.table_rects()[3].min);
-    let scene = DiagramScene::build_at(graph, &saved);
+    saved[2] = Some(at(auto.table_rects()[3].min));
+    let scene = DiagramScene::build_at(graph, &saved).scene;
     let rects = scene.table_rects();
-    assert_eq!(Some(rects[2].min), saved[2]);
+    assert_eq!(rects[2].min, auto.table_rects()[3].min);
     for (i, rect) in rects.iter().enumerate() {
         assert!(rects[..i].iter().all(|other| !other.overlaps(rect)), "{i}");
     }
@@ -235,9 +240,9 @@ fn column_of_tables(gap: f32) -> DiagramScene {
     };
     let height = DiagramScene::build(graph.clone()).table_rects()[0].height();
     let corners: Vec<_> = (0..3)
-        .map(|i| Some(Point::new(0.0, i as f32 * (height + gap))))
+        .map(|i| Some(at(Point::new(0.0, i as f32 * (height + gap)))))
         .collect();
-    DiagramScene::build_at(graph, &corners)
+    DiagramScene::build_at(graph, &corners).scene
 }
 
 #[test]
@@ -246,7 +251,7 @@ fn a_table_that_grows_over_another_pushes_it_the_minimum() {
     let graph = grown(&scene, 0, 12);
     let updated = scene.updated(graph.clone(), &same_tables(&graph), &[], &[]);
     let (rects, old) = (updated.scene.table_rects(), scene.table_rects());
-    assert!(updated.covered.is_empty());
+    assert!(updated.pushed.is_empty());
     assert!(overlapping(rects).is_empty());
     // The one that has grown keeps its corner, and nobody else has to move.
     assert_eq!((rects[0].min, rects[2].min), (old[0].min, old[2].min));
@@ -264,7 +269,7 @@ fn what_was_placed_by_hand_stays_and_the_other_one_makes_room() {
     let graph = grown(&scene, 0, 8);
     for by_hand in [[true, false, false], [false, true, true]] {
         let updated = scene.updated(graph.clone(), &same_tables(&graph), &by_hand, &[]);
-        assert!(updated.covered.is_empty());
+        assert!(updated.pushed.is_empty());
         let rects = updated.scene.table_rects();
         assert!(overlapping(rects).is_empty());
         for i in (0..3).filter(|&i| by_hand[i]) {
@@ -274,14 +279,44 @@ fn what_was_placed_by_hand_stays_and_the_other_one_makes_room() {
 }
 
 #[test]
-fn if_all_were_placed_by_hand_nothing_moves_and_it_is_told() {
+fn if_all_were_placed_by_hand_the_one_that_has_not_grown_moves_the_minimum_and_it_is_told() {
     let scene = column_of_tables(40.0);
     let graph = grown(&scene, 0, 3);
     let updated = scene.updated(graph.clone(), &same_tables(&graph), &[true; 3], &[]);
-    for (new, old) in updated.scene.table_rects().iter().zip(scene.table_rects()) {
-        assert_eq!(new.min, old.min);
-    }
-    assert_eq!(updated.covered, [(0, 1)]);
+    let rects = updated.scene.table_rects();
+    assert_eq!(rects[0].min, scene.table_rects()[0].min);
+    assert_eq!(overlapping(rects), []);
+    assert_eq!(updated.pushed[0], (0, 1));
+}
+
+#[test]
+fn a_table_that_grew_since_it_was_saved_does_not_cover_another() {
+    let scene = column_of_tables(40.0);
+    let graph = grown(&scene, 0, 3);
+    let saved: Vec<_> = scene
+        .table_rects()
+        .iter()
+        .map(|r| Some((*r).into()))
+        .collect();
+    let opened = DiagramScene::build_at(graph, &saved);
+    let rects = opened.scene.table_rects();
+    assert_eq!(rects[0].min, scene.table_rects()[0].min);
+    assert_eq!(overlapping(rects), []);
+    assert_eq!(opened.pushed[0], (0, 1));
+}
+
+#[test]
+fn what_was_saved_one_over_the_other_opens_like_that() {
+    let mut scene = column_of_tables(40.0);
+    scene.move_table(1, Point::new(10.0, 10.0));
+    let saved: Vec<_> = scene
+        .table_rects()
+        .iter()
+        .map(|r| Some((*r).into()))
+        .collect();
+    let opened = DiagramScene::build_at(grown(&scene, 0, 1), &saved);
+    assert!(opened.pushed.is_empty());
+    assert_eq!(opened.scene.table_rects()[1], scene.table_rects()[1]);
 }
 
 #[test]
@@ -290,7 +325,7 @@ fn tables_that_somebody_left_one_over_the_other_stay_like_that() {
     scene.move_table(1, Point::new(10.0, 10.0));
     let graph = grown(&scene, 2, 1);
     let updated = scene.updated(graph.clone(), &same_tables(&graph), &[], &[]);
-    assert!(updated.covered.is_empty());
+    assert!(updated.pushed.is_empty());
     assert_eq!(updated.scene.table_rects()[1], scene.table_rects()[1]);
 }
 
@@ -303,7 +338,7 @@ fn in_a_dense_diagram_everything_that_grows_finds_room() {
         graph.tables[table].columns.extend(columns);
     }
     let updated = scene.updated(graph.clone(), &same_tables(&graph), &[], &[]);
-    assert!(updated.covered.is_empty());
+    assert!(updated.pushed.is_empty());
     assert_eq!(overlapping(updated.scene.table_rects()), []);
     assert_attached(&updated.scene);
 }

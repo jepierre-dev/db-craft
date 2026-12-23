@@ -21,30 +21,61 @@ const MIN_ROW: f32 = 1_600.0;
 /// A drawing brought up to date.
 pub struct Updated {
     pub scene: DiagramScene,
-    /// Pairs of tables where one has grown over the other and both were placed by hand.
-    pub covered: Vec<(usize, usize)>,
+    /// Pairs of tables placed by hand where the first one has grown over the second one, which has
+    /// had to make room.
+    pub pushed: Vec<(usize, usize)>,
+}
+
+/// Where a table was left, and the size that it had then if it is known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub corner: Point,
+    pub size: Option<(f32, f32)>,
+}
+
+impl From<Rect> for Place {
+    fn from(rect: Rect) -> Self {
+        Self {
+            corner: rect.min,
+            size: Some((rect.width(), rect.height())),
+        }
+    }
 }
 
 impl DiagramScene {
-    /// Automatic layout, except for the tables with a position of their own.
-    pub fn build_at(graph: DiagramGraph, corners: &[Option<Point>]) -> Self {
+    /// Automatic layout, except for the tables with a place of their own. Two of those can only
+    /// be one over the other if they were left like that.
+    pub fn build_at(graph: DiagramGraph, places: &[Option<Place>]) -> Updated {
         let mut scene = Self::build(graph);
-        for (table, corner) in corners.iter().enumerate() {
-            if let Some(corner) = corner {
-                scene.move_table(table, *corner);
+        if places.iter().all(Option::is_none) {
+            let pushed = Vec::new();
+            return Updated { scene, pushed };
+        }
+        let mut before = vec![None; scene.table_rects().len()];
+        let mut now = before.clone();
+        let places = places.iter().zip(scene.table_rects()).enumerate();
+        for (table, (place, rect)) in places {
+            if let Some(Place { corner, size }) = *place {
+                let current = (rect.width(), rect.height());
+                let at = |(width, height)| Some(Rect::new(corner.x, corner.y, width, height));
+                [before[table], now[table]] = [size.unwrap_or(current), current].map(at);
             }
         }
-        scene.uncover(corners);
-        if corners.iter().any(Option::is_some) {
-            scene.settle_all();
+        let pushed = spread(&before, &mut now, &vec![true; before.len()]);
+        for (table, rect) in now.iter().enumerate() {
+            if let Some(rect) = rect {
+                scene.move_table(table, rect.min);
+            }
         }
-        scene
+        scene.uncover(&now);
+        scene.settle_all();
+        Updated { scene, pushed }
     }
 
     /// The database may have grown since those positions were chosen, and the automatic layout
     /// knows nothing about them: whatever ended up under one of those tables goes next to it.
-    fn uncover(&mut self, corners: &[Option<Point>]) {
-        let is_fixed = |table: usize| corners.get(table).is_some_and(Option::is_some);
+    fn uncover(&mut self, places: &[Option<Rect>]) {
+        let is_fixed = |table: usize| places[table].is_some();
         let covered: Vec<usize> = (0..self.table_rects().len())
             .filter(|&table| !is_fixed(table))
             .filter(|&table| {
@@ -69,7 +100,7 @@ impl DiagramScene {
     /// The same diagram with another version of its graph. `previous` says which table of this
     /// scene each new one was, if any: those stay where they are, and the others go to free room
     /// next to what they are related to. If one has grown over another, whichever is not in
-    /// `by_hand` makes room. A new table with a `wanted` corner goes as close to it as it fits.
+    /// `by_hand` makes room, or the one that has not grown if both are. A new table with a `wanted` corner goes as close to it as it fits.
     pub fn updated(
         &self,
         graph: DiagramGraph,
@@ -80,7 +111,7 @@ impl DiagramScene {
         if previous.iter().all(Option::is_none) {
             return Updated {
                 scene: Self::build(graph),
-                covered: Vec::new(),
+                pushed: Vec::new(),
             };
         }
         let before: Vec<Option<Rect>> = previous
@@ -97,7 +128,7 @@ impl DiagramScene {
                 Some(Rect::new(corner.x, corner.y, width, height))
             })
             .collect();
-        let covered = spread(&before, &mut tables, by_hand);
+        let pushed = spread(&before, &mut tables, by_hand);
         let kept = self.kept_routes(&graph, previous, &tables);
 
         let mut room = Room::default();
@@ -135,7 +166,7 @@ impl DiagramScene {
         let routes = routes.collect();
         let mut scene = Self::from_layout(graph, Layout { tables, routes });
         scene.settle_all();
-        Updated { scene, covered }
+        Updated { scene, pushed }
     }
 
     /// The drawing that will be left once everything that is going away is gone.

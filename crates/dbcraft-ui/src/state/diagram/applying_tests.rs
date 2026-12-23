@@ -1,5 +1,6 @@
 use dbcraft_core::domain::schema::{DataProblem, MigrationReport, ObjectId, Table};
 use dbcraft_design::Edit;
+use dbcraft_diagram::Point;
 use dbcraft_schema::Differences;
 
 use super::super::design::tests::{table, Session};
@@ -96,7 +97,10 @@ fn what_was_applied_is_the_new_start_and_a_new_table_keeps_its_place() {
     let moved = session.state.applied(done(Some(schema)), 1);
     session.settle();
 
-    let places: Vec<_> = moved.iter().map(|(k, at)| (k.name.as_str(), *at)).collect();
+    let places: Vec<_> = moved
+        .iter()
+        .map(|(k, r)| (k.name.as_str(), r.min))
+        .collect();
     assert_eq!(places, [("tabla_nueva", corner)]);
     assert!(!moved[0].0.is_new());
     assert!(!design(&session).has_changes());

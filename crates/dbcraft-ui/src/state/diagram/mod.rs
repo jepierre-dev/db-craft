@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 use dbcraft_core::domain::schema::ObjectId;
-use dbcraft_diagram::{DiagramScene, Mark, Point};
+use dbcraft_diagram::{DiagramScene, Mark, Place, Point};
 use uuid::Uuid;
 
 use arrange::{Arranged, Start};
@@ -73,6 +73,8 @@ pub struct DiagramState {
     by_hand: Vec<TableKey>,
     /// Something about the last drawing that the user should know.
     pub warning: Option<String>,
+    /// Tables placed by hand that are no longer as they were saved.
+    pub to_save: Vec<usize>,
     pending: Option<Receiver<Arranged>>,
     wake: Wake,
 
@@ -129,6 +131,7 @@ impl DiagramState {
             keys: Vec::new(),
             by_hand: Vec::new(),
             warning: None,
+            to_save: Vec::new(),
             pending: None,
             wake,
             camera: Camera {
@@ -176,6 +179,12 @@ impl DiagramState {
         self.keys.get(table)
     }
 
+    /// The drawn table that a saved one is, by identity or by name.
+    pub fn table_known_as(&self, known: &TableKey) -> Option<usize> {
+        let found = source::match_tables(std::slice::from_ref(known), &self.keys);
+        found.iter().position(Option::is_some)
+    }
+
     /// Takes a new version of the database. Returns false if the table that the view is about
     /// is not drawn, in which case the view has become its whole schema.
     pub fn receive(&mut self, source: DiagramSource) -> bool {
@@ -193,7 +202,7 @@ impl DiagramState {
 
     /// Draws the view with the automatic layout, except for the tables in `saved`. With too many
     /// tables it asks first, unless `any_size`.
-    pub fn draw(&mut self, saved: Vec<(TableKey, Point)>, any_size: bool) {
+    pub fn draw(&mut self, saved: Vec<(TableKey, Place)>, any_size: bool) {
         self.by_hand = saved.iter().map(|(key, _)| key.clone()).collect();
         let count = self.view_tables().len();
         self.too_many = (count > MANY_TABLES && !any_size).then_some(count);
@@ -295,7 +304,9 @@ impl DiagramState {
         };
         self.menu_table = None;
         self.menu_row = None;
-        self.warning = covered_text(&arranged);
+        self.warning = pushed_text(&arranged);
+        let pushed = arranged.pushed.iter();
+        self.to_save = pushed.flat_map(|&(a, b)| [a, b]).collect();
         self.keys = arranged.keys;
         self.scene = Some(arranged.scene);
         self.fit_pending |= !arranged.in_place;
@@ -379,16 +390,17 @@ impl DiagramState {
 /// Width of the panel to edit until the user chooses another.
 pub const PANEL_WIDTH: f32 = 350.0;
 
-fn covered_text(arranged: &Arranged) -> Option<String> {
+fn pushed_text(arranged: &Arranged) -> Option<String> {
     let name = |table: usize| &arranged.keys[table].name;
-    let (a, b) = arranged.covered.first()?;
-    let more = match arranged.covered.len() - 1 {
+    let (a, b) = arranged.pushed.first()?;
+    let more = match arranged.pushed.len() - 1 {
         0 => String::new(),
         1 => " Hay otro caso igual.".to_string(),
         n => format!(" Hay otros {n} casos iguales."),
     };
     Some(format!(
-        "Al crecer, «{}» y «{}» se tapan. No se han movido porque las colocaste a mano.{more}",
+        "«{}» ha crecido y tapaba a «{}», que se ha apartado lo justo aunque la colocaste a mano.\
+         {more}",
         name(*a),
         name(*b)
     ))

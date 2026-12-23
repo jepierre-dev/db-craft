@@ -191,24 +191,101 @@ fn hiding_the_minimap_is_remembered() {
     assert!(!app.diagram.as_ref().unwrap().minimap);
 }
 
-#[test]
-fn a_table_that_grows_respects_what_was_placed_by_hand_and_tells_if_it_cannot() {
-    let (mut app, ctx) = app();
-    app.show_diagram(&ctx, DiagramView::All);
-    answer(&mut app, 1, database());
-    let rects = arranged(&mut app).scene.as_ref().unwrap().table_rects();
-    let below = Point::new(rects[0].min.x, rects[0].max.y + 10.0);
-    let first = rects[0].min;
-    move_table(&mut app, 0, first);
-    move_table(&mut app, 1, below);
-
+/// The first table twice as tall.
+fn grown() -> DiagramSource {
     let mut source = database();
     let columns = source.graph.tables[0].columns.clone();
     source.graph.tables[0].columns.extend(columns);
+    source
+}
+
+fn reopen(app: &mut DbCraftApp, ctx: &egui::Context, source: DiagramSource) {
+    app.close_diagram();
+    app.show_diagram(ctx, DiagramView::All);
+    answer(app, 1, source);
+}
+
+fn rect(app: &mut DbCraftApp, table: usize) -> Rect {
+    arranged(app).scene.as_ref().unwrap().table_rects()[table]
+}
+
+fn overlaps(app: &mut DbCraftApp) -> usize {
+    let rects = arranged(app).scene.as_ref().unwrap().table_rects().to_vec();
+    let over = |i: usize| rects[..i].iter().filter(|r| r.overlaps(&rects[i])).count();
+    (0..rects.len()).map(over).sum()
+}
+
+#[test]
+fn a_table_that_grows_over_another_placed_by_hand_pushes_it_and_tells_once() {
+    // While the diagram is open, and with the app closed.
+    for is_open in [true, false] {
+        let (mut app, ctx) = app();
+        app.show_diagram(&ctx, DiagramView::All);
+        answer(&mut app, 1, database());
+        let first = rect(&mut app, 0);
+        move_table(&mut app, 0, first.min);
+        let below = Point::new(first.min.x, first.max.y + 10.0);
+        move_table(&mut app, 1, below);
+        if is_open {
+            app.refresh_diagram();
+            answer(&mut app, 1, grown());
+        } else {
+            reopen(&mut app, &ctx, grown());
+        }
+        assert_eq!(corner(&mut app, 0), first.min);
+        assert_eq!(overlaps(&mut app), 0);
+        let diagram = app.diagram.as_ref().unwrap();
+        let warning = diagram.warning.clone().unwrap();
+        assert!(warning.contains(&database().keys[1].name), "{warning}");
+
+        // From now on that is its place.
+        app.save_pushed_tables();
+        let place = corner(&mut app, 1);
+        reopen(&mut app, &ctx, grown());
+        assert_eq!(corner(&mut app, 1), place);
+        assert_eq!(app.diagram.as_ref().unwrap().warning, None);
+    }
+}
+
+#[test]
+fn a_table_that_comes_back_does_not_land_on_the_one_that_took_its_place() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    let place = Point::new(-3_210.0, 45.0);
+    move_table(&mut app, 0, place);
+
+    // The table goes away, and another one is left where it was.
+    let mut without = database();
+    let kept: Vec<usize> = (1..without.graph.tables.len()).collect();
+    without.graph = without.graph.subset(&kept);
+    without.keys.remove(0);
     app.refresh_diagram();
-    answer(&mut app, 1, source);
-    assert_eq!(corner(&mut app, 0), first);
-    assert_eq!(corner(&mut app, 1), below);
-    let warning = app.diagram.as_ref().unwrap().warning.as_ref().unwrap();
-    assert!(warning.contains(&database().keys[1].name), "{warning}");
+    answer(&mut app, 1, without);
+    let near = Point::new(place.x + 20.0, place.y + 10.0);
+    move_table(&mut app, 0, near);
+
+    app.refresh_diagram();
+    answer(&mut app, 1, database());
+    assert_eq!((corner(&mut app, 1), overlaps(&mut app)), (near, 0));
+    reopen(&mut app, &ctx, database());
+    assert_eq!((corner(&mut app, 1), overlaps(&mut app)), (near, 0));
+}
+
+#[test]
+fn what_the_user_leaves_one_over_the_other_opens_like_that() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    let place = Point::new(-3_210.0, 45.0);
+    move_table(&mut app, 0, place);
+    // It grows with free room under it, and then another one is left over the new part.
+    app.refresh_diagram();
+    answer(&mut app, 1, grown());
+    let bottom = rect(&mut app, 0).max.y - 20.0;
+    let over = Point::new(place.x + 30.0, bottom);
+    move_table(&mut app, 1, over);
+    reopen(&mut app, &ctx, grown());
+    assert_eq!((corner(&mut app, 0), corner(&mut app, 1)), (place, over));
+    assert_eq!(app.diagram.as_ref().unwrap().warning, None);
 }

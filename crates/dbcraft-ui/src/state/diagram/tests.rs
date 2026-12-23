@@ -15,6 +15,13 @@ fn state(view: DiagramView) -> (DiagramState, Receiver<()>) {
     (DiagramState::new("tienda", view, wake), receiver)
 }
 
+fn place(x: f32, y: f32) -> Place {
+    Place {
+        corner: Point::new(x, y),
+        size: None,
+    }
+}
+
 fn finish(state: &mut DiagramState, done: &Receiver<()>) {
     done.recv().unwrap();
     state.poll();
@@ -86,14 +93,14 @@ fn saved_positions_are_used_by_identity_and_then_by_name() {
                 name: "nombre_anterior".into(),
                 ..renamed.clone()
             },
-            Point::new(-1_000.0, 5.0),
+            place(-1_000.0, 5.0),
         ),
         (
             TableKey {
                 id: "c:otra".into(),
                 ..recreated.clone()
             },
-            Point::new(-2_000.0, 6.0),
+            place(-2_000.0, 6.0),
         ),
     ];
     let (mut state, done) = state(DiagramView::All);

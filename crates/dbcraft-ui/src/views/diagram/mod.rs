@@ -86,6 +86,7 @@ pub fn render_diagram_view(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette)
     if let Some(warning) = diagram.warning.take() {
         app.messages.notify(Level::Warning, warning);
     }
+    app.save_pushed_tables();
     match request {
         Some(Request::SetView(view)) => app.set_diagram_view(view),
         Some(Request::DrawAll) => app.draw_diagram(true),

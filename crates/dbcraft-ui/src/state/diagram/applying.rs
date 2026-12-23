@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use dbcraft_core::domain::schema::{MigrationError, SchemaModel};
 use dbcraft_design::Design;
-use dbcraft_diagram::{Mark, Point};
+use dbcraft_diagram::{Mark, Rect};
 use dbcraft_schema::{reconcile, MigrationResult};
 
 use super::{DiagramSource, DiagramState, TableKey};
@@ -146,7 +146,7 @@ pub enum ScriptCopy {
 impl DiagramState {
     /// The plan is done: the design goes on from what the database is now. Returns the tables
     /// whose place has to be saved again, because they did not have this identity until now.
-    pub fn applied(&mut self, result: MigrationResult, steps: usize) -> Vec<(TableKey, Point)> {
+    pub fn applied(&mut self, result: MigrationResult, steps: usize) -> Vec<(TableKey, Rect)> {
         let Some(editing) = &mut self.editing else {
             return Vec::new();
         };
@@ -172,7 +172,7 @@ impl DiagramState {
         moved
     }
 
-    fn places_to_keep(&self, schema: &SchemaModel) -> Vec<(TableKey, Point)> {
+    fn places_to_keep(&self, schema: &SchemaModel) -> Vec<(TableKey, Rect)> {
         let Some(scene) = &self.scene else {
             return Vec::new();
         };
@@ -193,7 +193,7 @@ impl DiagramState {
                     id: id.to_string(),
                     ..key.clone()
                 };
-                (!by_hand(&key)).then_some((key, rect.min))
+                (!by_hand(&key)).then_some((key, *rect))
             });
         places.collect()
     }
