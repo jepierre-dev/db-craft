@@ -5,8 +5,15 @@ use crate::state::{Camera, DiagramState, Drag};
 
 const KEY_ZOOM: f32 = 1.25;
 
-/// Wheel moves, `Ctrl` + wheel or a pinch zooms, dragging moves a table or the canvas.
-pub fn handle(diagram: &mut DiagramState, ui: &Ui, response: &Response, rect: Rect) {
+/// Wheel moves, `Ctrl` + wheel or a pinch zooms, dragging moves a table or the canvas. Returns
+/// the table that was just dropped in another place.
+pub fn handle(
+    diagram: &mut DiagramState,
+    ui: &Ui,
+    response: &Response,
+    rect: Rect,
+) -> Option<usize> {
+    let mut dropped = None;
     let local = |pos: egui::Pos2| Point::new(pos.x - rect.left(), pos.y - rect.top());
     let size = Point::new(rect.width(), rect.height());
 
@@ -33,7 +40,8 @@ pub fn handle(diagram: &mut DiagramState, ui: &Ui, response: &Response, rect: Re
         // Where the button went down, not where the pointer is once it counts as a drag.
         let origin = ui.input(|i| i.pointer.press_origin());
         let table = origin
-            .filter(|_| response.drag_started_by(PointerButton::Primary))
+            // The drawing about to replace this one would not have the change.
+            .filter(|_| response.drag_started_by(PointerButton::Primary) && !diagram.is_arranging())
             .and_then(|pos| table_at(diagram, pos));
         diagram.drag = Some(match (table, origin, &diagram.scene) {
             (Some(table), Some(origin), Some(scene)) => {
@@ -58,6 +66,7 @@ pub fn handle(diagram: &mut DiagramState, ui: &Ui, response: &Response, rect: Re
                     // A still pointer with the button down must not redo the lines.
                     if scene.table_rects()[table].min != corner {
                         scene.move_table(table, corner);
+                        diagram.moved = Some(table);
                     }
                 }
             }
@@ -69,6 +78,7 @@ pub fn handle(diagram: &mut DiagramState, ui: &Ui, response: &Response, rect: Re
         }
     } else {
         diagram.drag = None;
+        dropped = diagram.moved.take();
     }
 
     if response.clicked() || response.double_clicked() {
@@ -83,8 +93,15 @@ pub fn handle(diagram: &mut DiagramState, ui: &Ui, response: &Response, rect: Re
         }
     }
 
+    if response.secondary_clicked() {
+        let pos = response.interact_pointer_pos();
+        diagram.menu_table = pos.and_then(|pos| table_at(diagram, pos));
+        diagram.selected = diagram.menu_table.or(diagram.selected);
+    }
+
     handle_keys(diagram, ui, response, size);
     set_cursor(diagram, ui, response, table_at);
+    dropped
 }
 
 fn handle_keys(diagram: &mut DiagramState, ui: &Ui, response: &Response, size: Point) {

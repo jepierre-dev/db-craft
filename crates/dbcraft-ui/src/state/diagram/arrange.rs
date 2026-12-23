@@ -1,0 +1,72 @@
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+
+use dbcraft_diagram::{DiagramScene, Point};
+
+use super::source::{match_tables, DiagramSource, TableKey};
+
+/// Wakes up the UI from another thread.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A drawing and, for each of its tables, which one of the database it is.
+pub struct Arranged {
+    pub scene: DiagramScene,
+    pub keys: Vec<TableKey>,
+    /// The tables stay where they were, so the camera should too.
+    pub in_place: bool,
+}
+
+/// What the new drawing starts from.
+pub enum Start {
+    /// Automatic layout, except for these tables.
+    Fresh(Vec<(TableKey, Point)>),
+    /// The drawing in view, which only changes where the database did.
+    InPlace(Box<DiagramScene>, Vec<TableKey>),
+}
+
+/// Arranges some tables on another thread, which wakes up the UI at the end even if it panics.
+pub fn spawn(
+    source: Arc<DiagramSource>,
+    tables: Vec<usize>,
+    start: Start,
+    wake: Wake,
+) -> std::io::Result<Receiver<Arranged>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("dbcraft-diagram".into())
+        .spawn(move || {
+            let _wake = WakeOnDrop(wake);
+            // Moved here so that the channel closes before the UI wakes up.
+            let sender = sender;
+            let _ = sender.send(arrange(&source, &tables, start));
+        })?;
+    Ok(receiver)
+}
+
+fn arrange(source: &DiagramSource, tables: &[usize], start: Start) -> Arranged {
+    let graph = source.graph.subset(tables);
+    let keys: Vec<TableKey> = tables.iter().map(|&i| source.keys[i].clone()).collect();
+    let in_place = matches!(start, Start::InPlace(..));
+    let scene = match start {
+        Start::Fresh(saved) => {
+            let (known, corners): (Vec<_>, Vec<_>) = saved.into_iter().unzip();
+            let found = match_tables(&known, &keys);
+            let corners: Vec<_> = found.into_iter().map(|i| Some(corners[i?])).collect();
+            DiagramScene::build_at(graph, &corners)
+        }
+        Start::InPlace(scene, old) => scene.updated(graph, &match_tables(&old, &keys)),
+    };
+    Arranged {
+        scene,
+        keys,
+        in_place,
+    }
+}
+
+struct WakeOnDrop(Wake);
+
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}

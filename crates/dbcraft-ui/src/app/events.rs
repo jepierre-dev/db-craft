@@ -118,6 +118,11 @@ impl DbCraftApp {
                     }
                 }
             }
+            AppEvent::DiagramRead {
+                epoch,
+                read_id,
+                result,
+            } => self.finish_diagram_read(epoch, read_id, result),
             AppEvent::QueryFinished {
                 run_id,
                 result,

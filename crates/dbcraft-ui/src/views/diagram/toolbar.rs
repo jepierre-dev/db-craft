@@ -1,7 +1,7 @@
 use dbcraft_diagram::Point;
 use egui::{FontId, Id, Key, Margin, Modifiers, RichText, TextEdit, Ui};
 
-use super::{input, wake, Request};
+use super::{input, Request, BARS_HEIGHT};
 use crate::state::DiagramState;
 use crate::theme::{self, icons, Icon, Palette};
 use crate::views::count;
@@ -23,7 +23,7 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Re
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let canvas = Point::new(full.width(), full.height() - 38.0);
+                let canvas = Point::new(full.width(), full.height() - BARS_HEIGHT);
                 search(diagram, ui, p, canvas);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     request = actions(diagram, ui, p, canvas);
@@ -72,7 +72,7 @@ fn actions(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, canvas: Point) 
     let arrange = theme::ghost_button(ui, p, "Reordenar", None, ready && !diagram.is_arranging())
         .on_hover_text("Vuelve al orden automático y descarta las tablas movidas a mano");
     if arrange.clicked() {
-        diagram.rearrange(wake(ui.ctx()));
+        request = Some(Request::Rearrange);
     }
     let fit = theme::ghost_button(ui, p, "Ajustar", None, ready)
         .on_hover_text("Muestra el diagrama completo (0)");

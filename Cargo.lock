@@ -972,6 +972,7 @@ dependencies = [
 name = "dbcraft-ui"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "dbcraft-core",
  "dbcraft-diagram",

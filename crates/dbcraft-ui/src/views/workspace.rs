@@ -111,9 +111,9 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                         if let Some(diagram) = &app.diagram {
                             (show_diagram, close_diagram) = theme::underline_tab(
                                 ui,
-                                &diagram.title,
+                                &diagram.title(),
                                 in_diagram,
-                                false,
+                                diagram.reading.is_some(),
                                 true,
                                 p,
                             );
@@ -133,7 +133,7 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         });
 
     if close_diagram {
-        app.diagram = None;
+        app.close_diagram();
     } else if let (true, Some(diagram)) = (show_diagram, &mut app.diagram) {
         diagram.visible = true;
     }

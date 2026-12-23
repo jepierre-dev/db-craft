@@ -1,28 +1,32 @@
 use dbcraft_diagram::{to_mermaid, to_svg, SvgTheme};
 use egui::Color32;
 
-use super::Request;
 use crate::app::DbCraftApp;
 use crate::runtime::UiCommand;
 use crate::theme::Palette;
 
-pub fn run(app: &DbCraftApp, ctx: &egui::Context, p: &Palette, request: Request) {
-    let Some(diagram) = &app.diagram else {
-        return;
-    };
-    let Some(scene) = &diagram.scene else {
-        return;
-    };
-    let (extension, filter, content) = match request {
-        Request::SaveSvg => ("svg", "SVG", to_svg(scene, &svg_theme(p))),
-        Request::SaveMermaid => ("mmd", "Mermaid", to_mermaid(scene.graph())),
-        Request::CopyMermaid => {
-            ctx.copy_text(to_mermaid(scene.graph()));
-            return;
-        }
-    };
+pub fn save_svg(app: &DbCraftApp, p: &Palette) {
+    if let Some(scene) = app.diagram.as_ref().and_then(|d| d.scene.as_ref()) {
+        save(app, "svg", "SVG", to_svg(scene, &svg_theme(p)));
+    }
+}
+
+pub fn save_mermaid(app: &DbCraftApp) {
+    if let Some(scene) = app.diagram.as_ref().and_then(|d| d.scene.as_ref()) {
+        save(app, "mmd", "Mermaid", to_mermaid(scene.graph()));
+    }
+}
+
+pub fn copy_mermaid(app: &DbCraftApp, ctx: &egui::Context) {
+    if let Some(scene) = app.diagram.as_ref().and_then(|d| d.scene.as_ref()) {
+        ctx.copy_text(to_mermaid(scene.graph()));
+    }
+}
+
+fn save(app: &DbCraftApp, extension: &str, filter: &str, content: String) {
+    let title = app.diagram.as_ref().map(|d| d.title()).unwrap_or_default();
     let Some(path) = rfd::FileDialog::new()
-        .set_file_name(format!("{}.{extension}", file_stem(&diagram.title)))
+        .set_file_name(format!("{}.{extension}", file_stem(&title)))
         .add_filter(filter, &[extension])
         .save_file()
     else {

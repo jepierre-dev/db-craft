@@ -1,4 +1,5 @@
 mod connections;
+mod diagrams;
 mod events;
 mod queries;
 mod shortcuts;

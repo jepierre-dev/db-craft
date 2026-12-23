@@ -174,6 +174,7 @@ impl DbCraftApp {
     }
 
     pub(super) fn reset_explorer(&mut self) {
+        self.abandon_diagram_read();
         self.root_nodes.clear();
         self.children_cache.clear();
         self.loading_nodes.clear();

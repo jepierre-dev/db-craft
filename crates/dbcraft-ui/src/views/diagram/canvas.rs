@@ -2,8 +2,8 @@ use dbcraft_diagram::{metrics, DiagramScene, Point};
 use egui::{Color32, Mesh, Rect, Sense, Shape, Ui, Vec2};
 
 use super::look::{Detail, Look};
-use super::{cards, input, links, minimap};
-use crate::state::{Camera, DiagramState};
+use super::{cards, input, links, minimap, Request};
+use crate::state::{Camera, DiagramState, DiagramView};
 use crate::theme::Palette;
 
 /// What stands out because of the selected table.
@@ -53,7 +53,7 @@ impl Highlight {
     }
 }
 
-pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) {
+pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) -> Option<Request> {
     let size = Point::new(rect.width(), rect.height());
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
     response.widget_info(|| {
@@ -66,15 +66,13 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
             diagram.stop_flight();
         }
     }
-    input::handle(diagram, ui, &response, rect);
+    let moved = input::handle(diagram, ui, &response, rect).map(Request::Moved);
     let now = ui.input(|i| i.time);
     if diagram.advance_flight(now, size) {
         ui.ctx().request_repaint();
     }
 
-    let Some(scene) = &diagram.scene else {
-        return;
-    };
+    let scene = diagram.scene.as_ref()?;
     let look = Look::new(p, diagram.camera, rect.min);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, p.bg_canvas);
@@ -100,10 +98,33 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
         cards::paint_all(ui, &painter, &look, scene, &highlight, &tables);
     }
 
-    minimap::render(diagram, ui, p, rect);
-    if diagram.drag.is_none() {
+    if diagram.minimap {
+        minimap::render(diagram, ui, p, rect);
+    }
+    let request = context_menu(diagram, &response).or(moved);
+    if diagram.drag.is_none() && !response.context_menu_opened() {
         show_tooltip(diagram, response, rect);
     }
+    request
+}
+
+fn context_menu(diagram: &mut DiagramState, response: &egui::Response) -> Option<Request> {
+    let mut request = None;
+    let key = diagram.menu_table.and_then(|table| diagram.key(table))?;
+    response.context_menu(|ui| {
+        if ui.button("Ver esta tabla y sus vecinas").clicked() {
+            request = Some(Request::SetView(DiagramView::Around {
+                table: key.clone(),
+                levels: 1,
+            }));
+            ui.close_menu();
+        }
+        if ui.button("Copiar nombre").clicked() {
+            ui.ctx().copy_text(key.name.clone());
+            ui.close_menu();
+        }
+    });
+    request
 }
 
 /// Faint grid of dots that moves with the diagram, so panning over an empty area is noticeable.

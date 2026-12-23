@@ -1,11 +1,11 @@
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use dbcraft_diagram::{sample, Point};
+use dbcraft_diagram::{sample, DiagramGraph, Point};
 use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, RawInput, Vec2};
 
 use super::*;
-use crate::state::Camera;
+use crate::state::{Camera, DiagramSource};
 use crate::theme::ThemeMode;
 
 /// The view in a window without a screen.
@@ -14,6 +14,7 @@ struct Window {
     diagram: DiagramState,
     size: Vec2,
     time: f64,
+    requests: Vec<Request>,
 }
 
 impl Window {
@@ -22,15 +23,19 @@ impl Window {
         theme::fonts::install_fonts(&ctx);
         theme::apply_theme(&ctx, ThemeMode::Dark);
         let (sender, receiver) = mpsc::channel();
-        let diagram = DiagramState::open("Prueba", graph, move || {
+        let wake = Arc::new(move || {
             let _ = sender.send(());
         });
+        let mut diagram = DiagramState::new("Prueba", DiagramView::All, wake);
+        diagram.receive(DiagramSource::from_graph(graph));
+        diagram.draw(Vec::new(), true);
         receiver.recv().unwrap();
         let mut window = Self {
             ctx,
             diagram,
             size,
             time: 0.0,
+            requests: Vec::new(),
         };
         for _ in 0..3 {
             window.frame(Vec::new());
@@ -52,7 +57,8 @@ impl Window {
                 .frame(egui::Frame::new())
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    render(&mut self.diagram, ui, &p);
+                    let request = render(&mut self.diagram, ui, &p, true);
+                    self.requests.extend(request);
                 });
         })
     }
@@ -86,8 +92,7 @@ impl Window {
     }
 
     fn canvas_height(&self) -> f32 {
-        // The bar has a fixed height: a 26-point button, its margins and a line.
-        self.size.y - 35.0
+        self.size.y - BARS_HEIGHT
     }
 }
 
@@ -114,6 +119,8 @@ fn dragging_a_table_moves_only_that_table() {
     assert!((after.min.y - before.min.y - 40.0 / camera.zoom).abs() < 0.5);
     assert_eq!(window.table(1), other);
     assert_eq!(window.diagram.camera, camera);
+    // Once, when it is dropped: that is when it is worth saving.
+    assert_eq!(window.requests, [Request::Moved(0)]);
 }
 
 #[test]
@@ -156,6 +163,58 @@ fn the_search_never_covers_the_buttons() {
     assert!(
         field.right() + 7.0 <= button.x - 7.0,
         "{field:?} {button:?}"
+    );
+}
+
+/// Texts on the screen.
+fn texts(window: &mut Window) -> Vec<String> {
+    let output = window.frame(Vec::new());
+    let texts = output.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+#[test]
+fn a_database_with_too_many_tables_offers_a_part_and_can_be_drawn_anyway() {
+    let mut window = Window::new(sample::synthetic(301, 400), vec2(1_200.0, 800.0));
+    assert!(window.diagram.scene.is_some(), "the user can insist");
+    window.diagram.draw(Vec::new(), false);
+    let shown = texts(&mut window);
+    assert!(shown
+        .iter()
+        .any(|t| t == "Este diagrama tendría 301 tablas"));
+    assert!(shown.iter().any(|t| t == "Dibujar las 301"));
+}
+
+#[test]
+fn what_is_not_drawn_is_said_on_the_screen() {
+    use dbcraft_core::domain::schema::SchemaModel;
+    use dbcraft_core::domain::schema::{ObjectId, OpaqueKind, OpaqueObject, QualifiedName};
+
+    let mut model = SchemaModel::empty(dbcraft_core::EngineKind::Sqlite);
+    model.opaque = ["a", "b"]
+        .map(|name| OpaqueObject {
+            id: ObjectId::from_name(name),
+            kind: OpaqueKind::View,
+            name: QualifiedName::new("main", name),
+            parent: None,
+            definition: None,
+        })
+        .into();
+    // Even with nothing at all to draw.
+    let mut window = Window::new(DiagramGraph::default(), vec2(1_200.0, 800.0));
+    assert!(!texts(&mut window).iter().any(|t| t.contains("sin dibujar")));
+    window.diagram.receive(DiagramSource::from_model(&model));
+    window.diagram.draw(Vec::new(), false);
+    while window.diagram.is_arranging() {
+        window.frame(Vec::new());
+    }
+    let shown = texts(&mut window);
+    assert!(
+        shown.iter().any(|t| t == "2 objetos sin dibujar"),
+        "{shown:?}"
     );
 }
 
