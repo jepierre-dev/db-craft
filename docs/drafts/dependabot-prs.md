@@ -18,7 +18,7 @@
 
 ## A tener en cuenta
 
-- **La CI en verde no prueba los #1, #5 y #7**: solo cambian `release.yml`, que se ejecuta al publicar una versión. Conviene estrenarlos con la `v0.2.0-rc.1` que propone [release-0.2.0.md](./release-0.2.0.md).
+- **La CI en verde no prueba los #1, #5 y #7**: solo cambian `release.yml`, que se ejecuta al ensayar o publicar una versión. Con el ensayo de [release-0.2.0.md](./release-0.2.0.md) se prueban #1 y #7 sin publicar nada. El #5 solo se ejecuta al publicar de verdad.
 - Las Actions están fijadas por hash. En los cuatro PR, el hash propuesto coincide con el de la etiqueta oficial.
 - La migración de egui es la más valiosa: elimina `quick-xml` 0.30, que tiene dos vulnerabilidades conocidas (RUSTSEC-2026-0194 y 0195). Hoy solo se usa al compilar y probar en Linux. El usuario aprobó las excepciones de `deny.toml`; al terminar la migración hay que borrar esas dos.
 - Las alertas de vulnerabilidades de Dependabot ya están activadas. Al revisarlo no había ninguna abierta, pero se acababan de activar: conviene volver a mirar. Las actualizaciones automáticas de seguridad siguen desactivadas, así que una alerta no abrirá un PR por sí sola.

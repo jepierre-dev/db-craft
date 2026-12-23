@@ -136,4 +136,5 @@ Error messages and interface texts are in Spanish; code and comments, in English
 DB Craft follows strict **Semantic Versioning (SemVer)**:
 - `0.x.y` — progressive pre-releases while stabilizing core features and drivers.
 - `vX.Y.Z` tags automatically run tests, build release binaries for Windows, Linux, and macOS, generate `SHA256SUMS.txt`, and publish a GitHub Release.
+- To rehearse a release, run the **Release** workflow by hand: it builds and checks the same packages, but never publishes them.
 - Before tagging a release, update `version` in the root `Cargo.toml` and add an entry in `CHANGELOG.md`.

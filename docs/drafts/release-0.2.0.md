@@ -24,21 +24,33 @@
 
 ## 3. Ensayar los paquetes
 
-`release.yml` solo se ejecuta con una etiqueta, así que la CI normal no lo prueba. Hay dos opciones, y decide el usuario:
+El ensayo sustituye a una versión preliminar pública. Hace lo mismo que la publicación, salvo publicar: los paquetes quedan como artefactos de la ejecución y se borran a los 3 días. En un repositorio público, cualquiera con cuenta de GitHub puede descargarlos mientras tanto.
 
-- **Publicar antes una `v0.2.0-rc.1`** (recomendado). Prueba el proceso completo, también las Actions actualizadas, pero es visible para todos. La versión de `Cargo.toml` y `Cargo.lock` debe ser `0.2.0-rc.1`, y volver a `0.2.0` después.
-- **Publicar directamente** y revisar los paquetes a continuación. Si algo falla, se publica una 0.2.1: una etiqueta publicada no se mueve.
+En GitHub, **Actions → Release → Run workflow**, o bien:
 
-En cada paquete:
+```bash
+gh workflow run release.yml --ref main
+```
 
-| Paquete | Comprobación |
-|---|---|
-| `dbcraft-v0.2.0-windows-x86_64.zip` | Abre en Windows sin herramientas de desarrollo |
-| `dbcraft-v0.2.0-linux-x86_64.tar.gz` | Abre en Linux y guarda una contraseña en el llavero |
-| `dbcraft-v0.2.0-macos-aarch64.tar.gz` | Abre en un Mac con Apple silicon |
+GitHub solo ofrece el botón cuando `release.yml` ya está en `main`. El ensayo nunca publica, ni siquiera eligiendo una etiqueta: el job `Publish GitHub Release` debe aparecer como omitido.
 
-- [ ] Los tres conectan con SQLite y con PostgreSQL, ejecutan una consulta y exportan el resultado.
-- [ ] Los tres incluyen `README.md`, `CHANGELOG.md`, `LICENSE-MIT`, `LICENSE-APACHE` y, en `licenses/`, `Inter-OFL.txt` y `JetBrainsMono-OFL.txt`.
+- [ ] El ensayo termina en verde en el commit exacto que se va a etiquetar.
+- [ ] Leído el resumen de la ejecución: cada **NOT TESTED** queda anotado aquí y se prueba a mano o se menciona en las notas de la versión.
+
+Qué comprueba el workflow en una máquina limpia de cada sistema:
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Coincide con `SHA256SUMS.txt` | Sí | Sí | Sí |
+| Contiene ejecutable, licencias y `CHANGELOG.md` | Sí | Sí | Sí |
+| El ejecutable arranca | Sí, si la máquina tiene OpenGL | Sí, con pantalla virtual | Sí, si la máquina tiene OpenGL |
+| La ventana es visible | Sí, si la máquina tiene OpenGL | Sí | No se puede comprobar |
+
+Lo que queda para una persona, con los paquetes del ensayo:
+
+- [ ] Conectar con SQLite y con PostgreSQL, ejecutar una consulta, exportar el resultado y guardar una contraseña en el llavero.
+- [ ] Abrir la app en un Windows recién instalado. **Pendiente conocido:** el ejecutable de la 0.1.0 necesita `VCRUNTIME140.dll`, que no viene con Windows. El workflow lo avisa.
+- [ ] Ver los avisos de SmartScreen y Gatekeeper al abrir una descarga real sin firmar.
 - [ ] Si falta un equipo para probar alguno, las notas de la versión lo dicen.
 
 ## 4. Publicar (solo con autorización)
@@ -49,7 +61,7 @@ git tag -a v0.2.0 -m "DB Craft v0.2.0"
 git push origin v0.2.0
 ```
 
-`release.yml` rechaza la etiqueta si no coincide con `Cargo.toml`. Mientras la versión empiece por `0.`, GitHub la marca como preliminar.
+`release.yml` rechaza la etiqueta si no coincide con `Cargo.toml`, y repite todas las comprobaciones del ensayo antes de publicar. Mientras la versión empiece por `0.`, GitHub la marca como preliminar.
 
 ## 5. Después
 
