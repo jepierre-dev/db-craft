@@ -913,6 +913,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcraft-diagram"
+version = "0.1.0"
+
+[[package]]
 name = "dbcraft-postgres"
 version = "0.1.0"
 dependencies = [
@@ -961,6 +965,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dbcraft-core",
+ "dbcraft-diagram",
  "dbcraft-postgres",
  "dbcraft-sqlite",
  "dbcraft-storage",
