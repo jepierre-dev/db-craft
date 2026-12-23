@@ -8,7 +8,7 @@ use dbcraft_core::{
 };
 use uuid::Uuid;
 
-use crate::runtime::sessions::Sessions;
+use crate::runtime::sessions::{Sessions, Turn};
 use crate::runtime::worker::Emitter;
 use crate::runtime::{AppEvent, CopyFormat, Epoch};
 use crate::state::{Level, SummaryKey};
@@ -19,19 +19,23 @@ const MAX_CLIPBOARD: usize = 64 * 1024 * 1024;
 /// Reads the next page of a result.
 pub(super) async fn fetch_more(
     sessions: &Sessions,
+    turn: &Turn,
     epoch: Epoch,
     tab_id: Uuid,
     read_id: u64,
     max_rows: usize,
-) -> (Result<RowPage, DbError>, TxState) {
+) -> (Result<RowPage, DbError>, Option<TxState>) {
     let session = match sessions.for_tab(epoch, tab_id).await {
         Ok(session) => session,
-        Err(err) => return (Err(err), TxState::Idle),
+        Err(err) => return (Err(err), Some(TxState::Idle)),
     };
-    let (result, tx_state) = {
-        let mut session = session.lock().await;
-        let result = session.fetch_more(read_id, max_rows).await;
-        (result, session.tx_state())
+    let (result, tx_state) = match turn.take(&session).await {
+        Ok(mut session) => {
+            let result = session.fetch_more(read_id, max_rows).await;
+            let _ = turn.leave().await;
+            (result, Some(session.tx_state()))
+        }
+        Err(err) => (Err(err), None),
     };
     if matches!(result, Err(DbError::Connection(_))) {
         sessions.discard_tab(epoch, tab_id).await;

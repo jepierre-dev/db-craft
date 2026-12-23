@@ -84,7 +84,7 @@ impl DbCraftApp {
         tab_id: Uuid,
         request: u64,
         result: Result<RowPage, DbError>,
-        tx_state: TxState,
+        tx_state: Option<TxState>,
     ) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
@@ -92,7 +92,9 @@ impl DbCraftApp {
         if tab.view.paging.request != Some(request) {
             return;
         }
-        tab.tx_state = tx_state;
+        if let Some(tx_state) = tx_state {
+            tab.tx_state = tx_state;
+        }
         match result {
             Ok(page) => {
                 tab.view.paging.wait(page.more);
