@@ -6,6 +6,7 @@ use dbcraft_core::EngineKind;
 use dbcraft_schema::rename_table;
 
 use super::keys::describe_lost_key;
+use super::sequences::drop_owned;
 use super::{find, Outcome};
 use crate::design::Applied;
 use crate::names::constraint_name;
@@ -90,6 +91,7 @@ pub fn drop(model: &mut SchemaModel, table: &ObjectId) -> Outcome {
             !points_here
         });
     }
+    drop_owned(model, &gone.name, None);
     // Triggers, policies and settings go away with their table.
     model.opaque.retain(|object| {
         let is_own = object.parent.as_ref() == Some(&gone.name);

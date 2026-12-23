@@ -6,6 +6,7 @@ mod find;
 mod foreign_keys;
 mod indexes;
 mod keys;
+mod sequences;
 mod tables;
 
 use dbcraft_core::domain::schema::{ObjectId, SchemaModel};

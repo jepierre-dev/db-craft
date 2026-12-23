@@ -5,6 +5,7 @@ use dbcraft_core::EngineKind;
 use dbcraft_schema::rename_column;
 
 use super::keys::{describe, describe_lost_key};
+use super::sequences::drop_owned;
 use super::tables::new_column;
 use super::{find, Outcome};
 use crate::design::Applied;
@@ -132,6 +133,7 @@ pub fn drop(model: &mut SchemaModel, column: &ObjectId) -> Outcome {
     drop_own(table, &name, &mut effects);
 
     let owner = table.name.clone();
+    drop_owned(model, &owner, Some(&name));
     for other in &mut model.tables {
         let other_name = other.name.name.clone();
         other.constraints.retain(|c| {

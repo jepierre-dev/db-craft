@@ -44,6 +44,53 @@ fn dropping_a_table_takes_its_triggers_and_the_keys_that_point_to_it() {
     assert_eq!(applied.effects, ["Se elimina el trigger «avisar»"]);
 }
 
+/// `public.clientes_id_seq`, tied to `clientes.id` the way the engine writes it.
+fn with_sequence() -> Design {
+    let mut model = shop(Postgres);
+    let object = |kind, name: &str, parent, definition: &str| OpaqueObject {
+        id: id(name),
+        kind,
+        name: named(Postgres, name),
+        parent,
+        definition: Some(definition.to_string()),
+    };
+    let sequence = "clientes_id_seq";
+    let tie = "ALTER SEQUENCE public.clientes_id_seq OWNED BY public.clientes.id";
+    let owner = Some(named(Postgres, "clientes"));
+    model.opaque.extend([
+        object(OpaqueKind::Sequence, sequence, None, "CREATE SEQUENCE x"),
+        object(OpaqueKind::Setting, "clientes_id_seq OWNED BY", owner, tie),
+        object(OpaqueKind::Sequence, "suelta", None, "CREATE SEQUENCE y"),
+    ]);
+    Design::new(model)
+}
+
+#[test]
+fn the_sequence_of_a_serial_goes_away_with_its_table_or_its_column() {
+    let sequences = |design: &Design| -> Vec<String> {
+        let opaque = design.current().opaque.iter();
+        let found = opaque.filter(|o| o.name.name.contains("_seq") || o.name.name == "suelta");
+        found.map(|o| o.name.name.clone()).collect()
+    };
+    for edit in [
+        Edit::DropTable(id("clientes")),
+        Edit::DropColumn(id("clientes/id")),
+    ] {
+        let mut design = with_sequence();
+        design.apply(&edit).unwrap();
+        assert_eq!(sequences(&design), ["suelta"], "{edit:?}");
+        design.undo();
+        assert_eq!(sequences(&design).len(), 3);
+    }
+    let mut design = with_sequence();
+    let other = design.current().tables.iter();
+    let other = other.flat_map(|t| &t.columns);
+    let other = other.filter(|c| c.name != "id").map(|c| c.id.clone());
+    let other = other.last().unwrap();
+    design.apply(&Edit::DropColumn(other)).unwrap();
+    assert_eq!(sequences(&design).len(), 3);
+}
+
 #[test]
 fn dropping_a_column_takes_the_keys_and_indexes_that_use_it() {
     let mut design = design(Postgres);
