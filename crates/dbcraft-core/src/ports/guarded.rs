@@ -5,6 +5,7 @@ use async_trait::async_trait;
 
 use crate::domain::{ConnectionConfig, DbError, DbValue, EngineKind};
 use crate::ports::session::CancelHandle;
+use crate::ports::tunnel::StreamConnector;
 
 /// Bounds the engine side enforces while it reads, so an excessive result is never materialized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,17 @@ pub trait GuardedDriver: Send + Sync {
         &self,
         config: &ConnectionConfig,
     ) -> Result<Box<dyn GuardedSession>, DbError>;
+
+    /// The same, going through `tunnel` and never directly.
+    async fn open_guarded_through(
+        &self,
+        _config: &ConnectionConfig,
+        _tunnel: Arc<dyn StreamConnector>,
+    ) -> Result<Box<dyn GuardedSession>, DbError> {
+        Err(DbError::UnsupportedOperation(
+            "este motor no admite túneles SSH".to_string(),
+        ))
+    }
 }
 
 /// A connection that serves a single statement, so nothing a query changes in its session can

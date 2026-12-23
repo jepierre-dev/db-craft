@@ -18,6 +18,9 @@ use uuid::Uuid;
 pub const ENDLESS: &str =
     "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
 
+/// The one the SSH server of the tests accepts.
+pub const SSH_PASSWORD: &str = "clave-secreta";
+
 pub struct Folder(pub PathBuf);
 
 impl Folder {
@@ -69,6 +72,7 @@ impl Client {
         let mut process = Command::new(program)
             .env("DBCRAFT_DATA_DIR", &folder.0)
             .env("DBCRAFT_TEST_PASSWORD", password)
+            .env("DBCRAFT_TEST_SSH_PASSWORD", SSH_PASSWORD)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

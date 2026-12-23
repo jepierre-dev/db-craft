@@ -1,4 +1,7 @@
-# Túneles SSH: cómo encajan las piezas
+# Túneles SSH
+
+Una conexión a PostgreSQL puede pasar por un servidor SSH. El túnel no abre ningún puerto en este
+equipo: ningún otro programa puede aprovecharlo.
 
 ## Qué hace cada crate
 
@@ -8,11 +11,26 @@
 - `dbcraft-ssh`: `SshTunnels` implementa `TunnelProvider`. Las sesiones con los mismos ajustes
   comparten un túnel, que se cierra con la última. «Probar conexión» abre siempre uno nuevo, para
   comprobar de verdad el secreto.
+- `dbcraft-mcp`: usa los mismos túneles sin poder preguntar nada. Ver [MCP.md](./MCP.md).
 - `dbcraft-postgres`: conecta y cancela por el mismo túnel, con TLS verificado contra el nombre
   real de la base, nunca contra `localhost`. `route.rs` contiene toda la diferencia entre ir
   directo y por el túnel.
 - `dbcraft-storage`: guarda los ajustes en `connections.ssh_config`, los secretos en el almacén
   del sistema y los servidores aceptados en `ssh_host_keys`.
+
+## En qué servidores se confía
+
+Hay dos listas: las huellas aceptadas en DB Craft y el `known_hosts` del usuario, que solo se lee.
+Decide `HostTrust`, igual para la aplicación y para el servidor MCP:
+
+| Qué dicen las listas | Resultado |
+|---|---|
+| Ninguna conoce el servidor | Se pregunta. Sin nadie a quien preguntar, se rechaza |
+| Todas las que lo conocen tienen esa clave | Se conecta |
+| Alguna tiene otra clave, aunque la otra lista tenga esta | Se rechaza |
+| La clave está marcada como revocada en `known_hosts` | Se rechaza |
+
+El secreto solo se envía después de esta comprobación.
 
 ## La interfaz
 
@@ -37,8 +55,11 @@ Reglas que no se pueden perder:
   escribe en `known_hosts`: si la huella antigua está ahí, la borra el usuario.
 - Tras un corte no se repite ninguna consulta. La conexión figura como perdida hasta que otra
   acción llegue a la base; esa acción abre un túnel nuevo.
+- Si el corte llega al aplicar un diseño, se dice qué quedó aplicado o que no se sabe, y se pide
+  volver a leer la base. Nunca se afirma sin saberlo que se aplicó o que se descartó.
 - Para comparar destinos se usa `ConnectionConfig::same_destination`: el mismo `localhost` a
-  través de otro servidor SSH es otra base.
+  través de otro servidor SSH es otra base. Con otro destino se
+  descarta el esquema en memoria, y un diseño sin aplicar no se puede aplicar.
 
 ## Límites
 

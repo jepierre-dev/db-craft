@@ -118,17 +118,19 @@ impl ConnectionConfig {
     }
 
     /// Whether both lead to the same database. `localhost` is another computer at the other end
-    /// of a tunnel, so the SSH server counts too. How the user logs in does not.
+    /// of a tunnel, so the SSH server counts too. How the user logs in does not, nor does a
+    /// password in the URL: moving it to the vault leaves the database where it was.
     pub fn same_destination(&self, other: &Self) -> bool {
         let ssh_server = |c: &Self| {
             let ssh = c.ssh.as_ref()?;
             Some((ssh.host.trim().to_lowercase(), ssh.port))
         };
+        let url = |c: &Self| c.url.as_deref().map(|url| split_url_password(url).0);
         self.engine == other.engine
             && self.host == other.host
             && self.port == other.port
             && self.database == other.database
-            && self.url == other.url
+            && url(self) == url(other)
             && ssh_server(self) == ssh_server(other)
     }
 
@@ -263,5 +265,14 @@ mod tests {
         let mut other = direct.clone();
         other.database = "otra".to_string();
         assert!(!direct.same_destination(&other));
+    }
+
+    #[test]
+    fn moving_the_password_out_of_the_url_keeps_the_destination() {
+        let old = with_url("postgres://ana:clave@db/app");
+        let mut moved = old.clone();
+        assert!(moved.move_url_password_to_secret());
+        assert!(old.same_destination(&moved) && moved.same_destination(&old));
+        assert!(!moved.same_destination(&with_url("postgres://ana:clave@otro/app")));
     }
 }

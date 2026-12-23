@@ -1088,14 +1088,18 @@ version = "0.2.0"
 name = "dbcraft-mcp"
 version = "0.2.0"
 dependencies = [
+ "aws-lc-rs",
  "dbcraft-core",
  "dbcraft-diagram",
  "dbcraft-postgres",
  "dbcraft-schema",
  "dbcraft-schema-diagram",
  "dbcraft-sqlite",
+ "dbcraft-ssh",
  "dbcraft-storage",
+ "futures-util",
  "rusqlite",
+ "russh",
  "serde",
  "serde_json",
  "thiserror 2.0.24",

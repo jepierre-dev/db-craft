@@ -205,7 +205,9 @@ mod tests {
         Connection::open(&path)
             .unwrap()
             .execute_batch(
-                "ALTER TABLE connections DROP COLUMN ssh_config; DROP TABLE ssh_host_keys;",
+                "DROP TRIGGER agent_access_forget_confirmation_of_tunnel;
+                 ALTER TABLE connections DROP COLUMN ssh_config;
+                 DROP TABLE ssh_host_keys;",
             )
             .unwrap();
 

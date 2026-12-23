@@ -8,7 +8,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use dbcraft_core::{
     split_statements, CancelHandle, ConnectionConfig, DbError, EngineKind, GuardedAction,
-    GuardedDriver, GuardedRequest, GuardedRows, GuardedSession, ReadLimits, Truncation,
+    GuardedDriver, GuardedRequest, GuardedRows, GuardedSession, ReadLimits, StreamConnector,
+    Truncation,
 };
 use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
@@ -48,16 +49,31 @@ impl GuardedDriver for PostgresDriver {
         &self,
         config: &ConnectionConfig,
     ) -> Result<Box<dyn GuardedSession>, DbError> {
-        let mut config = config.clone();
-        config.read_only = true;
-        let (client, conn_task, _, route) = connect_client(&config, None).await?;
-        let cancel = Arc::new(PostgresCancelHandle::new(&client, route));
-        Ok(Box::new(GuardedPostgres {
-            client,
-            conn_task,
-            cancel,
-        }))
+        open(config, None).await
     }
+
+    async fn open_guarded_through(
+        &self,
+        config: &ConnectionConfig,
+        tunnel: Arc<dyn StreamConnector>,
+    ) -> Result<Box<dyn GuardedSession>, DbError> {
+        open(config, Some(tunnel)).await
+    }
+}
+
+async fn open(
+    config: &ConnectionConfig,
+    tunnel: Option<Arc<dyn StreamConnector>>,
+) -> Result<Box<dyn GuardedSession>, DbError> {
+    let mut config = config.clone();
+    config.read_only = true;
+    let (client, conn_task, _, route) = connect_client(&config, tunnel).await?;
+    let cancel = Arc::new(PostgresCancelHandle::new(&client, route));
+    Ok(Box::new(GuardedPostgres {
+        client,
+        conn_task,
+        cancel,
+    }))
 }
 
 #[async_trait]

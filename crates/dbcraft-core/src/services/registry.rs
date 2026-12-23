@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::domain::{ConnectionConfig, DbError, EngineCapabilities, EngineKind, ServerInfo};
-use crate::ports::{DatabaseDriver, DatabaseSession, TunnelProvider};
+use crate::ports::{DatabaseDriver, DatabaseSession, StreamConnector, TunnelProvider};
 
 /// Multi-engine registry mapping `EngineKind` to its concrete `DatabaseDriver` adapter.
 #[derive(Default, Clone)]
@@ -54,12 +54,23 @@ impl DriverRegistry {
         config: &ConnectionConfig,
     ) -> Result<Box<dyn DatabaseSession>, DbError> {
         let driver = self.driver(config)?;
+        match self.tunnel(config).await? {
+            Some(tunnel) => driver.open_session_through(config, tunnel).await,
+            None => driver.open_session(config).await,
+        }
+    }
+
+    /// The way to the database, shared with its other sessions. `None` only if the connection
+    /// has no tunnel: whoever gets it must not connect directly in any other case.
+    pub async fn tunnel(
+        &self,
+        config: &ConnectionConfig,
+    ) -> Result<Option<Arc<dyn StreamConnector>>, DbError> {
         let Some(ssh) = &config.ssh else {
-            return driver.open_session(config).await;
+            return Ok(None);
         };
         let secret = config.ssh_secret.as_deref();
-        let tunnel = self.tunnels()?.shared(ssh, secret).await?;
-        driver.open_session_through(config, tunnel).await
+        Ok(Some(self.tunnels()?.shared(ssh, secret).await?))
     }
 
     fn driver(&self, config: &ConnectionConfig) -> Result<&Arc<dyn DatabaseDriver>, DbError> {

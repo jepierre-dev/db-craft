@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::schema_session::SchemaSession;
 use dbcraft_core::{
     ConnectionConfig, DatabaseDriver, DbError, DriverRegistry, EngineKind, GuardedDriver,
-    GuardedSession,
+    GuardedSession, TunnelProvider,
 };
 
 /// The drivers, registered by `main`. The rest of the crate does not know any of them.
@@ -24,6 +24,11 @@ impl Engines {
         self.registry.register(driver);
     }
 
+    /// Without them, the connections that need an SSH tunnel fail: they never go direct.
+    pub fn set_tunnels(&mut self, tunnels: Arc<dyn TunnelProvider>) {
+        self.registry.set_tunnels(tunnels);
+    }
+
     /// Only for reading the structure, with statements written by DB Craft.
     pub(crate) async fn open_for_schema(
         &self,
@@ -41,6 +46,9 @@ impl Engines {
             .guarded
             .get(&config.engine)
             .ok_or_else(|| DbError::UnsupportedEngine(config.engine.to_string()))?;
-        driver.open_guarded(config).await
+        match self.registry.tunnel(config).await? {
+            Some(tunnel) => driver.open_guarded_through(config, tunnel).await,
+            None => driver.open_guarded(config).await,
+        }
     }
 }

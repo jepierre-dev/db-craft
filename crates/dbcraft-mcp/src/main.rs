@@ -3,9 +3,10 @@
 use std::io::{self, BufReader};
 use std::process::ExitCode;
 
-use dbcraft_mcp::{serve, Engines, Limits, Server};
+use dbcraft_mcp::{serve, tunnels, Engines, Limits, Server};
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
+use dbcraft_ssh::default_known_hosts;
 use dbcraft_storage::AppStore;
 
 fn main() -> ExitCode {
@@ -39,6 +40,7 @@ fn main() -> ExitCode {
     let mut engines = Engines::default();
     engines.register(SqliteDriver::new());
     engines.register(PostgresDriver::new());
+    engines.set_tunnels(tunnels(&store, default_known_hosts()));
     let server = Server::new(store, engines, Limits::default());
 
     // One thread is enough: it only waits for databases.

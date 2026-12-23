@@ -28,7 +28,7 @@ impl HostTrust {
                 known_hosts::read(path, &host, port, &mut keys)?;
             }
             if let Some(store) = &sources.store {
-                keys.trusted.extend(store.trusted(&host, port)?);
+                keys.saved.extend(store.trusted(&host, port)?);
             }
             Ok(keys)
         })
@@ -41,28 +41,36 @@ impl HostTrust {
 /// What is already known about one server.
 #[derive(Debug, Default)]
 pub(crate) struct KnownKeys {
+    /// In `known_hosts`, which may have several keys of the same server.
     pub trusted: Vec<HostFingerprint>,
     pub revoked: Vec<HostFingerprint>,
+    /// Accepted by the user in the app.
+    pub saved: Vec<HostFingerprint>,
 }
 
 impl KnownKeys {
+    /// Every list that knows the server has to agree: when they contradict each other, one of
+    /// them is right to distrust it.
     pub fn check(&self, host: &str, port: u16, key: &PublicKey) -> Result<(), SshError> {
         let received = fingerprint(key);
         let host = host.to_string();
+        let lists = [&self.trusted, &self.saved];
+        let against = lists.into_iter().filter(|list| !list.contains(&received));
+        let against: Vec<_> = against.flatten().cloned().collect();
         if self.revoked.contains(&received) {
             Err(SshError::HostKeyRevoked {
                 host,
                 port,
                 received,
             })
-        } else if self.trusted.contains(&received) {
-            Ok(())
-        } else if self.trusted.is_empty() {
+        } else if self.trusted.is_empty() && self.saved.is_empty() {
             Err(SshError::UnknownHost {
                 host,
                 port,
                 fingerprint: received,
             })
+        } else if against.is_empty() {
+            Ok(())
         } else {
             // Also when only the key type differs. The known types are requested first, so the
             // real server would have shown the known key; an impostor would choose another type
@@ -71,7 +79,7 @@ impl KnownKeys {
                 host,
                 port,
                 received,
-                known: self.trusted.clone(),
+                known: against,
             })
         }
     }
@@ -91,7 +99,8 @@ impl KnownKeys {
         // Stable: the order above decides between equals.
         algorithms.sort_by_key(|algorithm| {
             let name = key_type(algorithm);
-            !self.trusted.iter().any(|known| known.algorithm == name)
+            let mut known = self.trusted.iter().chain(&self.saved);
+            !known.any(|known| known.algorithm == name)
         });
         algorithms
     }
@@ -122,7 +131,7 @@ mod tests {
                 algorithm: algorithm.into(),
                 sha256: "SHA256:otra".into(),
             }],
-            revoked: Vec::new(),
+            ..KnownKeys::default()
         }
     }
 
@@ -153,5 +162,36 @@ mod tests {
         keys.revoked.push(fingerprint(&key));
         let result = keys.check("bastion", 22, &key);
         assert!(matches!(result, Err(SshError::HostKeyRevoked { .. })));
+    }
+
+    #[test]
+    fn when_the_lists_contradict_each_other_the_server_is_rejected() {
+        let key = "ssh-ed25519 \
+                   AAAAC3NzaC1lZDI1NTE5AAAAIB9dG4kjRhQTtWTVzd2t27+t0DEHBPW7iOD23TUiYLio"
+            .parse()
+            .unwrap();
+        let (good, other) = (vec![fingerprint(&key)], known("ssh-ed25519").trusted);
+        for (trusted, saved) in [(&good, &other), (&other, &good), (&other, &other)] {
+            let keys = KnownKeys {
+                trusted: trusted.clone(),
+                saved: saved.clone(),
+                ..KnownKeys::default()
+            };
+            match keys.check("bastion", 22, &key) {
+                Err(SshError::HostKeyChanged { known, .. }) => {
+                    assert!(!known.contains(&good[0]), "{known:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let empty = Vec::new();
+        for (trusted, saved) in [(&good, &good), (&good, &empty), (&empty, &good)] {
+            let keys = KnownKeys {
+                trusted: trusted.clone(),
+                saved: saved.clone(),
+                ..KnownKeys::default()
+            };
+            assert_eq!(keys.check("bastion", 22, &key), Ok(()));
+        }
     }
 }

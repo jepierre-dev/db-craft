@@ -12,9 +12,12 @@ mod protocol;
 mod reply;
 mod schema_session;
 mod server;
+mod ssh_errors;
 mod supervise;
 mod tools;
+mod tunnels;
 
 pub use engines::Engines;
 pub use limits::Limits;
 pub use server::{serve, Server};
+pub use tunnels::tunnels;
