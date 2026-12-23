@@ -143,8 +143,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
         }
         UiCommand::CancelDiagramRead { read_id } => sessions.cancel_schema_read(read_id).await,
         UiCommand::Design(command) => {
-            let emit = |event| out.emit(AppEvent::Design(event));
-            crate::runtime::design::handle(command, &sessions, &emit).await;
+            crate::runtime::design::handle(command, &sessions, &out).await;
         }
         UiCommand::SaveDiagram { path, content } => {
             let display = path.display().to_string();

@@ -22,7 +22,7 @@ impl DbCraftApp {
         let Some(active) = &self.active_connection else {
             return;
         };
-        let (name, id) = (database_label(active).to_string(), active.config.id);
+        let (name, config) = (database_label(active).to_string(), active.config.clone());
         let is_open = self.has_open_diagram(&view);
         if let Some(diagram) = self.diagram.as_mut().filter(|_| is_open) {
             diagram.visible = true;
@@ -32,7 +32,7 @@ impl DbCraftApp {
             return;
         }
         let mut diagram = self.new_diagram(ctx, name, view);
-        diagram.connection = Some(id);
+        diagram.connection = Some(config);
         self.close_diagram();
         self.diagram = Some(diagram);
         self.refresh_diagram();
@@ -40,9 +40,8 @@ impl DbCraftApp {
 
     /// Whether showing that part of the active connection is only going to what is already open.
     pub(crate) fn has_open_diagram(&self, view: &DiagramView) -> bool {
-        let active = self.active_connection.as_ref().map(|c| c.config.id);
+        let same = self.can_refresh_diagram();
         self.diagram.as_ref().is_some_and(|diagram| {
-            let same = diagram.connection.is_some() && diagram.connection == active;
             // A read brings the whole database, whatever the view.
             let has_view = diagram.view == *view || diagram.reading.is_some();
             same && diagram.error.is_none() && has_view
@@ -79,10 +78,25 @@ impl DbCraftApp {
         self.follow_review();
     }
 
-    /// Whether the diagram can be read again: its connection is the active one.
+    /// Whether the diagram can be read again: its connection is the active one and still leads
+    /// to the same database.
     pub(crate) fn can_refresh_diagram(&self) -> bool {
-        let connection = self.diagram.as_ref().and_then(|d| d.connection);
-        connection.is_some_and(|id| self.is_active(id))
+        self.is_diagram_connected() && !self.diagram_has_another_destination()
+    }
+
+    fn is_diagram_connected(&self) -> bool {
+        let connection = self.diagram.as_ref().and_then(|d| d.connection.as_ref());
+        connection.is_some_and(|c| self.is_active(c.id))
+    }
+
+    /// The user is connected to what this connection leads to now, which is not what the diagram
+    /// was read from.
+    pub(crate) fn diagram_has_another_destination(&self) -> bool {
+        let connection = self.diagram.as_ref().and_then(|d| d.connection.as_ref());
+        let (Some(old), Some(active)) = (connection, &self.active_connection) else {
+            return false;
+        };
+        old.id == active.config.id && !old.same_destination(&active.config)
     }
 
     pub(crate) fn refresh_diagram(&mut self) {
@@ -173,7 +187,12 @@ impl DbCraftApp {
     fn show_read(&mut self, source: DiagramSource, read_at: Option<Instant>) {
         let read_at = read_at.unwrap_or_else(Instant::now);
         if let Some(diagram) = &mut self.diagram {
+            let had_changes = diagram.has_unapplied_changes();
             let source = diagram.take_read(Some((source, read_at)));
+            if had_changes && !diagram.has_unapplied_changes() {
+                let text = "La base ya tiene los cambios de tu diseño.";
+                self.messages.notify(Level::Success, text);
+            }
             self.show_source(source);
         }
     }
@@ -358,7 +377,7 @@ impl DbCraftApp {
     ) -> Option<T> {
         let (store, diagram) = (self.store.as_ref()?, self.diagram.as_ref()?);
         let view = diagram.view.storage_key(diagram.source.as_ref()?);
-        match action(store, diagram.connection?, &view) {
+        match action(store, diagram.connection.as_ref()?.id, &view) {
             Ok(value) => Some(value),
             Err(err) => {
                 let text = format!("No se pudieron guardar o leer las posiciones: {err}");

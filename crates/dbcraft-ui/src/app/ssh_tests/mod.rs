@@ -2,6 +2,7 @@
 //! at the keys, the agent or the `known_hosts` of whoever runs it.
 
 mod database;
+mod design;
 mod flow;
 #[path = "../../../../dbcraft-ssh/tests/tunnel/support/mod.rs"]
 #[allow(dead_code)]
@@ -31,7 +32,7 @@ struct World {
     database: Database,
     database_port: u16,
     vault: Arc<MemorySecretStore>,
-    _runtime: Runtime,
+    runtime: Runtime,
     _dir: TempDir,
 }
 
@@ -63,9 +64,14 @@ impl World {
             database: Database::default(),
             database_port,
             vault,
-            _runtime: runtime,
+            runtime,
             _dir: dir,
         }
+    }
+
+    /// From now on every session reads and writes the same file, in a folder of the test.
+    fn keep_data_in(&self, name: &str) {
+        *self.database.file.lock().unwrap() = Some(self._dir.0.join(name));
     }
 
     /// Connection to the database through the server, with the right password.

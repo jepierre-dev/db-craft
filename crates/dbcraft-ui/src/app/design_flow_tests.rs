@@ -17,7 +17,7 @@ use crate::state::{DiagramView, Editing, Failure, Level, Review};
 pub(super) const APPLY: &str = "Aplicar a la base";
 
 /// Everything written on the screen in the next frame.
-fn screen(h: &mut Harness) -> String {
+pub(super) fn screen(h: &mut Harness) -> String {
     fn read(shape: &egui::Shape, text: &mut String) {
         match shape {
             egui::Shape::Text(t) => {
@@ -89,7 +89,7 @@ pub(super) fn end_of_apply(h: &mut Harness) {
 }
 
 /// Presses the button and returns why it failed, if it did.
-fn apply(h: &mut Harness) -> Option<Failure> {
+pub(super) fn apply(h: &mut Harness) -> Option<Failure> {
     h.app.apply_design();
     assert!(editing(h).applying.is_some());
     end_of_apply(h);

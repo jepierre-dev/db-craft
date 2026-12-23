@@ -836,3 +836,96 @@ async fn an_open_read_ends_first_and_is_never_taken_for_a_transaction() {
     migrate(&mut session, add("b")).await.unwrap();
     drop_schema(&mut session, schema).await;
 }
+
+/// Stands between the driver and the server, until it drops everything at once.
+struct Relay {
+    port: u16,
+    copies: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Relay {
+    async fn to(address: String) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let copies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::clone(&copies);
+        tokio::spawn(async move {
+            while let Ok((mut near, _)) = listener.accept().await {
+                let mut far = tokio::net::TcpStream::connect(&address).await.unwrap();
+                kept.lock().unwrap().push(tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                }));
+            }
+        });
+        Self { port, copies }
+    }
+
+    fn cut(&self) {
+        self.copies
+            .lock()
+            .unwrap()
+            .drain(..)
+            .for_each(|c| c.abort());
+    }
+}
+
+/// Goes through a relay whose address takes the place of the one of the server.
+async fn through_a_relay() -> (Relay, ConnectionConfig) {
+    let mut config = config();
+    let url = config.url.take().unwrap();
+    let address = url.split('@').nth(1).unwrap().split('/').next().unwrap();
+    let relay = Relay::to(address.to_string()).await;
+    config.url = Some(url.replacen(address, &format!("127.0.0.1:{}", relay.port), 1));
+    (relay, config)
+}
+
+#[tokio::test]
+#[ignore = "needs DBCRAFT_TEST_PG_URL, as a superuser"]
+async fn without_an_answer_about_what_cannot_be_undone_nobody_says_how_it_ended() {
+    let _turn = TURN.lock().await;
+    let schema = "dbcraft_test_mig_cut";
+    let mut session = create(schema, SHOP).await;
+    let slow = [
+        "CREATE FUNCTION @.slow() RETURNS event_trigger LANGUAGE plpgsql AS \
+         'BEGIN PERFORM pg_sleep(1.5); END'",
+        "CREATE EVENT TRIGGER @_slow ON ddl_command_end WHEN TAG IN ('ALTER TYPE') \
+         EXECUTE FUNCTION @.slow()",
+    ];
+    for sql in slow {
+        run(&mut session, &sql.replace('@', schema)).await;
+    }
+    let (relay, far) = through_a_relay().await;
+    let mut cut = open(&far).await;
+    let migration = prepare(&mut cut, MigrationOptions::default(), |m| {
+        let states = m.enums.iter_mut().find(|e| e.name.schema == schema);
+        states.unwrap().values.push("back".to_string());
+        // Using it is what takes the new value out of the transaction.
+        let orders = table(m, schema, "orders");
+        column(orders, "status").default = Some(format!("'back'::{schema}.state"));
+    })
+    .await;
+    assert_eq!(migration.plan.steps[0].phase, StepPhase::BeforeTransaction);
+
+    let sleeping = "SELECT count(*)::text FROM pg_stat_activity \
+                    WHERE wait_event = 'PgSleep' AND datname = current_database()";
+    let applying = tokio::spawn(async move { apply(&mut cut, &migration).await });
+    while text(&mut session, sleeping).await == "0" {
+        assert!(!applying.is_finished(), "{:?}", applying.await);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    relay.cut();
+    let error = applying.await.unwrap().unwrap_err();
+    assert!(error.is_uncertain(), "{error}");
+    let told = error.to_string();
+    assert!(told.contains("puede estar aplicado o no"), "{told}");
+    assert!(!told.contains("No se cambió nada"), "{told}");
+
+    // The server did not notice and went on, as it might have not.
+    while text(&mut session, sleeping).await != "0" {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let model = session.read_schema().await.unwrap();
+    let mut states = model.enums.iter().filter(|e| e.name.schema == schema);
+    assert!(states.next().unwrap().values.contains(&"back".to_string()));
+    drop_schema(&mut session, schema).await;
+}

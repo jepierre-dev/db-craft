@@ -6,7 +6,7 @@ use std::time::Instant;
 use dbcraft_core::domain::schema::{MigrationError, SchemaModel};
 use dbcraft_design::Design;
 use dbcraft_diagram::{Mark, Rect};
-use dbcraft_schema::{reconcile, MigrationResult};
+use dbcraft_schema::{differences, reconcile, Differences, MigrationResult};
 
 use super::{DiagramSource, DiagramState, TableKey};
 
@@ -66,6 +66,10 @@ impl Failure {
     pub fn new(error: MigrationError, consoles: &[(String, Hold)]) -> Self {
         const NOTHING: &str = "No se cambió nada.";
         let hint = error.is_in_use().then(|| in_the_way(consoles));
+        let failed = match error.is_uncertain() {
+            true => "No se sabe si el cambio se aplicó",
+            false => "El cambio falló",
+        };
         let (title, reasons, state, backups, is_stale) = match error {
             MigrationError::Rejected(reason) => (
                 "No se puede aplicar el plan",
@@ -100,13 +104,7 @@ impl Failure {
                 let nothing_done =
                     state.starts_with("No se cambió nada") || state.starts_with("Se deshizo todo");
                 let state = format!("{}.", state.trim_end_matches('.'));
-                (
-                    "El cambio falló",
-                    vec![reason],
-                    state,
-                    backups,
-                    !nothing_done,
-                )
+                (failed, vec![reason], state, backups, !nothing_done)
             }
         };
         Self {
@@ -236,6 +234,11 @@ impl DiagramState {
         };
         let model = model.as_ref().clone();
         if !editing.design.has_changes() {
+            editing.restart(Design::new(model));
+            return Some(source);
+        }
+        // It was applied after all, by a change whose end nobody could tell or by somebody else.
+        if differences(editing.design.current(), &model) == Differences::default() {
             editing.restart(Design::new(model));
             return Some(source);
         }

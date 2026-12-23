@@ -67,7 +67,9 @@ impl DbCraftApp {
             | ConfirmedAction::CloseDiagram
             | ConfirmedAction::DiscardDesign => true,
             ConfirmedAction::Connect(_) | ConfirmedAction::Disconnect => self.can_refresh_diagram(),
-            ConfirmedAction::DeleteConnection(id) => diagram.connection == Some(*id),
+            ConfirmedAction::DeleteConnection(id) => {
+                diagram.connection.as_ref().is_some_and(|c| c.id == *id)
+            }
             _ => false,
         }
     }
@@ -100,6 +102,11 @@ impl DbCraftApp {
         if let Some(diagram) = &mut self.diagram {
             diagram.refresh_prompt = None;
             diagram.keeps_changes = true;
+            // Its plan is of no use any more, and while it is in view nothing new is shown.
+            let review = diagram.editing.as_ref().and_then(|e| e.review.as_ref());
+            if review.is_some_and(|r| r.failure.as_ref().is_some_and(|f| f.is_stale)) {
+                self.close_review();
+            }
         }
         self.refresh_diagram();
     }

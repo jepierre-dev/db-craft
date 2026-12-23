@@ -1,7 +1,9 @@
 //! A database at the other end of a tunnel. Each statement makes a round trip through it, so
 //! cutting the tunnel cuts the session, as with a real server. The rows come from SQLite.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcraft_core::domain::schema::{
@@ -35,11 +37,32 @@ pub async fn serve() -> u16 {
     port
 }
 
+/// When the tunnel goes away in the middle of a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cut {
+    BeforeCommit,
+    /// The change is done, but its answer never arrives.
+    AtCommit,
+}
+
 /// Passes for the PostgreSQL driver.
 #[derive(Clone, Default)]
 pub struct Database {
     /// Statements that were sent, whether or not the answer came back.
     pub sent: Arc<Mutex<Vec<String>>>,
+    /// Where the data is. Without it each session has its own, in memory.
+    pub file: Arc<Mutex<Option<PathBuf>>>,
+    /// The next change waits at this point until the tunnel is cut.
+    pub cut: Arc<Mutex<Option<Cut>>>,
+}
+
+/// Stands for a whole change in `Database::sent`.
+pub const MIGRATION: &str = "(migration)";
+
+impl Database {
+    fn send(&self, what: &str) {
+        self.sent.lock().unwrap().push(what.to_string());
+    }
 }
 
 #[async_trait]
@@ -82,12 +105,16 @@ impl DatabaseDriver for Database {
         if config.database == MISSING {
             return Err(DbError::Connection("la base no existe".to_string()));
         }
-        let memory = ConnectionConfig::sqlite_memory("rows");
+        let file = self.file.lock().unwrap().clone();
+        let data = match file {
+            Some(path) => ConnectionConfig::sqlite_file("rows", path.to_string_lossy()),
+            None => ConnectionConfig::sqlite_memory("rows"),
+        };
         Ok(Box::new(Session {
-            rows: SqliteDriver::new().open_session(&memory).await?,
+            rows: SqliteDriver::new().open_session(&data).await?,
             stream,
             _tunnel: tunnel,
-            sent: Arc::clone(&self.sent),
+            database: self.clone(),
         }))
     }
 }
@@ -97,10 +124,25 @@ struct Session {
     stream: Box<dyn ByteStream>,
     /// Closes when nobody holds it.
     _tunnel: Arc<dyn StreamConnector>,
-    sent: Arc<Mutex<Vec<String>>>,
+    database: Database,
 }
 
 impl Session {
+    /// Fails as the real driver does, which says how much it knows.
+    async fn wait_for_the_cut(&mut self, state: &str) -> MigrationError {
+        loop {
+            if let Err(error) = self.round_trip().await {
+                return MigrationError::Failed {
+                    step: None,
+                    reason: error.to_string(),
+                    state: state.to_string(),
+                    backups: Vec::new(),
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     async fn round_trip(&mut self) -> Result<(), DbError> {
         let lost = |err: std::io::Error| DbError::Connection(err.to_string());
         self.stream.write_all(b"?").await.map_err(lost)?;
@@ -146,7 +188,21 @@ impl DatabaseSession for Session {
         &mut self,
         request: &MigrationRequest,
     ) -> Result<MigrationReport, MigrationError> {
-        self.rows.apply_migration(request).await
+        self.database.send(MIGRATION);
+        let cut = *self.database.cut.lock().unwrap();
+        if cut == Some(Cut::BeforeCommit) {
+            return Err(self.wait_for_the_cut("No se cambió nada").await);
+        }
+        let report = self.rows.apply_migration(request).await?;
+        match cut {
+            None => Ok(report),
+            Some(_) => Err(self.wait_for_the_cut(MigrationError::NO_ANSWER).await),
+        }
+    }
+
+    async fn schema_version(&mut self) -> Result<Option<String>, DbError> {
+        self.round_trip().await?;
+        self.rows.schema_version().await
     }
 
     async fn execute(
@@ -154,7 +210,7 @@ impl DatabaseSession for Session {
         sql: &str,
         options: QueryOptions,
     ) -> Result<ExecutionOutcome, DbError> {
-        self.sent.lock().unwrap().push(sql.to_string());
+        self.database.send(sql);
         self.round_trip().await?;
         self.rows.execute(sql, options).await
     }
