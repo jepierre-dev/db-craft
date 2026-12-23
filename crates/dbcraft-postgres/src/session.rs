@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use dbcraft_core::domain::schema::{
     MigrationError, MigrationReport, MigrationRequest, SchemaModel,
 };
-use dbcraft_core::services::MigrationPolicy;
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
     escapes_read_only, leading_keywords, CancelHandle, ColumnMeta, DatabaseSession, DbError,
     DbValue, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, ServerInfo,
@@ -21,6 +21,7 @@ use crate::driver::map_pg_err;
 use crate::introspection;
 use crate::migrator;
 use crate::schema_reader;
+use crate::schema_version;
 use crate::type_mapper::map_pg_cell;
 
 struct PostgresCancelHandle {
@@ -45,7 +46,7 @@ pub struct PostgresSession {
     server_info: ServerInfo,
     tx_state: TxState,
     read_only: bool,
-    migration_policy: MigrationPolicy,
+    migration_guard: MigrationGuard,
     cancel_handle: Arc<dyn CancelHandle>,
 }
 
@@ -55,7 +56,7 @@ impl PostgresSession {
         conn_task: JoinHandle<()>,
         server_info: ServerInfo,
         read_only: bool,
-        migration_policy: MigrationPolicy,
+        migration_guard: MigrationGuard,
         tls: MakeRustlsConnect,
     ) -> Self {
         let cancel_handle = Arc::new(PostgresCancelHandle {
@@ -68,7 +69,7 @@ impl PostgresSession {
             server_info,
             tx_state: TxState::Idle,
             read_only,
-            migration_policy,
+            migration_guard,
             cancel_handle,
         }
     }
@@ -208,12 +209,20 @@ impl DatabaseSession for PostgresSession {
             .map_err(map_pg_err)
     }
 
+    async fn schema_version(&mut self) -> Result<Option<String>, DbError> {
+        if self.tx_state != TxState::Idle {
+            return Ok(None);
+        }
+        let version = schema_version::schema_version(&self.client).await;
+        version.map(Some).map_err(map_pg_err)
+    }
+
     async fn apply_migration(
         &mut self,
         request: &MigrationRequest,
     ) -> Result<MigrationReport, MigrationError> {
-        self.migration_policy.authorize(request, self.tx_state)?;
-        migrator::apply(&mut self.client, request).await
+        self.migration_guard.authorize(request, self.tx_state)?;
+        migrator::apply(&mut self.client, &self.migration_guard, request).await
     }
 
     async fn execute(

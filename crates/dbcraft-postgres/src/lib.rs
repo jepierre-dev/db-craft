@@ -6,6 +6,7 @@ mod schema_opaque_sql;
 mod schema_reader;
 mod schema_relation;
 mod schema_sql;
+mod schema_version;
 mod session;
 mod tls;
 mod type_mapper;
