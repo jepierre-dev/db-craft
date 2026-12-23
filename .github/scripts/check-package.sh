@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Checks a release package on the system it was built for: checksum, contents and startup.
+#
+# Usage: check-package.sh <package.zip|package.tar.gz> <SHA256SUMS.txt>
+#
+# On Linux, run it inside `xvfb-run -a` if there is no screen. The app uses a temporary data
+# folder, so it never touches saved connections.
+# REQUIRE_WINDOW=false accepts a machine without usable graphics and says what was not tested.
+set -euo pipefail
+
+package=$1 sums=$2
+name=$(basename "$package")
+work=$(mktemp -d)
+pid=
+cleanup() {
+  if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  rm -rf "$work" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+fail() { echo "::error::$name: $*"; exit 1; }
+report() {
+  echo "$*"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then echo "- \`$name\`: $*" >> "$GITHUB_STEP_SUMMARY"; fi
+}
+untested() { echo "::warning::$name: NOT TESTED: $*"; report "**NOT TESTED:** $*"; }
+
+case "$(uname -s)" in
+  Linux) os=linux ;;
+  Darwin) os=macos ;;
+  MINGW* | MSYS*) os=windows ;;
+  *) fail "unknown system" ;;
+esac
+
+# --- Checksum ---------------------------------------------------------------------------------
+if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
+expected=$(awk -v name="$name" '$2 == name || $2 == "*" name { print $1 }' "$sums")
+[[ "$expected" =~ ^[0-9a-f]{64}$ ]] || fail "it must appear exactly once in $(basename "$sums")"
+actual=$("${sha[@]}" < "$package" | cut -d' ' -f1)
+[[ "$actual" == "$expected" ]] || fail "checksum mismatch: $actual"
+report "matches SHA256SUMS.txt"
+
+# --- Contents ---------------------------------------------------------------------------------
+case "$name" in
+  *.zip)
+    PACKAGE=$(cygpath -w "$package") TARGET=$(cygpath -w "$work/app") powershell -NoProfile -Command \
+      '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:PACKAGE -DestinationPath $env:TARGET'
+    app="$work/app" binary=dbcraft.exe
+    ;;
+  *.tar.gz)
+    mkdir "$work/app"
+    tar -xzf "$package" -C "$work/app"
+    app="$work/app/${name%.tar.gz}" binary=dbcraft
+    ;;
+  *) fail "unknown package format" ;;
+esac
+for file in "$binary" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE \
+  licenses/Inter-OFL.txt licenses/JetBrainsMono-OFL.txt; do
+  [[ -s "$app/$file" ]] || fail "$file is missing or empty"
+done
+[[ -x "$app/$binary" ]] || fail "$binary is not executable"
+report "contains the executable, the licenses and the changelog"
+
+if [[ $os == windows ]] && grep -aqi 'VCRUNTIME140' "$app/$binary"; then
+  untested "it needs the Visual C++ Redistributable, which a clean Windows may not have"
+fi
+
+# --- Startup ----------------------------------------------------------------------------------
+# The app opens its database from the callback that runs once the window and its graphics
+# context exist, so that file proves more than a live process.
+data="$work/data" log="$work/app.log"
+mkdir "$data"
+DBCRAFT_DATA_DIR=$data
+if [[ $os == windows ]]; then DBCRAFT_DATA_DIR=$(cygpath -w "$data"); fi
+export DBCRAFT_DATA_DIR
+"$app/$binary" > "$log" 2>&1 &
+pid=$!
+
+window_visible() {
+  case $os in
+    linux) xwininfo -root -tree 2>/dev/null | grep -q '"DB Craft"' ;;
+    windows)
+      APP_PID=$(cat "/proc/$pid/winpid") powershell -NoProfile -Command \
+        'if ((Get-Process -Id $env:APP_PID -ErrorAction Stop).MainWindowTitle -ne "DB Craft") { exit 1 }'
+      ;;
+    macos) return 1 ;;
+  esac
+}
+
+started=false
+for _ in $(seq 60); do
+  kill -0 "$pid" 2>/dev/null || break
+  if [[ -s "$data/dbcraft.sqlite" ]]; then started=true; break; fi
+  sleep 1
+done
+sleep 5
+
+if ! kill -0 "$pid" 2>/dev/null; then
+  code=0; wait "$pid" || code=$?
+  pid=
+  echo "--- output of the app"; cat "$log"; echo "---"
+  if [[ "${REQUIRE_WINDOW:-true}" == false ]] && grep -Eqi 'opengl|glutin|glow' "$log"; then
+    untested "the window. The executable runs, but this machine has no usable OpenGL (exit code $code)"
+    exit 0
+  fi
+  fail "it closed on its own with exit code $code"
+fi
+[[ $started == true ]] || { cat "$log"; fail "it did not open its window in 60 seconds"; }
+
+if [[ $os == macos ]]; then
+  report "starts, creates its graphics context and stays open"
+  untested "that the window is visible: macOS does not let a script ask without permission"
+elif window_visible; then
+  report "starts and shows its window"
+else
+  cat "$log"; fail "it is running, but its window is not visible"
+fi
