@@ -108,8 +108,8 @@ pub(super) async fn export(
     }
 }
 
-/// Writes a file completely or not at all: until it is finished it has another name, and
-/// whatever was there before stays untouched.
+/// Writes a file completely or not at all: until it is finished and on the disk it has another
+/// name, and whatever was there before stays untouched.
 fn write_whole(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
@@ -118,7 +118,10 @@ fn write_whole(
     name.push(format!(".{}.incompleto", Uuid::new_v4().simple()));
     let unfinished = path.with_file_name(name);
     let mut file = BufWriter::new(File::create_new(&unfinished)?);
-    let written = write(&mut file).and_then(|()| file.flush());
+    let written = write(&mut file)
+        .and_then(|()| file.flush())
+        // The new name could reach the disk before the content, and a power cut leave it empty.
+        .and_then(|()| file.get_ref().sync_all());
     drop(file);
     let written = written.and_then(|()| std::fs::rename(&unfinished, path));
     if written.is_err() {
