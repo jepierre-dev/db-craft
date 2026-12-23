@@ -3,7 +3,7 @@ use std::sync::Mutex as StdMutex;
 use dbcraft_core::domain::schema::{MigrationOptions, SchemaModel};
 use dbcraft_core::EngineKind;
 
-use super::super::schema_read::tests::{connect, run, sessions, Engine};
+use super::super::schema_read::tests::{connect, refresh, run, sessions, Engine};
 use super::*;
 
 type Answers = Arc<StdMutex<Vec<(ObjectId, Option<i64>)>>>;
@@ -101,5 +101,62 @@ fn a_change_for_a_previous_connection_never_runs_on_the_next_one() {
         engine.let_go();
         let error = apply(&sessions, old).await.unwrap().unwrap_err();
         assert!(matches!(error, MigrationError::Rejected(_)), "{error}");
+    });
+}
+
+#[test]
+fn the_background_gives_way_to_counting_and_never_stops_it() {
+    run(async {
+        let engine = Engine::new();
+        let sessions = sessions(&engine);
+        let epoch = connect(&sessions).await;
+        let refreshing = refresh(&sessions, epoch, 7);
+        engine.wait_until_busy().await;
+        let (answers, counting) = count(&sessions, epoch, &["cuatro"]);
+        engine.wait_until_busy().await;
+        assert_eq!(engine.cancels(), 1, "only the read");
+        // Asking again while it counts does not get in the way either.
+        let another = refresh(&sessions, epoch, 8);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(engine.cancels(), 1);
+        engine.let_go();
+        counting.await.unwrap();
+        assert_eq!(counts(&answers), [Some(6)]);
+        // Both reads get finished after that.
+        engine.let_go();
+        engine.let_go();
+        assert!(refreshing.await.unwrap().is_ok());
+        assert!(another.await.unwrap().is_ok());
+        assert_eq!(engine.cancels(), 1);
+    });
+}
+
+#[test]
+fn the_background_gives_way_to_applying_and_reads_what_it_left() {
+    run(async {
+        let engine = Engine::new();
+        let sessions = sessions(&engine);
+        let epoch = connect(&sessions).await;
+        engine.let_go();
+        refresh(&sessions, epoch, 6).await.unwrap().unwrap();
+        engine.wait_until_busy().await;
+        let before = sessions.kept_schema(epoch).await.unwrap().model;
+
+        let refreshing = refresh(&sessions, epoch, 7);
+        engine.wait_until_busy().await;
+        let applying = apply(&sessions, epoch);
+        // It reads, changes and reads again, without anybody in between.
+        for _ in 0..3 {
+            engine.wait_until_busy().await;
+            assert_eq!(engine.cancels(), 1, "only the read");
+            assert!(!refreshing.is_finished());
+            engine.let_go();
+        }
+        assert!(applying.await.unwrap().is_ok());
+        engine.let_go();
+        assert!(refreshing.await.unwrap().is_ok());
+        let after = sessions.kept_schema(epoch).await.unwrap().model;
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(engine.cancels(), 1);
     });
 }

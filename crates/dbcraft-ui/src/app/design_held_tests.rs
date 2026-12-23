@@ -52,6 +52,15 @@ fn accepted(h: &Harness) -> usize {
     review(h).accepted.len()
 }
 
+/// Times that a plan has been applied, or that it was tried in vain.
+fn attempts(h: &Harness) -> usize {
+    let ends = ["Los cambios del diagrama", "No se aplicó el diseño"];
+    let texts = h.app.messages.entries().iter().map(|m| &m.text);
+    texts
+        .filter(|t| ends.iter().any(|end| t.starts_with(end)))
+        .count()
+}
+
 const LOSS: &str = "250 valores no nulos";
 
 /// Where the box of the only loss is.
@@ -100,12 +109,11 @@ fn the_key_that_accepts_the_loss_does_not_apply_the_plan() {
         forget_acceptance(&mut h);
         let pos = loss(&mut h);
         choose(&mut h, pos);
-        let first = h.app.next_run_id;
         hold(&mut h, key);
         let apply = place(&mut h, APPLY);
         choose(&mut h, apply);
         hold(&mut h, key);
-        assert_eq!((accepted(&h), h.app.next_run_id), (1, first), "{key:?}");
+        assert_eq!((accepted(&h), attempts(&h)), (1, 0), "{key:?}");
         assert!(editing(&h).outcome.is_none());
     }
 }
@@ -116,7 +124,6 @@ fn a_plan_is_applied_once_and_its_result_stays_in_view() {
         let dir = TempDir::new();
         let mut h = planned(&dir);
         let apply = place(&mut h, APPLY);
-        let first = h.app.next_run_id;
         match how {
             Some(key) => {
                 choose(&mut h, apply);
@@ -124,7 +131,7 @@ fn a_plan_is_applied_once_and_its_result_stays_in_view() {
             }
             None => double_click(&mut h, apply),
         }
-        assert_eq!(h.app.next_run_id, first + 1, "{how:?}");
+        assert_eq!(attempts(&h), 1, "{how:?}");
         assert!(editing(&h).outcome.is_some(), "{how:?}");
     }
 }
@@ -139,7 +146,6 @@ fn a_plan_that_fails_is_not_tried_again_by_a_held_key_nor_stopped_by_a_double_cl
         let diagram = h.app.diagram.as_mut().unwrap();
         diagram.visible = true;
         let apply = place(&mut h, APPLY);
-        let first = h.app.next_run_id;
         match how {
             Some(key) => {
                 choose(&mut h, apply);
@@ -156,7 +162,7 @@ fn a_plan_that_fails_is_not_tried_again_by_a_held_key_nor_stopped_by_a_double_cl
                 end_of_apply(&mut h);
             }
         }
-        assert_eq!(h.app.next_run_id, first + 1, "{how:?}");
+        assert_eq!(attempts(&h), 1, "{how:?}");
         let failure = review(&h).failure.as_ref().unwrap();
         assert!(failure.hint.is_some(), "{how:?}: the console in the way");
     }

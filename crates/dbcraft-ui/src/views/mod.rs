@@ -1,6 +1,10 @@
 pub mod agents;
 pub mod cell_inspector;
 pub mod command_palette;
+mod completion_events;
+pub mod completion_field;
+mod completion_icons;
+pub mod completion_popup;
 pub mod confirm_dialog;
 pub mod connection_modal;
 pub mod console_toolbar;

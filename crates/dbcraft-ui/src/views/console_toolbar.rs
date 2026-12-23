@@ -20,6 +20,7 @@ enum Action {
     SaveFile { choose_path: bool },
     Edit(EditorCommand),
     Find,
+    ToggleCompletion,
     DiscardConsoles,
 }
 
@@ -82,7 +83,8 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
                     action = Some(Action::Explain);
                 }
 
-                console_menu(ui, p, app.discardable_consoles(), &mut action);
+                let automatic = app.completion.automatic;
+                console_menu(ui, p, app.discardable_consoles(), automatic, &mut action);
                 if large {
                     ui.scope(|ui| theme::compact_tag(ui, "TEXTO GRANDE", p.warning, p.warning_bg))
                         .response
@@ -143,12 +145,22 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
             app.focus_editor = true;
         }
         Some(Action::Find) => app.find.show(true, ""),
+        Some(Action::ToggleCompletion) => {
+            app.toggle_automatic_completion();
+            app.focus_editor = true;
+        }
         Some(Action::DiscardConsoles) => app.ask_to_discard_consoles(),
         None => {}
     }
 }
 
-fn console_menu(ui: &mut egui::Ui, p: &Palette, discardable: usize, action: &mut Option<Action>) {
+fn console_menu(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    discardable: usize,
+    completes_as_typed: bool,
+    action: &mut Option<Action>,
+) {
     theme::chevron_menu(ui, p, "SQL", |ui| {
         let mut entry = |ui: &mut egui::Ui, label: &str, chosen: Action| {
             if ui.button(label).clicked() {
@@ -168,6 +180,14 @@ fn console_menu(ui: &mut egui::Ui, p: &Palette, discardable: usize, action: &mut
             ui.separator();
             let label = format!("Descartar consolas ilegibles ({discardable})...");
             entry(ui, &label, Action::DiscardConsoles);
+        }
+        ui.separator();
+        let mut checked = completes_as_typed;
+        let tip = "Con Ctrl+Espacio las tienes siempre";
+        let choice = theme::checkbox(ui, p, &mut checked, "Sugerir al escribir");
+        if theme::clicked_once(&choice.on_hover_text(tip)) {
+            *action = Some(Action::ToggleCompletion);
+            ui.close_menu();
         }
     });
 }

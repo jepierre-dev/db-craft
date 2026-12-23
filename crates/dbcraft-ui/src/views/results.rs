@@ -19,6 +19,7 @@ pub fn render_results_panel(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette
         .as_ref()
         .is_none_or(|c| c.config.read_only);
     let active_id = app.active_connection.as_ref().map(|c| c.config.id);
+    let completion = (!app.dialog_open()).then_some(&mut app.completion);
     let Some(tab) = app.tabs.get_mut(app.active_tab_idx) else {
         return;
     };
@@ -51,7 +52,7 @@ pub fn render_results_panel(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette
         let action = tab
             .view
             .from_table
-            .then(|| results_toolbar::render_filter(ui, p, tab))
+            .then(|| results_toolbar::render_filter(ui, p, tab, completion))
             .flatten();
         padded.show(ui, |ui| {
             theme::status_banner(ui, &err, p.danger, p.danger_bg, p.danger_border);
@@ -80,7 +81,7 @@ pub fn render_results_panel(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette
             action = results_toolbar::render(ui, p, rs, tab, editable, origin);
             theme::hairline(ui, p.border_subtle);
             if sortable {
-                action = results_toolbar::render_filter(ui, p, tab).or(action);
+                action = results_toolbar::render_filter(ui, p, tab, completion).or(action);
                 theme::hairline(ui, p.border_subtle);
             }
 

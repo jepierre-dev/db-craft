@@ -60,6 +60,7 @@ impl Sessions {
         limits: Limits,
         answer: &(dyn Fn(ObjectId, Option<i64>) + Sync),
     ) -> Result<(), DbError> {
+        let _visit = self.visit().await;
         let mut left = questions.into_iter();
         let mut contact = Err(DbError::Cancelled);
         if let Ok(work) = self.register(epoch, work_id).await {
@@ -102,6 +103,8 @@ impl Sessions {
         migration: &Migration,
         confirmed: &[ObjectId],
     ) -> (Result<MigrationResult, MigrationError>, Result<(), DbError>) {
+        // Until what was in memory is forgotten: the next read has to be from after this.
+        let _visit = self.visit().await;
         let work = match self.register(epoch, work_id).await {
             Ok(work) => work,
             Err(error) => return (Err(refusal(&error)), Err(error)),

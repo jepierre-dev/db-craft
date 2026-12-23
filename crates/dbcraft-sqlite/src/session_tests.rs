@@ -346,3 +346,17 @@ async fn a_page_can_be_cancelled() {
     assert!(matches!(s.fetch_more(id, 5).await, Err(DbError::Cancelled)));
     assert_eq!(count(s, "SELECT 7").await, DbValue::Int(7));
 }
+
+#[tokio::test]
+async fn reading_the_schema_leaves_alone_a_read_that_cannot_be_repeated() {
+    let mut session = session_with(&["CREATE TABLE t (id INTEGER)"]).await;
+    let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) \
+               SELECT i, random() FROM n";
+    let rows = open_rows(session.as_mut(), sql, 100).await;
+    let id = rows.more.expect("more rows").id;
+    assert!(session.schema_version().await.unwrap().is_some());
+    assert_eq!(session.read_schema().await.unwrap().tables.len(), 1);
+    let page = session.fetch_more(id, 100).await.unwrap();
+    assert_eq!(page.rows.len(), 100);
+    assert!(page.more.is_some());
+}

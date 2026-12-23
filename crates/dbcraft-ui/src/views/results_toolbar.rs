@@ -1,9 +1,14 @@
 use dbcraft_core::{ExportFormat, ResultSet, TableQuery};
 use egui::{FontId, Key, Margin, RichText, TextEdit};
 
+use crate::app::completion::insert;
+use crate::app::editing::filter_id;
 use crate::runtime::CopyFormat;
-use crate::state::QueryTab;
+use crate::state::completion::Typed;
+use crate::state::text_edit::byte_offset;
+use crate::state::{CompletedField, CompletionState, QueryTab};
 use crate::theme::{self, Palette};
+use crate::views::completion_field::{self, Written};
 use crate::views::count;
 
 /// What the user asked for in the toolbar, to be done once the result is no longer borrowed.
@@ -185,7 +190,13 @@ fn draft(ui: &mut egui::Ui, p: &Palette, tab: &mut QueryTab) {
 }
 
 /// Condition for the rows of a table, written in SQL and applied by the server.
-pub fn render_filter(ui: &mut egui::Ui, p: &Palette, tab: &mut QueryTab) -> Option<ResultAction> {
+/// `completion` is missing while a dialog has the keyboard.
+pub fn render_filter(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    tab: &mut QueryTab,
+    completion: Option<&mut CompletionState>,
+) -> Option<ResultAction> {
     let mut wanted = None;
     let busy = tab.is_running();
     egui::Frame::new()
@@ -198,11 +209,8 @@ pub fn render_filter(ui: &mut egui::Ui, p: &Palette, tab: &mut QueryTab) -> Opti
                         .color(p.sql_keyword)
                         .font(FontId::monospace(12.5)),
                 );
-                let edit = TextEdit::singleline(&mut tab.view.filter_draft)
-                    .font(FontId::monospace(13.0))
-                    .hint_text(theme::placeholder("condición, y pulsa Enter", p))
-                    .desired_width((ui.available_width() - 170.0).max(120.0));
-                let field = ui.add(edit).labelled_by(label.id);
+                let width = (ui.available_width() - 170.0).max(120.0);
+                let field = filter_box(ui, p, tab, completion, width).labelled_by(label.id);
                 let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let apply = ui.add_enabled(!busy, theme::secondary_button(p, "Filtrar"));
                 if (entered || theme::clicked_once(&apply)) && !busy {
@@ -224,4 +232,49 @@ pub fn render_filter(ui: &mut egui::Ui, p: &Palette, tab: &mut QueryTab) -> Opti
             ..tab.view.query.clone()
         })
     })
+}
+
+fn filter_box(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    tab: &mut QueryTab,
+    mut completion: Option<&mut CompletionState>,
+    width: f32,
+) -> egui::Response {
+    let (id, field) = (filter_id(tab.id), CompletedField::Filter(tab.id));
+    let mut typed = Typed::Nothing;
+    if let Some(state) = completion.as_deref_mut() {
+        if ui.memory(|m| m.has_focus(id)) {
+            let accepted;
+            (accepted, typed) = completion_field::before(ui, state, false);
+            if let Some(accepted) = accepted {
+                insert(ui.ctx(), tab, field, accepted);
+            }
+        }
+    }
+    let output = TextEdit::singleline(&mut tab.view.filter_draft)
+        .id(id)
+        .font(FontId::monospace(13.0))
+        .hint_text(theme::placeholder("condición, y pulsa Enter", p))
+        .desired_width(width)
+        .show(ui);
+    let text = &tab.view.filter_draft;
+    let mut selection = tab.view.filter_cursor..tab.view.filter_cursor;
+    if let Some(range) = output.cursor_range {
+        let [from, to] = range.sorted_cursors();
+        selection = byte_offset(text, from.ccursor.index)..byte_offset(text, to.ccursor.index);
+        tab.view.filter_cursor = byte_offset(text, range.primary.ccursor.index);
+    }
+    // Something else may have changed the text while it did not have the keyboard.
+    if let Some(state) = completion.filter(|_| text.is_char_boundary(selection.end)) {
+        let written = Written {
+            field,
+            text,
+            version: completion_field::version_of(text),
+            selection,
+        };
+        let galley = (&*output.galley, output.galley_pos);
+        completion_field::after(ui, state, &output.response, &written, typed, galley);
+    }
+    output.response
 }

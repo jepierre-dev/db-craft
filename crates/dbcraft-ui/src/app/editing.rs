@@ -23,20 +23,32 @@ pub fn editor_id(tab: Uuid) -> egui::Id {
     egui::Id::new(("sql_editor", tab))
 }
 
+pub fn filter_id(tab: Uuid) -> egui::Id {
+    egui::Id::new(("result_filter", tab))
+}
+
 /// Applies an edit made by us, so that a single Ctrl+Z reverts exactly that.
 pub fn apply_edit(ctx: &egui::Context, tab: &mut QueryTab, edited: Edited) {
-    let id = editor_id(tab.id);
-    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
-    let before = (
-        cursor_range(&tab.sql, tab.valid_selection()),
-        tab.sql.clone(),
-    );
-    tab.sql = edited.sql;
-    tab.selection = edited.selection;
+    let selection = tab.valid_selection();
+    tab.selection = edited.selection.clone();
     tab.cursor = tab.selection.end;
+    edit_text(ctx, editor_id(tab.id), &mut tab.sql, selection, edited);
     tab.touch();
-    let range = cursor_range(&tab.sql, tab.valid_selection());
-    let after = (range, tab.sql.clone());
+}
+
+/// The same for any text box, which had `selection` selected.
+pub fn edit_text(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &mut String,
+    selection: Range<usize>,
+    edited: Edited,
+) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let before = (cursor_range(text, selection), std::mem::take(text));
+    *text = edited.sql;
+    let range = cursor_range(text, edited.selection);
+    let after = (range, text.clone());
 
     let mut undoer = state.undoer();
     undoer.add_undo(&before);

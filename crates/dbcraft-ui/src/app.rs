@@ -1,6 +1,11 @@
 mod agents;
 #[cfg(test)]
 mod agents_tests;
+pub(crate) mod completion;
+#[cfg(test)]
+mod completion_diagram_tests;
+#[cfg(test)]
+mod completion_flow_tests;
 mod connections;
 #[cfg(test)]
 mod console_results_tests;
@@ -51,8 +56,9 @@ use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::agents::AgentsState;
 use crate::state::{
-    BottomTab, Confirmation, ConnectionForm, DiagramState, DiscardPrompt, FindBar, Level,
-    MessageLog, ParameterEntry, ParameterPrompt, QueryTab, SshAttempt, SshPrompt, DEFAULT_SQL,
+    BottomTab, CompletionState, Confirmation, ConnectionForm, DiagramState, DiscardPrompt, FindBar,
+    Level, MessageLog, ParameterEntry, ParameterPrompt, QueryTab, SchemaWatch, SshAttempt,
+    SshPrompt, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -95,6 +101,9 @@ pub struct DbCraftApp {
     /// Scrolls the active editor to its cursor on the next frame.
     pub(crate) reveal_cursor: bool,
     pub(crate) find: FindBar,
+    pub(crate) completion: CompletionState,
+    /// Schema of the last connection, for the completion.
+    pub(crate) schema_watch: Option<SchemaWatch>,
     pub(crate) closed_tabs: Vec<SavedConsole>,
     autosave: Autosave,
     pub(crate) next_tab_number: usize,
@@ -216,6 +225,7 @@ impl DbCraftApp {
             .and_then(|v| v.parse().ok())
             .filter(|v| views::console_toolbar::ROW_LIMITS.contains(v))
             .unwrap_or(1_000);
+        let completes_as_typed = setting(completion::AUTOMATIC).as_deref() != Some("false");
         theme::apply_theme(&cc.egui_ctx, theme_mode);
         let autosave = Autosave::start(store.as_ref(), &cc.egui_ctx, &mut messages);
 
@@ -240,6 +250,8 @@ impl DbCraftApp {
             focus_editor: false,
             reveal_cursor: false,
             find: FindBar::default(),
+            completion: CompletionState::new(completes_as_typed),
+            schema_watch: None,
             closed_tabs: Vec::new(),
             autosave,
             next_tab_number: 2,
@@ -378,6 +390,7 @@ impl eframe::App for DbCraftApp {
             views::explorer::render_explorer_panel(self, ctx);
         }
         views::workspace::render_workspace_panel(self, ctx);
+        self.run_completion(ctx);
         // A question hides whatever dialog was open, which would also hear its keys.
         if self.confirmation.is_none() && self.ssh_prompt.is_none() {
             views::connection_modal::render_connection_modal(self, ctx);

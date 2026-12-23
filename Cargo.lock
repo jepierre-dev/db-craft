@@ -1060,6 +1060,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "dbcraft-complete"
+version = "0.2.0"
+dependencies = [
+ "dbcraft-core",
+ "dbcraft-postgres",
+ "dbcraft-sqlite",
+ "tokio",
+]
+
+[[package]]
 name = "dbcraft-core"
 version = "0.2.0"
 dependencies = [
@@ -1195,6 +1205,7 @@ dependencies = [
  "async-trait",
  "aws-lc-rs",
  "chrono",
+ "dbcraft-complete",
  "dbcraft-core",
  "dbcraft-design",
  "dbcraft-diagram",

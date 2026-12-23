@@ -196,9 +196,21 @@ pub async fn connect(sessions: &Sessions) -> Epoch {
     sessions.activate(config, session).await
 }
 
-type Reading = tokio::task::JoinHandle<Result<Arc<SchemaModel>, DbError>>;
+pub const LONGEST: Duration = Duration::from_secs(30);
 
-fn read(sessions: &Arc<Sessions>, epoch: Epoch, id: u64) -> Reading {
+pub type Refreshing = tokio::task::JoinHandle<Result<(), DbError>>;
+
+pub fn refresh(sessions: &Arc<Sessions>, epoch: Epoch, id: u64) -> Refreshing {
+    let sessions = Arc::clone(sessions);
+    tokio::spawn(async move {
+        let result = sessions.refresh_schema(epoch, id, LONGEST).await;
+        result.map(|_| ())
+    })
+}
+
+pub type Reading = tokio::task::JoinHandle<Result<Arc<SchemaModel>, DbError>>;
+
+pub fn read(sessions: &Arc<Sessions>, epoch: Epoch, id: u64) -> Reading {
     let sessions = Arc::clone(sessions);
     tokio::spawn(async move { sessions.read_schema(epoch, id).await })
 }
@@ -352,5 +364,29 @@ fn cancelling_a_console_stops_what_it_is_doing_and_nothing_after() {
         sessions.finish(tab, &turn).await;
         assert!(sessions.cancel_tab(tab).await.is_none());
         assert_eq!(engine.cancels(), 1);
+    });
+}
+
+#[test]
+fn refreshing_the_cache_can_be_cancelled_and_leaves_what_there_was() {
+    run(async {
+        let engine = Engine::new();
+        let sessions = sessions(&engine);
+        let epoch = connect(&sessions).await;
+        let cache = sessions.cache_of(epoch).await.unwrap();
+        engine.let_go();
+        assert!(sessions.refresh_schema(epoch, 1, LONGEST).await.is_ok());
+        engine.wait_until_busy().await;
+        let before = cache.get().unwrap().model;
+
+        let reading = refresh(&sessions, epoch, 2);
+        engine.wait_until_busy().await;
+        sessions.cancel_schema_read(2).await;
+        assert!(matches!(reading.await.unwrap(), Err(DbError::Cancelled)));
+        assert_eq!(engine.cancels(), 1);
+        assert!(Arc::ptr_eq(&before, &cache.get().unwrap().model));
+        // Neither the session nor the cache is left busy.
+        engine.let_go();
+        assert!(sessions.refresh_schema(epoch, 3, LONGEST).await.is_ok());
     });
 }

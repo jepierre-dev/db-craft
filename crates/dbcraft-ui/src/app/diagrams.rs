@@ -166,7 +166,11 @@ impl DbCraftApp {
         }
         diagram.reading = None;
         match result {
-            Ok(DiagramRead::Changed(source)) => self.show_read(source, Some(Instant::now())),
+            Ok(DiagramRead::Changed(source)) => {
+                self.show_read(source, Some(Instant::now()));
+                // It is already in memory: the suggestions only have to know.
+                self.refresh_completion_schema();
+            }
             Ok(DiagramRead::Unchanged | DiagramRead::Kept { .. }) => {
                 diagram.keeps_changes = false;
                 diagram.read_at = Some(Instant::now());

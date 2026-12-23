@@ -2,21 +2,23 @@ use std::sync::{mpsc as std_mpsc, Arc};
 
 use dbcraft_core::domain::schema::SchemaModel;
 use dbcraft_core::{
-    apply_row_edits, ConnectionConfig, DbError, DriverRegistry, ExecutionOutcome, ObjectPath,
-    QueryOptions, RowPool, RowSpace, TxState,
+    apply_row_edits, leading_keywords, ConnectionConfig, DbError, DriverRegistry, ExecutionOutcome,
+    ObjectPath, QueryOptions, RowPool, RowSpace, TxState,
 };
 use tokio::sync::mpsc as tokio_mpsc;
 use uuid::Uuid;
 
+use crate::runtime::completion::{self, JobSender};
 use crate::runtime::results;
 use crate::runtime::sessions::{Sessions, Turn};
-use crate::runtime::{host_keys, sql_files, AppEvent, Epoch, UiCommand};
+use crate::runtime::{host_keys, sql_files, AppEvent, CompletionJob, Epoch, UiCommand};
 use crate::state::{DiagramRead, DiagramSource, Level};
 
 /// Bridges the immediate-mode egui thread with an asynchronous Tokio runtime.
 pub struct BackendWorker {
     cmd_tx: tokio_mpsc::UnboundedSender<UiCommand>,
     event_rx: std_mpsc::Receiver<AppEvent>,
+    completions: JobSender,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -33,6 +35,7 @@ impl BackendWorker {
         let (event_tx, event_rx) = std_mpsc::channel::<AppEvent>();
         let sessions = Arc::new(Sessions::new(registry));
         let emitter = Emitter { tx: event_tx, ctx };
+        let completions = completion::attend(&runtime, emitter.clone());
 
         runtime.spawn(async move {
             while let Some(cmd) = cmd_rx.recv().await {
@@ -55,12 +58,18 @@ impl BackendWorker {
         Self {
             cmd_tx,
             event_rx,
+            completions,
             _runtime: runtime,
         }
     }
 
     pub fn send(&self, cmd: UiCommand) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Asks for proposals, forgetting the previous request if it had not started.
+    pub fn complete(&self, job: CompletionJob) {
+        self.completions.send_replace(Some(job));
     }
 
     pub fn drain_events(&self) -> Vec<AppEvent> {
@@ -141,6 +150,14 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             };
             read_diagram(epoch, read_id, known, &sessions, &answer).await;
         }
+        UiCommand::RefreshSchema {
+            epoch,
+            read_id,
+            index,
+        } => completion::refresh(&sessions, epoch, read_id, index, &out).await,
+        UiCommand::DropIndex(index) => {
+            let _ = tokio::task::spawn_blocking(move || drop(index)).await;
+        }
         UiCommand::CancelDiagramRead { read_id } => sessions.cancel_schema_read(read_id).await,
         UiCommand::Design(command) => {
             crate::runtime::design::handle(command, &sessions, &out).await;
@@ -172,10 +189,20 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 keep_open: Some(keep_open),
                 space: RowSpace::new(pool),
             };
-            let (result, tx_state) =
-                execute(epoch, tab_id, &sql, options, source_table, &sessions, &turn).await;
+            let Executed {
+                result,
+                tx_state,
+                search_path,
+            } = execute(epoch, tab_id, &sql, options, source_table, &sessions, &turn).await;
             sessions.finish(tab_id, &turn).await;
             out.reached(epoch, &result);
+            if let Some(search_path) = search_path {
+                out.emit(AppEvent::SearchPathChanged {
+                    epoch,
+                    tab_id,
+                    search_path,
+                });
+            }
             out.emit(AppEvent::QueryFinished {
                 run_id,
                 result: result.map_err(|e| e.to_string()),
@@ -325,6 +352,14 @@ async fn load_children(
     });
 }
 
+struct Executed {
+    result: Result<ExecutionOutcome, DbError>,
+    /// `None` if it was cancelled before getting to the session.
+    tx_state: Option<TxState>,
+    /// Only if it may have changed. Without a path, it is that of a new session.
+    search_path: Option<Option<Vec<String>>>,
+}
+
 async fn execute(
     epoch: Epoch,
     tab_id: Uuid,
@@ -333,17 +368,31 @@ async fn execute(
     source_table: Option<ObjectPath>,
     sessions: &Sessions,
     turn: &Turn,
-) -> (Result<ExecutionOutcome, DbError>, Option<TxState>) {
+) -> Executed {
     let session = match sessions.for_tab(epoch, tab_id).await {
         Ok(session) => session,
-        Err(err) => return (Err(err), Some(TxState::Idle)),
+        Err(err) => {
+            return Executed {
+                result: Err(err),
+                tx_state: Some(TxState::Idle),
+                search_path: None,
+            }
+        }
     };
+    let mut search_path = None;
     let (mut result, tx_state) = match turn.take(&session).await {
         Ok(mut session) => {
             let result = session.execute(sql, options).await;
+            let tx_state = session.tx_state();
+            // Asking ends the read left open by a query, and fails in a failed transaction.
+            let can_ask = matches!(result, Ok(ExecutionOutcome::Affected { .. }))
+                && tx_state != TxState::FailedTransaction;
+            if can_ask && may_change_search_path(sql) {
+                search_path = Some(session.search_path().await.ok());
+            }
             // Cancelled or not, what the engine says it did is what counts.
             let _ = turn.leave().await;
-            (result, Some(session.tx_state()))
+            (result, Some(tx_state))
         }
         Err(err) => (Err(err), None),
     };
@@ -361,5 +410,21 @@ async fn execute(
             }
         }
     }
-    (sessions.check_lost(epoch, tab_id, result).await, tx_state)
+    if matches!(result, Err(DbError::Connection(_))) {
+        search_path = Some(None);
+    }
+    Executed {
+        result: sessions.check_lost(epoch, tab_id, result).await,
+        tx_state,
+        search_path,
+    }
+}
+
+/// Ending a transaction takes back what it had set.
+fn may_change_search_path(sql: &str) -> bool {
+    let first = leading_keywords(sql).into_iter().next();
+    matches!(
+        first.as_deref(),
+        Some("SET" | "RESET" | "DISCARD" | "ROLLBACK" | "ABORT" | "COMMIT" | "END")
+    )
 }

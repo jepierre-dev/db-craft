@@ -226,6 +226,8 @@ impl DbCraftApp {
                     false => format!("No se aplicó el diseño: {error}"),
                 };
                 self.tell(steps.is_some(), Level::Error, text);
+                // It may have been left halfway. If nothing was done, asking costs little.
+                self.refresh_completion_schema();
                 let editing = self.diagram.as_mut().and_then(|d| d.editing.as_mut());
                 let review = editing.and_then(|e| e.review.as_mut());
                 if let (Some(_), Some(review)) = (steps, review) {

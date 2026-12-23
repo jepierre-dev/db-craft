@@ -256,6 +256,14 @@ impl DatabaseSession for PostgresSession {
         version.map(Some).map_err(map_pg_err)
     }
 
+    async fn search_path(&mut self) -> Result<Vec<String>, DbError> {
+        self.finish_read().await;
+        // Only the ones that exist, and without `pg_catalog`, which is always there.
+        let path = "SELECT pg_catalog.current_schemas(false)::text[]";
+        let row = self.client.query_one(path, &[]).await.map_err(map_pg_err)?;
+        Ok(row.get(0))
+    }
+
     async fn apply_migration(
         &mut self,
         request: &MigrationRequest,

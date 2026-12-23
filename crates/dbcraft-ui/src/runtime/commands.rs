@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dbcraft_complete::IndexSlot;
 use dbcraft_core::domain::schema::SchemaModel;
 use dbcraft_core::{
     ConnectionConfig, ExportFormat, InsertTarget, ObjectPath, PendingRows, ResultSet, Selection,
@@ -47,6 +48,14 @@ pub enum UiCommand {
         /// What the diagram already shows. Without it, what is in memory comes first.
         known: Option<Arc<SchemaModel>>,
     },
+    /// Brings the schema used by the completion up to date.
+    RefreshSchema {
+        epoch: Epoch,
+        read_id: u64,
+        index: Arc<IndexSlot>,
+    },
+    /// Freeing it may take a while.
+    DropIndex(Arc<IndexSlot>),
     CancelDiagramRead {
         read_id: u64,
     },

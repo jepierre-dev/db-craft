@@ -26,6 +26,8 @@ pub struct ResultView {
     pub from_table: bool,
     pub query: TableQuery,
     pub filter_draft: String,
+    /// In bytes, of the text box of the filter.
+    pub filter_cursor: usize,
     /// SQL of `query` as the console shows it, with its `:name` parameters.
     pub shown: String,
     /// Values given to those parameters. Only here: the console, which is saved, has the names.
