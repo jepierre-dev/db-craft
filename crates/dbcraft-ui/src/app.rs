@@ -1,3 +1,6 @@
+mod agents;
+#[cfg(test)]
+mod agents_tests;
 mod connections;
 #[cfg(test)]
 mod console_results_tests;
@@ -27,7 +30,9 @@ use dbcraft_core::{RowPool, ServerInfo, TableDetails};
 use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
 
 use crate::app::consoles::Autosave;
+use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
 use crate::runtime::{BackendWorker, Epoch};
+use crate::state::agents::AgentsState;
 use crate::state::{
     BottomTab, Confirmation, ConnectionForm, DiagramState, DiscardPrompt, FindBar, Level,
     MessageLog, ParameterEntry, ParameterPrompt, QueryTab, DEFAULT_SQL,
@@ -87,6 +92,11 @@ pub struct DbCraftApp {
 
     // Entity-relationship diagram, in front of the consoles while it is visible
     pub(crate) diagram: Option<DiagramState>,
+
+    // AI agents: the panel, the thread that reads and writes for it, and where applications are
+    pub(crate) agents: AgentsState,
+    agents_worker: Option<AgentsWorker>,
+    find_agent_apps: FindApps,
 
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
@@ -218,6 +228,13 @@ impl DbCraftApp {
             loading_structure: false,
             structure_error: None,
             diagram: None,
+            agents: AgentsState::default(),
+            agents_worker: None,
+            // Nothing by default, so that no test can reach the real applications.
+            find_agent_apps: Arc::new(|| AgentApps {
+                paths: None,
+                entry: None,
+            }),
             conn_form: ConnectionForm::default(),
             confirmation: None,
             discard_prompt: None,
@@ -249,7 +266,13 @@ impl DbCraftApp {
     }
 
     pub(crate) fn toggle_explorer(&mut self) {
-        self.explorer_open = !self.explorer_open;
+        if self.agents.open {
+            // It was hidden behind the other panel.
+            self.toggle_agents();
+            self.explorer_open = true;
+        } else {
+            self.explorer_open = !self.explorer_open;
+        }
         self.remember("explorer_open", &self.explorer_open.to_string());
     }
 
@@ -303,6 +326,7 @@ impl eframe::App for DbCraftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events(ctx);
         self.process_console_events();
+        self.process_agent_events();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);
         views::diagram::handle_shortcuts(self, ctx);
@@ -311,7 +335,9 @@ impl eframe::App for DbCraftApp {
         views::toolbar::render_top_bar(self, ctx);
         views::status_bar::render_status_bar(self, ctx);
         views::tool_stripe::render_tool_stripe(self, ctx);
-        if self.explorer_open {
+        if self.agents.open {
+            views::agents::render_agents_panel(self, ctx);
+        } else if self.explorer_open {
             views::explorer::render_explorer_panel(self, ctx);
         }
         views::workspace::render_workspace_panel(self, ctx);
@@ -329,6 +355,9 @@ impl eframe::App for DbCraftApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(worker) = self.agents_worker.take() {
+            worker.finish();
+        }
         self.save_consoles_and_finish();
     }
 }

@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod autosave;
 pub mod confirm;
 pub mod connection_form;

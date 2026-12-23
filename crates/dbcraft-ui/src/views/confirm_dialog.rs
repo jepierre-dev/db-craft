@@ -1,3 +1,4 @@
+use egui::text::LayoutJob;
 use egui::{FontId, Key, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
@@ -33,8 +34,14 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     .max_height(180.0)
                     .show(ui, |ui| {
                         let font = FontId::monospace(12.5);
+                        let is_sql = confirmation.action.shows_sql();
                         let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
-                            let job = sql_highlight::highlight_sql(text, font.clone(), &p, wrap);
+                            let (font, text_color) = (font.clone(), p.text_primary);
+                            let job = if is_sql {
+                                sql_highlight::highlight_sql(text, font, &p, wrap)
+                            } else {
+                                LayoutJob::simple(text.to_owned(), font, text_color, wrap)
+                            };
                             ui.fonts(|f| f.layout_job(job))
                         };
                         ui.add(
@@ -48,9 +55,16 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
 
             ui.add_space(16.0);
             theme::button_row(ui, |ui| {
-                let accept = theme::danger_button(&p, confirmation.accept_label, true);
+                let accept = if confirmation.action.is_harmless() {
+                    theme::primary_button(&p, confirmation.accept_label)
+                } else {
+                    theme::danger_button(&p, confirmation.accept_label, true)
+                };
                 accepted = ui.add(accept).clicked();
-                let cancel = ui.add(theme::secondary_button(&p, "Cancelar"));
+                let cancel = ui.add(theme::secondary_button(
+                    &p,
+                    confirmation.action.cancel_label(),
+                ));
                 // The safe answer holds the focus: a reflex Enter destroys nothing.
                 if ui.memory(|m| m.focused().is_none()) {
                     cancel.request_focus();
@@ -60,7 +74,7 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
         });
 
     if cancelled || modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
-        app.confirmation = None;
+        app.cancel_confirmation();
     } else if accepted {
         if let Some(confirmation) = app.confirmation.take() {
             app.run_confirmed(confirmation.action, ctx);

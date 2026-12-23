@@ -22,6 +22,7 @@ pub enum Icon {
     Lightning,
     History,
     Structure,
+    Agent,
     Sun,
     Moon,
 }
@@ -284,6 +285,22 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 let y = c.y + s * offset;
                 painter.circle_filled(Pos2::new(x0 + s * 0.06, y), s * 0.065, color);
                 painter.line_segment([Pos2::new(x1, y), Pos2::new(x2, y)], stroke);
+            }
+        }
+        Icon::Agent => {
+            // A head with its antenna.
+            let head = Rect::from_center_size(
+                Pos2::new(c.x, c.y + s * 0.10),
+                Vec2::new(s * 0.80, s * 0.56),
+            );
+            let radius = CornerRadius::same((s * 0.16) as u8);
+            painter.rect_stroke(head, radius, stroke, egui::StrokeKind::Middle);
+            let top = Pos2::new(c.x, c.y - s * 0.38);
+            painter.line_segment([top, Pos2::new(c.x, head.top())], stroke);
+            painter.circle_filled(top, s * 0.08, color);
+            for x in [-0.17, 0.17] {
+                let eye = Pos2::new(c.x + s * x, head.center().y);
+                painter.circle_filled(eye, s * 0.075, color);
             }
         }
         Icon::Sun => {

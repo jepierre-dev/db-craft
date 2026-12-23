@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod commands;
 pub mod consoles;
 pub mod events;

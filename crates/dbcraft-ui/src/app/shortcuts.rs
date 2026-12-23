@@ -1,6 +1,7 @@
 use egui::{Key, Modifiers, ViewportCommand};
 
 use crate::app::DbCraftApp;
+use crate::runtime::agents::AgentRequest;
 use crate::state::{Confirmation, ConfirmedAction, QueryTab};
 
 impl DbCraftApp {
@@ -102,6 +103,15 @@ impl DbCraftApp {
             ConfirmedAction::Disconnect => self.disconnect_now(),
             ConfirmedAction::DeleteConnection(id) => self.delete_connection_now(id),
             ConfirmedAction::ClearHistory => self.clear_history_now(),
+            ConfirmedAction::AllowAgentRead(id) => {
+                self.ask_agents(AgentRequest::AllowProductionRead(id));
+            }
+            ConfirmedAction::ClearAgentActivity => {
+                self.ask_agents(AgentRequest::ClearActivity);
+            }
+            ConfirmedAction::ChangeAgentApp { .. } => {
+                self.ask_agents(AgentRequest::ApplyProposal);
+            }
             ConfirmedAction::CloseApp => {
                 self.close_confirmed = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);

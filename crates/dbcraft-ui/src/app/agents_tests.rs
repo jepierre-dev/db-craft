@@ -1,0 +1,342 @@
+//! The whole «Agentes de IA» panel, clicked through without a window. Always in a temporary
+//! folder: never with the settings of any real application.
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use dbcraft_core::{AgentAccess, AgentGrant, ConnectionConfig};
+use dbcraft_mcp::clients::{ClientKind, ClientPaths, ClientStatus, ServerEntry};
+use dbcraft_storage::{AgentCall, AgentOutcome, AppStore, MemorySecretStore};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Shape};
+use uuid::Uuid;
+
+use super::tests::{Harness, TempDir};
+use crate::runtime::agents::{AgentApps, FindApps};
+use crate::state::agents::AgentsTab;
+
+const SECRET: &str = "clave-de-otro-servidor";
+const PRIVACY: &str = "Lo que un agente lee se envía al proveedor de su modelo.";
+
+fn store(dir: &Path) -> AppStore {
+    let secrets = Arc::new(MemorySecretStore::new());
+    AppStore::open_at_path(&dir.join("db.sqlite"), secrets).unwrap()
+}
+
+fn apps_in(dir: &Path) -> FindApps {
+    let (home, command) = (dir.join("home"), dir.join("dbcraft-mcp"));
+    Arc::new(move || AgentApps {
+        paths: Some(ClientPaths::under(&home)),
+        entry: Some(ServerEntry {
+            command: command.clone(),
+            data_dir: None,
+        }),
+    })
+}
+
+struct Panel {
+    h: Harness,
+    /// Another view of the same database, like the one the server has.
+    store: AppStore,
+    dir: TempDir,
+}
+
+impl Panel {
+    fn open(connections: &[&ConnectionConfig]) -> Self {
+        let dir = TempDir::new();
+        let store = store(&dir.0);
+        for connection in connections {
+            store.save_connection(connection).unwrap();
+        }
+        let mut h = Harness::new(self::store(&dir.0));
+        h.app.find_agent_apps = apps_in(&dir.0);
+        h.app.toggle_agents();
+        h.wait_for("permisos", |app| app.agents.access.is_some());
+        Self { h, store, dir }
+    }
+
+    /// Texts of a new frame, with the center of each one.
+    fn texts(&mut self) -> Vec<(String, Pos2)> {
+        fn collect(shape: &Shape, found: &mut Vec<(String, Pos2)>) {
+            match shape {
+                Shape::Text(text) => {
+                    let center = text.visual_bounding_rect().center();
+                    found.push((text.galley.text().to_string(), center));
+                }
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, found)),
+                _ => {}
+            }
+        }
+        // The first one lays out what is new and the second one paints it.
+        self.h.frame(Vec::new(), Modifiers::NONE);
+        let output = self.h.frame(Vec::new(), Modifiers::NONE);
+        let mut found = Vec::new();
+        let shapes = output.shapes.iter();
+        shapes.for_each(|s| collect(&s.shape, &mut found));
+        assert!(found.iter().all(|(text, _)| !text.contains(SECRET)));
+        found
+    }
+
+    fn sees(&mut self, text: &str) -> bool {
+        self.texts().iter().any(|(t, _)| t.contains(text))
+    }
+
+    /// Presses the last control with exactly this text: a dialog is painted after the panel.
+    fn click(&mut self, text: &str) {
+        let texts = self.texts();
+        let found = texts.iter().rfind(|(t, _)| t == text);
+        let (_, pos) = *found.unwrap_or_else(|| panic!("no «{text}» in {texts:?}"));
+        self.h
+            .frame(vec![Event::PointerMoved(pos)], Modifiers::NONE);
+        for pressed in [true, false] {
+            let event = Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.h.frame(vec![event], Modifiers::NONE);
+        }
+    }
+
+    fn grant(&self, id: Uuid) -> AgentGrant {
+        self.store.agent_grant(id).unwrap()
+    }
+
+    fn wait_for_grant(&mut self, id: Uuid, level: AgentAccess) {
+        self.h.wait_for("permiso", |app| {
+            let Some(Ok(access)) = &app.agents.access else {
+                return false;
+            };
+            let mut all = access.connections.iter();
+            all.any(|c| c.id == id && c.grant.level == level)
+        });
+    }
+
+    fn status(&self, kind: ClientKind) -> ClientStatus {
+        let apps = &self.h.app.agents.apps.as_ref().unwrap().apps;
+        apps.iter().find(|a| a.kind == kind).unwrap().status.clone()
+    }
+
+    fn wait_for_note(&mut self, text: &str) {
+        self.h.wait_for(text, |app| {
+            app.agents.busy.is_none() && app.agents.notes.values().any(|n| n.text.contains(text))
+        });
+    }
+}
+
+fn connection(name: &str, tag: &str) -> ConnectionConfig {
+    let mut config = ConnectionConfig::sqlite_file(name, "ventas.db");
+    config.color_tag = Some(tag.to_string());
+    config
+}
+
+#[test]
+fn everything_starts_off_and_the_warning_never_goes_away() {
+    let dev = connection("taller", "dev");
+    let mut panel = Panel::open(&[&dev]);
+    assert!(panel.sees("no pueden usar ninguna conexión"));
+    assert!(!panel.store.agents_enabled().unwrap());
+    for tab in ["Acceso", "Aplicaciones", "Actividad"] {
+        panel.click(tab);
+        assert!(panel.sees(PRIVACY), "{tab}");
+    }
+
+    panel.click("Acceso");
+    panel.click("Permitir el acceso de agentes de IA");
+    panel.h.wait_for("encendido", |app| app.agents.is_enabled());
+    assert!(panel.sees("Ninguna conexión permitida todavía"));
+    panel.click("Lectura");
+    panel.wait_for_grant(dev.id, AgentAccess::Read);
+    assert!(panel.h.app.confirmation.is_none());
+    assert_eq!(panel.store.connections_for_agents().unwrap().len(), 1);
+
+    panel.click("Permitir el acceso de agentes de IA");
+    panel.h.wait_for("apagado", |app| !app.agents.is_enabled());
+    assert!(panel.store.connections_for_agents().unwrap().is_empty());
+    assert!(panel.sees("se conservan"));
+    assert_eq!(panel.grant(dev.id).level, AgentAccess::Read);
+}
+
+#[test]
+fn reading_production_needs_its_own_yes() {
+    let prod = connection("ventas", "prod");
+    let mut panel = Panel::open(&[&prod]);
+    // Both ways of saying no, the reflex Enter included, leave only the schema.
+    for key in [Key::Enter, Key::Escape] {
+        let level = AgentAccess::None;
+        panel.store.set_agent_access(prod.id, level).unwrap();
+        panel.wait_for_grant(prod.id, level);
+        panel.click("Lectura");
+        assert!(panel.sees("¿Permitir que los agentes lean filas de «ventas»?"));
+        assert_eq!(panel.grant(prod.id).level, AgentAccess::None, "not yet");
+        panel.h.key(Modifiers::NONE, key);
+        panel.wait_for_grant(prod.id, AgentAccess::Schema);
+        assert!(panel.h.app.confirmation.is_none());
+        assert!(!panel.grant(prod.id).production_read_confirmed);
+    }
+
+    panel.click("Lectura");
+    panel.click("Permitir la lectura");
+    panel.wait_for_grant(prod.id, AgentAccess::Read);
+    assert!(panel.grant(prod.id).production_read_confirmed);
+    assert!(panel.sees("Lectura de producción confirmada."));
+
+    // Pointing it to another database asks again.
+    let mut moved = prod.clone();
+    moved.database = "nominas.db".to_string();
+    panel.store.save_connection(&moved).unwrap();
+    panel.h.wait_for("otra base", |app| {
+        let Some(Ok(access)) = &app.agents.access else {
+            return false;
+        };
+        access.connections.iter().any(|c| c.needs_confirmation())
+    });
+    assert!(panel.sees("falta confirmar la lectura"));
+    panel.click("Confirmar la lectura...");
+    // Meanwhile it stops being the production of the question.
+    moved.color_tag = Some("dev".to_string());
+    panel.store.save_connection(&moved).unwrap();
+    panel.click("Permitir la lectura");
+    panel.wait_for_grant(prod.id, AgentAccess::Schema);
+    assert!(panel.sees("La conexión ha cambiado. Revisa su permiso."));
+}
+
+#[test]
+fn an_application_is_connected_undone_and_disconnected() {
+    let mut panel = Panel::open(&[]);
+    let home = panel.dir.0.join("home");
+    let file = home.join(".claude.json");
+    let before =
+        format!("{{\n  \"mcpServers\": {{\"otro\": {{\"env\": {{\"K\": \"{SECRET}\"}}}}}}\n}}\n");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(&file, &before).unwrap();
+    let read = || std::fs::read_to_string(&file).unwrap();
+    let kind = ClientKind::ClaudeCode;
+
+    assert!(panel.h.app.agents.apps.is_none(), "not read until asked");
+    panel.click("Aplicaciones");
+    panel
+        .h
+        .wait_for("aplicaciones", |app| app.agents.apps.is_some());
+    assert_eq!(panel.status(kind), ClientStatus::NotRegistered);
+
+    // The question shows the file and what is added. Declining writes nothing.
+    panel.click("Conectar");
+    panel
+        .h
+        .wait_for("pregunta", |app| app.confirmation.is_some());
+    assert!(panel.sees(".claude.json") && panel.sees("dbcraft-mcp"));
+    panel.h.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(read(), before);
+    assert!(panel.h.app.agents.busy.is_none());
+
+    panel.click("Conectar");
+    panel
+        .h
+        .wait_for("pregunta", |app| app.confirmation.is_some());
+    panel.click("Conectar");
+    panel.wait_for_note("el acceso de agentes está apagado");
+    assert!(read().contains("dbcraft-mcp") && read().contains(SECRET));
+    let copies = || {
+        let files = std::fs::read_dir(&home).unwrap().flatten();
+        let names = files.map(|f| f.file_name().into_string().unwrap());
+        names.filter(|n| n.ends_with(".bak")).count()
+    };
+    assert_eq!(copies(), 1);
+    panel.click("Deshacer el último cambio");
+    panel.wait_for_note("como antes");
+    assert_eq!((read(), copies()), (before.clone(), 0));
+
+    panel.click("Conectar");
+    panel
+        .h
+        .wait_for("pregunta", |app| app.confirmation.is_some());
+    // The application writes its file while the question is open.
+    let changed = before.replace("otro", "tercero");
+    std::fs::write(&file, &changed).unwrap();
+    panel.click("Conectar");
+    panel.wait_for_note("Cierra Claude Code y vuelve a intentarlo.");
+    assert_eq!(read(), changed);
+
+    for button in ["Conectar", "Desconectar"] {
+        panel.click(button);
+        panel
+            .h
+            .wait_for("pregunta", |app| app.confirmation.is_some());
+        panel.click(button);
+        let done = if button == "Conectar" {
+            "conectada, pero"
+        } else {
+            "desconectada"
+        };
+        panel.wait_for_note(done);
+    }
+    panel.h.wait_for("estado", |app| {
+        let apps = &app.agents.apps.as_ref().unwrap().apps;
+        apps[0].status == ClientStatus::NotRegistered
+    });
+    assert!(!read().contains("dbcraft"));
+}
+
+#[test]
+fn activity_is_listed_and_cleared() {
+    let mut panel = Panel::open(&[]);
+    panel.click("Actividad");
+    assert!(panel.sees("Ningún agente ha usado DB Craft todavía."));
+    let call = AgentCall {
+        client: Some("Agente\nraro".to_string()),
+        connection: None,
+        tool: "run_read_query".to_string(),
+        sql: Some("SELECT 1".to_string()),
+    };
+    let id = panel.store.begin_agent_call(&call).unwrap();
+    let outcome = AgentOutcome::Denied;
+    let result = panel.store.finish_agent_call(id, outcome, None, 3);
+    result.unwrap();
+    panel.h.wait_for(
+        "actividad",
+        |app| matches!(&app.agents.activity, Some(Ok(entries)) if !entries.is_empty()),
+    );
+    assert!(panel.sees("Consultó filas · Denegado"));
+    panel.click("Borrar registro");
+    panel.click("Borrar registro");
+    panel.h.wait_for(
+        "borrado",
+        |app| matches!(&app.agents.activity, Some(Ok(entries)) if entries.is_empty()),
+    );
+    assert!(panel.store.list_agent_activity(10).unwrap().is_empty());
+}
+
+#[test]
+fn the_panel_takes_the_place_of_the_explorer_and_keeps_quiet() {
+    let mut panel = Panel::open(&[]);
+    // At the top of the left panel: the word is also in the console.
+    let explorer = |panel: &mut Panel| {
+        let mut texts = panel.texts().into_iter();
+        texts.any(|(t, at)| t == "Explorador" && at.x < 200.0 && at.y < 120.0)
+    };
+    assert!(!explorer(&mut panel));
+    panel.h.key(Modifiers::COMMAND, Key::B);
+    assert!(explorer(&mut panel) && !panel.h.app.agents.open);
+
+    panel.h.app.toggle_agents();
+    panel.h.app.show_agents_tab(AgentsTab::Access);
+    std::thread::sleep(Duration::from_millis(300));
+    let worker = panel.h.app.agents_worker.take().unwrap();
+    worker.drain_events();
+    // Longer than a reading: nothing changed, so there is nothing to repaint.
+    std::thread::sleep(Duration::from_millis(2_300));
+    assert!(worker.drain_events().is_empty());
+    worker.finish();
+}
+
+#[test]
+fn without_local_storage_it_says_so() {
+    let mut h = Harness::in_memory();
+    h.app.toggle_agents();
+    assert!(matches!(&h.app.agents.access, Some(Err(e)) if e.contains("almacenamiento")));
+    for tab in [AgentsTab::Apps, AgentsTab::Activity, AgentsTab::Access] {
+        h.app.show_agents_tab(tab);
+        h.frame(Vec::new(), Modifiers::NONE);
+    }
+}
