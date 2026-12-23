@@ -1,13 +1,15 @@
 use dbcraft_core::{
     ColumnMeta, DbError, ForeignKeyMeta, IndexMeta, MetadataNode, ObjectKind, ObjectPath,
-    TableDetails,
+    TableDetails, TxState,
 };
 use tokio_postgres::Client;
 
+use crate::catalog_race;
 use crate::driver::map_pg_err;
 
 pub(crate) async fn list_children(
     client: &Client,
+    tx_state: TxState,
     parent: Option<&ObjectPath>,
 ) -> Result<Vec<MetadataNode>, DbError> {
     match parent {
@@ -97,7 +99,7 @@ pub(crate) async fn list_children(
             ) =>
         {
             let (schema, table) = split_schema_and_table(path)?;
-            let columns = fetch_columns(client, &schema, &table).await?;
+            let columns = fetch_columns(client, tx_state, &schema, &table).await?;
             Ok(columns
                 .into_iter()
                 .map(|c| {
@@ -126,10 +128,11 @@ pub(crate) async fn list_children(
 
 pub(crate) async fn table_details(
     client: &Client,
+    tx_state: TxState,
     path: &ObjectPath,
 ) -> Result<TableDetails, DbError> {
     let (schema, table) = split_schema_and_table(path)?;
-    let columns = fetch_columns(client, &schema, &table).await?;
+    let columns = fetch_columns(client, tx_state, &schema, &table).await?;
 
     let idx_rows = client
         .query(
@@ -226,12 +229,14 @@ pub(crate) async fn table_details(
 
 async fn fetch_columns(
     client: &Client,
+    tx_state: TxState,
     schema: &str,
     table: &str,
 ) -> Result<Vec<ColumnMeta>, DbError> {
-    let rows = client
-        .query(
-            r#"
+    let rows = catalog_race::query(
+        client,
+        tx_state,
+        r#"
             SELECT
                 a.attname AS column_name,
                 pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
@@ -251,10 +256,9 @@ async fn fetch_columns(
               AND NOT a.attisdropped
             ORDER BY a.attnum
             "#,
-            &[&schema, &table],
-        )
-        .await
-        .map_err(map_pg_err)?;
+        &[&schema, &table],
+    )
+    .await?;
 
     Ok(rows
         .into_iter()

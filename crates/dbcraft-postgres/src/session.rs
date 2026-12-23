@@ -196,17 +196,16 @@ impl DatabaseSession for PostgresSession {
         &mut self,
         parent: Option<&ObjectPath>,
     ) -> Result<Vec<MetadataNode>, DbError> {
-        introspection::list_children(&self.client, parent).await
+        introspection::list_children(&self.client, self.tx_state, parent).await
     }
 
     async fn table_details(&mut self, path: &ObjectPath) -> Result<TableDetails, DbError> {
-        introspection::table_details(&self.client, path).await
+        introspection::table_details(&self.client, self.tx_state, path).await
     }
 
     async fn read_schema(&mut self) -> Result<SchemaModel, DbError> {
-        schema_reader::read_schema(&mut self.client, self.tx_state)
-            .await
-            .map_err(map_pg_err)
+        let model = schema_reader::read_schema(&mut self.client, self.tx_state).await?;
+        Ok(model)
     }
 
     async fn schema_version(&mut self) -> Result<Option<String>, DbError> {

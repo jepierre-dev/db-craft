@@ -1,3 +1,4 @@
+mod catalog_race;
 mod driver;
 mod introspection;
 mod migrator;
