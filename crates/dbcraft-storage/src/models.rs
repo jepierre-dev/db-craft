@@ -55,6 +55,8 @@ pub struct ConsoleBatch {
 pub struct RestoredConsoles {
     pub consoles: Vec<SavedConsole>,
     pub active: Option<Uuid>,
+    /// Encrypted consoles that the key in the vault does not open. Zero if the vault failed.
+    pub discardable: usize,
     pub notices: Vec<ConsoleNotice>,
 }
 

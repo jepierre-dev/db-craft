@@ -14,13 +14,33 @@ pub(crate) struct ConsoleCipher {
     key: RandomizedNonceKey,
 }
 
-impl ConsoleCipher {
-    /// Reads the key from the vault. `Ok(None)` means that the vault works but has no key.
-    pub fn load(secrets: &dyn SecretStore, account: &str) -> Result<Option<Self>, StorageError> {
-        match secrets.get_secret(account)? {
-            Some(encoded) => Self::from_encoded(&encoded).map(Some),
-            None => Ok(None),
+/// What a vault that answers says about the key.
+pub(crate) enum StoredKey {
+    Ready(ConsoleCipher),
+    Missing,
+    /// There is something in its place that is not a key.
+    Invalid,
+}
+
+impl StoredKey {
+    pub fn cipher(self) -> Option<ConsoleCipher> {
+        match self {
+            Self::Ready(cipher) => Some(cipher),
+            Self::Missing | Self::Invalid => None,
         }
+    }
+}
+
+impl ConsoleCipher {
+    /// Reads the key from the vault. An error always means that the vault itself failed.
+    pub fn load(secrets: &dyn SecretStore, account: &str) -> Result<StoredKey, StorageError> {
+        Ok(match secrets.get_secret(account)? {
+            Some(encoded) => match Self::from_encoded(&encoded) {
+                Ok(cipher) => StoredKey::Ready(cipher),
+                Err(_) => StoredKey::Invalid,
+            },
+            None => StoredKey::Missing,
+        })
     }
 
     /// Creates the key. Only valid when nothing was encrypted with a previous one.
@@ -31,7 +51,9 @@ impl ConsoleCipher {
         secrets.set_secret(account, &encoded)?;
         // Read back: it proves that the vault keeps it, and if another window has just created
         // one too, both end up using the same.
-        Self::load(secrets, account)?.ok_or_else(|| failure("el llavero no conservó la clave"))
+        Self::load(secrets, account)?
+            .cipher()
+            .ok_or_else(|| failure("el llavero no conservó la clave"))
     }
 
     fn from_encoded(encoded: &str) -> Result<Self, StorageError> {

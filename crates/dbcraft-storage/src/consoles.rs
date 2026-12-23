@@ -5,14 +5,16 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use dbcraft_core::redact_sql_secrets;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::console_cipher::{ConsoleCipher, ENCRYPTED_FORMAT};
+use crate::console_cipher::{ConsoleCipher, StoredKey, ENCRYPTED_FORMAT};
 use crate::error::StorageError;
 use crate::models::{ConsoleBatch, ConsoleFile, ConsoleNotice, RestoredConsoles, SavedConsole};
 use crate::secrets::SecretStore;
+
+mod discard;
 
 pub(crate) const CONSOLES_SCHEMA: &str = r#"
     CREATE TABLE IF NOT EXISTS consoles (
@@ -65,11 +67,14 @@ struct Row {
 /// could not read, or that another window has changed, are never overwritten nor deleted.
 pub struct ConsoleStore {
     conn: Connection,
+    path: PathBuf,
     secrets: Arc<dyn SecretStore>,
     key_account: String,
     cipher: Option<ConsoleCipher>,
     last_vault_attempt: Option<Instant>,
     rows: HashMap<Uuid, Row>,
+    /// Encrypted rows that a vault in working order has no key for.
+    discardable: usize,
     /// Consoles already reported as not saved.
     withheld: HashSet<Uuid>,
     warned_not_encrypted: bool,
@@ -88,10 +93,12 @@ impl ConsoleStore {
         Ok(Self {
             key_account,
             conn,
+            path: source.path.clone(),
             secrets: Arc::clone(&source.secrets),
             cipher: None,
             last_vault_attempt: None,
             rows: HashMap::new(),
+            discardable: 0,
             withheld: HashSet::new(),
             warned_not_encrypted: false,
             pending_scrub: false,
@@ -142,12 +149,14 @@ impl ConsoleStore {
                 consoles: unreadable,
             });
         }
+        restored.discardable = self.discardable;
         Ok(restored)
     }
 
     /// Writes what changed, all or nothing.
     pub fn save(&mut self, batch: &ConsoleBatch) -> Result<Vec<ConsoleNotice>, StorageError> {
         let mut notices = Vec::new();
+        self.follow_key_account()?;
         let retry = self
             .last_vault_attempt
             .is_none_or(|at| at.elapsed() >= VAULT_RETRY);
@@ -156,7 +165,11 @@ impl ConsoleStore {
             self.open_vault(true, &mut notices)?;
         }
 
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if stored_key_account(&tx)? != self.key_account {
+            // Encrypted with the previous key, nobody could read them later.
+            return Err(StorageError::ConsolesChanged);
+        }
         let mut rows = self.rows.clone();
         for console in &batch.changed {
             if self.cipher.is_none() && redact_sql_secrets(&console.sql) != console.sql {
@@ -300,15 +313,26 @@ impl ConsoleStore {
     ) -> Result<(), StorageError> {
         self.last_vault_attempt = Some(Instant::now());
         let encrypted = self.count(ENCRYPTED_FORMAT)?;
+        self.discardable = 0;
         self.cipher = match ConsoleCipher::load(self.secrets.as_ref(), &self.key_account) {
-            Ok(Some(cipher)) => Some(cipher),
+            Ok(StoredKey::Ready(cipher)) => {
+                self.discardable = discard::unreadable_rows(&self.conn, Some(&cipher))?.len();
+                Some(cipher)
+            }
             // A new key would leave those rows unreadable for good even if the old one came back.
-            Ok(None) if encrypted > 0 => None,
-            Ok(None) if !create => {
+            // Only the user can give them up.
+            Ok(_) if encrypted > 0 => {
+                self.discardable = encrypted;
+                None
+            }
+            Ok(StoredKey::Invalid) => None,
+            Ok(StoredKey::Missing) if !create => {
                 self.last_vault_attempt = None;
                 return Ok(());
             }
-            Ok(None) => ConsoleCipher::create(self.secrets.as_ref(), &self.key_account).ok(),
+            Ok(StoredKey::Missing) => {
+                ConsoleCipher::create(self.secrets.as_ref(), &self.key_account).ok()
+            }
             Err(_) => None,
         };
         if self.cipher.is_some() {
@@ -322,6 +346,17 @@ impl ConsoleStore {
                 });
             }
             notices.push(ConsoleNotice::NotEncrypted);
+        }
+        Ok(())
+    }
+
+    /// Another window may have changed the key. Writing with the old one would lose the text.
+    fn follow_key_account(&mut self) -> Result<(), StorageError> {
+        let current = stored_key_account(&self.conn)?;
+        if current != self.key_account {
+            self.key_account = current;
+            self.cipher = None;
+            self.last_vault_attempt = None;
         }
         Ok(())
     }
@@ -378,11 +413,19 @@ impl ConsoleStore {
 }
 
 fn key_account(conn: &Connection) -> Result<String, StorageError> {
-    let new = format!("consoles:{}", Uuid::new_v4());
+    let new = new_key_account();
     conn.execute(
         "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?1, ?2)",
         params![KEY_ACCOUNT_SETTING, new],
     )?;
+    stored_key_account(conn)
+}
+
+fn new_key_account() -> String {
+    format!("consoles:{}", Uuid::new_v4())
+}
+
+fn stored_key_account(conn: &Connection) -> Result<String, StorageError> {
     Ok(conn.query_row(
         "SELECT value FROM app_settings WHERE key = ?1",
         params![KEY_ACCOUNT_SETTING],

@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use super::*;
 use crate::secrets::MemorySecretStore;
@@ -6,9 +7,13 @@ use crate::store::AppStore;
 
 /// Vault that can be switched off, like a locked keyring.
 #[derive(Default)]
-struct FlakyVault {
+pub(super) struct FlakyVault {
     inner: MemorySecretStore,
     down: AtomicBool,
+    /// It can be read, but keeps nothing new.
+    pub read_only: AtomicBool,
+    /// Every account ever written, in order.
+    pub written: Mutex<Vec<String>>,
 }
 
 impl FlakyVault {
@@ -23,6 +28,10 @@ impl FlakyVault {
 impl SecretStore for FlakyVault {
     fn set_secret(&self, account: &str, secret: &str) -> Result<(), StorageError> {
         self.check()?;
+        if self.read_only.load(Ordering::SeqCst) {
+            return Err(StorageError::Secret("solo lectura".to_string()));
+        }
+        self.written.lock().unwrap().push(account.to_string());
         self.inner.set_secret(account, secret)
     }
 
@@ -37,13 +46,13 @@ impl SecretStore for FlakyVault {
     }
 }
 
-struct Fixture {
-    dir: PathBuf,
-    vault: Arc<FlakyVault>,
+pub(super) struct Fixture {
+    pub dir: PathBuf,
+    pub vault: Arc<FlakyVault>,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("dbcraft-consoles-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         Self {
@@ -52,17 +61,17 @@ impl Fixture {
         }
     }
 
-    fn vault_down(&self, down: bool) {
+    pub fn vault_down(&self, down: bool) {
         self.vault.down.store(down, Ordering::SeqCst);
     }
 
-    fn open(&self) -> ConsoleStore {
+    pub fn open(&self) -> ConsoleStore {
         let app = AppStore::open_at_path(&self.dir.join("db.sqlite"), self.vault.clone()).unwrap();
         ConsoleStore::open(&app.console_source().unwrap()).unwrap()
     }
 
     /// True if the text is in any file of the folder, the write-ahead log included.
-    fn on_disk(&self, text: &str) -> bool {
+    pub fn on_disk(&self, text: &str) -> bool {
         std::fs::read_dir(&self.dir).unwrap().any(|entry| {
             let bytes = std::fs::read(entry.unwrap().path()).unwrap();
             bytes.windows(text.len()).any(|w| w == text.as_bytes())
@@ -76,7 +85,7 @@ impl Drop for Fixture {
     }
 }
 
-fn console(sql: &str) -> SavedConsole {
+pub(super) fn console(sql: &str) -> SavedConsole {
     SavedConsole {
         id: Uuid::new_v4(),
         title: "Consola 1".to_string(),
@@ -87,7 +96,7 @@ fn console(sql: &str) -> SavedConsole {
     }
 }
 
-fn batch(consoles: &[SavedConsole]) -> ConsoleBatch {
+pub(super) fn batch(consoles: &[SavedConsole]) -> ConsoleBatch {
     ConsoleBatch {
         changed: consoles.to_vec(),
         closed: Vec::new(),
