@@ -57,7 +57,9 @@ impl Harness {
     pub fn frame_with(&mut self, input: egui::RawInput) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
         let mut input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+            screen_rect: input
+                .screen_rect
+                .or_else(|| Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)))),
             time: Some(self.time),
             focused: true,
             ..input
