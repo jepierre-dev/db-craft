@@ -6,4 +6,4 @@ pub mod store;
 pub use error::StorageError;
 pub use models::QueryHistoryEntry;
 pub use secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
-pub use store::AppStore;
+pub use store::{AppStore, DiagramPosition};
