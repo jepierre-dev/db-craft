@@ -43,6 +43,11 @@ fn at_the_end(state: State) -> (Program, Disk) {
         program.wait("perder las filas", |app| {
             rows(app).unwrap().rows.is_lost(LAST)
         });
+        // The notice comes a little later: a test that counts errors must not take it for its own.
+        program.wait("avisar de la lectura", |app| {
+            let shown = errors(app);
+            shown.iter().any(|e| e.starts_with("Algunas filas"))
+        });
     }
     assert!(program.rows().rows.view(LAST).is_none());
     (program, disk)
