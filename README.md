@@ -56,6 +56,8 @@ Tests run on Windows, Linux and macOS. Performance has only been measured on Win
 
 Download the file for your system from [GitHub Releases](https://github.com/jepierre-dev/db-craft/releases): Windows (x86-64), Linux (x86-64) or macOS (Apple silicon).
 
+On Windows, v0.1.0 may need the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) (x64). Install it if the app does not open or reports that `VCRUNTIME140.dll` is missing.
+
 On Linux, the app needs D-Bus, OpenGL and the usual X11 or Wayland libraries, which desktop systems already include.
 
 **The executables are not signed.** Windows SmartScreen and macOS Gatekeeper may warn or block them, because they cannot tell who published them. Verify the download first, or build from source if you prefer.

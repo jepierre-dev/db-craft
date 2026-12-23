@@ -9,6 +9,9 @@
 - [ ] `version = "0.2.0"` en `[workspace.package]` del `Cargo.toml` raíz. Los crates la heredan.
 - [ ] `Cargo.lock` actualizado con `cargo update --workspace`, que solo cambia los crates propios. La publicación usa `--locked` y falla si no coincide.
 - [ ] `CHANGELOG.md`: `[Unreleased]` pasa a `[0.2.0] - AAAA-MM-DD`, y se abre un `[Unreleased]` vacío. El cambio incompatible del cifrado queda el primero.
+- [ ] Texto para `CHANGELOG.md`, en **Fixed**:
+  > - The Windows executable no longer needs the Microsoft Visual C++ Redistributable.
+- [ ] `README.md`: quitar la nota sobre Visual C++ Redistributable, que solo afecta a la v0.1.0.
 - [ ] `README.md`: la tabla de estado compara la v0.2.0 en lugar de la v0.1.0, y el ejemplo de PowerShell usa el nombre del archivo nuevo.
 - [ ] `SECURITY.md`: el aviso sobre la 0.1.0 pide actualizar a la 0.2.0.
 - [ ] `docs/PERFORMANCE.md`: medido de nuevo con `scripts/measure.ps1`. El README solo repite cifras de ese documento.
@@ -43,13 +46,14 @@ Qué comprueba el workflow en una máquina limpia de cada sistema:
 |---|---|---|---|
 | Coincide con `SHA256SUMS.txt` | Sí | Sí | Sí |
 | Contiene ejecutable, licencias y `CHANGELOG.md` | Sí | Sí | Sí |
+| Solo necesita bibliotecas de Windows | Sí | No aplica | No aplica |
 | El ejecutable arranca | Sí, si la máquina tiene OpenGL | Sí, con pantalla virtual | Sí, si la máquina tiene OpenGL |
 | La ventana es visible | Sí, si la máquina tiene OpenGL | Sí | No se puede comprobar |
 
 Lo que queda para una persona, con los paquetes del ensayo:
 
 - [ ] Conectar con SQLite y con PostgreSQL, ejecutar una consulta, exportar el resultado y guardar una contraseña en el llavero.
-- [ ] Abrir la app en un Windows recién instalado. **Pendiente conocido:** el ejecutable de la 0.1.0 necesita `VCRUNTIME140.dll`, que no viene con Windows. El workflow lo avisa.
+- [ ] Abrir la app en un Windows recién instalado. El de la 0.1.0 podía fallar por falta de `VCRUNTIME140.dll`; ahora va incluido y el workflow rechaza un ejecutable que necesite bibliotecas ajenas a Windows.
 - [ ] Ver los avisos de SmartScreen y Gatekeeper al abrir una descarga real sin firmar.
 - [ ] Si falta un equipo para probar alguno, las notas de la versión lo dicen.
 
