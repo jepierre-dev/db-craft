@@ -29,7 +29,8 @@ Todo empieza apagado. Hay un interruptor general y un nivel por conexión:
 |---|---|---|
 | `list_connections` | — | Nombre, motor, entorno y permiso. Nunca la dirección ni la ruta. |
 | `describe_schema` | Solo esquema | Estructura, con filtro y por páginas. |
-| `draft_migration` | Solo esquema | Redacta el SQL de una migración. No lo ejecuta. |
+| `draw_diagram` | Solo esquema | Diagrama en Mermaid: toda la base, un esquema, o una tabla y sus vecinas. |
+| `draft_migration` | Solo esquema | Redacta una migración, con el riesgo de cada paso, lo que se pierde y lo no soportado. No la ejecuta. |
 | `run_read_query` | Lectura | Una consulta de lectura. |
 | `explain_query` | Lectura | Plan estimado, sin ejecutar la consulta. |
 
@@ -42,6 +43,7 @@ Todo empieza apagado. Hay un interruptor general y un nivel por conexión:
 | Datos por respuesta | — | 64 KiB |
 | Valor de una celda | — | 4 KiB |
 | Texto del SQL | — | 64 KiB |
+| Tablas en un diagrama | 40 | 150 |
 | Operaciones a la vez | — | 4 |
 
 Si algo se recorta, la respuesta lo dice. Cancelar en el cliente cancela en la base de datos.
