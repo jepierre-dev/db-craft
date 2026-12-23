@@ -384,3 +384,50 @@ fn postgres_names_the_console_in_the_way_whether_it_reads_or_has_a_transaction()
     assert!(editing(&h).outcome.is_some());
     run(&mut h, &format!("DROP SCHEMA {schema} CASCADE"));
 }
+
+/// `cargo test --release -p dbcraft-ui measure_opening -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, only meaningful in release"]
+fn measure_opening_500_tables() {
+    use std::time::Instant;
+    let dir = TempDir::new();
+    let mut h = Harness::in_memory();
+    let path = dir.0.join("grande.db");
+    let config = ConnectionConfig::sqlite_file("g", path.to_string_lossy());
+    connect(&mut h, config);
+    run(&mut h, "BEGIN");
+    for i in 0..500 {
+        let columns: String = (0..6).map(|c| format!(", campo_{c} TEXT")).collect();
+        let target = i * 7 % i.max(1);
+        run(
+            &mut h,
+            &format!(
+                "CREATE TABLE tabla_{i} (id INTEGER PRIMARY KEY, \
+                 otra INTEGER REFERENCES tabla_{target}(id){columns})"
+            ),
+        );
+    }
+    run(&mut h, "COMMIT");
+    let ctx = h.ctx.clone();
+    for name in ["first time", "from memory", "from memory", "from memory"] {
+        h.app.close_diagram();
+        let start = Instant::now();
+        h.app.show_diagram(&ctx, DiagramView::All);
+        let since = || start.elapsed().as_secs_f64() * 1e3;
+        let (mut known, mut worst) = (None, 0.0_f64);
+        while h.app.diagram.as_ref().unwrap().reading.is_some() {
+            let frame = Instant::now();
+            h.frame(Vec::new(), Modifiers::NONE);
+            worst = worst.max(frame.elapsed().as_secs_f64() * 1e3);
+            if h.app.diagram.as_ref().unwrap().source.is_some() {
+                known.get_or_insert_with(since);
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        println!(
+            "{name}: schema in view {:.1} ms, confirmed {:.1} ms, worst frame {worst:.1} ms",
+            known.unwrap_or_else(since),
+            since()
+        );
+    }
+}
