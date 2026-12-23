@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::DbCraftApp;
 use crate::app::editing::editor_id;
 use crate::state::{ParameterKind, RunScope};
+use crate::theme::sql_highlight::highlight_sql;
 
 struct Harness {
     ctx: egui::Context,
@@ -276,8 +277,8 @@ fn a_closed_console_can_be_reopened() {
 #[test]
 #[ignore = "measurement"]
 fn frame_times_with_long_scripts() {
-    println!("| Líneas | Cuadro en reposo | Cuadro al escribir | Triangular |");
-    println!("|---|---|---|---|");
+    println!("| Líneas | Cuadro en reposo | Cuadro al escribir | Triangular | Resaltar | Sentencia actual |");
+    println!("|---|---|---|---|---|---|");
     for lines in [1_000, 10_000, 50_000] {
         let mut h = Harness::in_memory();
         let sql: String = (0..lines)
@@ -315,11 +316,26 @@ fn frame_times_with_long_scripts() {
             times.sort();
             times[times.len() / 2].as_secs_f64() * 1000.0
         };
+        // Our own share of every frame, apart from what egui does.
+        let palette = h.app.palette();
+        let (mut highlight, mut statement) = (Vec::new(), Vec::new());
+        for _ in 0..samples {
+            let tab = &h.app.tabs[0];
+            let start = Instant::now();
+            let font = egui::FontId::monospace(14.0);
+            let _ = highlight_sql(&tab.sql, font, &palette, 1_000.0);
+            highlight.push(start.elapsed());
+            let start = Instant::now();
+            let _ = tab.current_statement();
+            statement.push(start.elapsed());
+        }
         println!(
-            "| {lines} | {:.1} ms | {:.1} ms | {:.1} ms |",
+            "| {lines} | {:.1} ms | {:.1} ms | {:.1} ms | {:.1} ms | {:.1} ms |",
             median(&mut idle),
             median(&mut typing),
-            median(&mut tessellation)
+            median(&mut tessellation),
+            median(&mut highlight),
+            median(&mut statement)
         );
     }
 }

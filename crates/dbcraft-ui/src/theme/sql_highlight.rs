@@ -134,6 +134,14 @@ fn append_span(job: &mut LayoutJob, text: &str, font_id: &FontId, color: Color32
     if text.is_empty() {
         return;
     }
+    // Fewer sections make both the layout and its cache faster, which is noticeable in long texts.
+    if let Some(last) = job.sections.last_mut() {
+        if last.format.color == color {
+            job.text.push_str(text);
+            last.byte_range.end = job.text.len();
+            return;
+        }
+    }
     job.append(
         text,
         0.0,
@@ -299,6 +307,12 @@ mod tests {
         let job = highlight_sql(sql, FontId::monospace(13.0), &palette, f32::INFINITY);
 
         assert_eq!(job.text, sql);
+        let mut covered = 0;
+        for section in &job.sections {
+            assert_eq!(section.byte_range.start, covered);
+            covered = section.byte_range.end;
+        }
+        assert_eq!(covered, sql.len());
         assert!(job
             .sections
             .iter()
