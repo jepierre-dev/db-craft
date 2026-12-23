@@ -5,7 +5,16 @@
 pub fn split_url_password(raw: &str) -> (String, Option<String>) {
     match raw.find("://") {
         Some(pos) => split_uri(raw, pos + 3),
-        None => split_conninfo(raw),
+        None => split_conninfo(raw, "password"),
+    }
+}
+
+/// Takes a parameter out of a connection string, returning the rest and its decoded value.
+pub fn split_url_param(raw: &str, key: &str) -> (String, Option<String>) {
+    if raw.contains("://") {
+        split_query(raw, key)
+    } else {
+        split_conninfo(raw, key)
     }
 }
 
@@ -51,28 +60,33 @@ fn split_uri(raw: &str, auth_start: usize) -> (String, Option<String>) {
         None => rest.to_string(),
     };
 
-    let Some((base, query)) = rest.split_once('?') else {
-        return (format!("{scheme}{rest}"), password);
+    let (rest, from_query) = split_query(&rest, "password");
+    (format!("{scheme}{rest}"), from_query.or(password))
+}
+
+fn split_query(url: &str, key: &str) -> (String, Option<String>) {
+    let Some((base, query)) = url.split_once('?') else {
+        return (url.to_string(), None);
     };
+    let mut value = None;
     let mut kept = Vec::new();
     for param in query.split('&') {
         match param.split_once('=') {
-            Some(("password", value)) => password = Some(percent_decode(value)),
+            Some((name, text)) if name == key => value = Some(percent_decode(text)),
             _ => kept.push(param),
         }
     }
-    let query = if kept.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", kept.join("&"))
+    let rest = match kept.join("&") {
+        params if params.is_empty() => base.to_string(),
+        params => format!("{base}?{params}"),
     };
-    (format!("{scheme}{base}{query}"), password)
+    (rest, value)
 }
 
-fn split_conninfo(raw: &str) -> (String, Option<String>) {
+fn split_conninfo(raw: &str, wanted: &str) -> (String, Option<String>) {
     let bytes = raw.as_bytes();
     let mut kept = Vec::new();
-    let mut password = None;
+    let mut found = None;
     let mut i = 0;
 
     while i < bytes.len() {
@@ -107,15 +121,15 @@ fn split_conninfo(raw: &str) -> (String, Option<String>) {
             i += 1;
         }
         i = i.min(bytes.len());
-        if key == "password" {
-            password = Some(unescape_conninfo(&raw[value_start..i]));
+        if key == wanted {
+            found = Some(unescape_conninfo(&raw[value_start..i]));
         } else {
             kept.push(raw[start..i].trim_end());
         }
     }
 
-    match password {
-        Some(_) => (kept.join(" "), password),
+    match found {
+        Some(_) => (kept.join(" "), found),
         None => (raw.to_string(), None),
     }
 }
@@ -136,7 +150,7 @@ fn unescape_conninfo(value: &str) -> String {
     out
 }
 
-fn percent_decode(value: &str) -> String {
+pub fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
     let mut out = Vec::with_capacity(bytes.len());
@@ -194,6 +208,21 @@ mod tests {
         assert_eq!(
             split(r"host=db password='a b\'c' user=ana"),
             ("host=db user=ana".into(), Some("a b'c".into()))
+        );
+    }
+
+    #[test]
+    fn takes_other_parameters_out_too() {
+        assert_eq!(
+            split_url_param("postgres://db/app?a=1&sslmode=verify-full&b=2", "sslmode"),
+            (
+                "postgres://db/app?a=1&b=2".into(),
+                Some("verify-full".into())
+            )
+        );
+        assert_eq!(
+            split_url_param("host=db sslmode=require", "sslmode"),
+            ("host=db".into(), Some("require".into()))
         );
     }
 

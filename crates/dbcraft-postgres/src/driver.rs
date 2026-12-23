@@ -3,14 +3,16 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcraft_core::{
-    ConnectionConfig, ConnectionMode, DatabaseDriver, DatabaseSession, DbError, EngineCapabilities,
-    EngineKind, ServerInfo,
+    split_url_param, ConnectionConfig, ConnectionMode, DatabaseDriver, DatabaseSession, DbError,
+    EngineCapabilities, EngineKind, ServerInfo,
 };
 use tokio::task::JoinHandle;
 use tokio_postgres::error::SqlState;
-use tokio_postgres::{Client, Config, NoTls};
+use tokio_postgres::{Client, Config};
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::session::PostgresSession;
+use crate::tls;
 
 /// Without a limit, a host that drops packets keeps the UI in "connecting" for minutes.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,7 +50,19 @@ pub(crate) fn map_pg_err(err: tokio_postgres::Error) -> DbError {
 
 /// Explains why a connection could not be opened, including the underlying cause.
 fn map_connect_err(err: tokio_postgres::Error) -> DbError {
+    if let Some(explanation) = tls::explain(&err) {
+        return DbError::Connection(explanation);
+    }
+    // Servers that insist on TLS reject the login itself, so the code looks like bad credentials.
+    let wants_tls = err.as_db_error().is_some_and(|e| {
+        ["no encryption", "SSL off"]
+            .iter()
+            .any(|t| e.message().contains(t))
+    });
     let reason = match err.code() {
+        _ if wants_tls => {
+            Some("el servidor solo acepta conexiones cifradas: elige «Automático» en Cifrado")
+        }
         Some(&SqlState::INVALID_PASSWORD | &SqlState::INVALID_AUTHORIZATION_SPECIFICATION) => {
             Some("usuario o contraseña incorrectos")
         }
@@ -82,13 +96,15 @@ fn describe_with_causes(err: &tokio_postgres::Error) -> String {
 
 fn build_pg_config(cfg: &ConnectionConfig) -> Result<Config, DbError> {
     if let Some(url) = cfg.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        // `required_tls` already took it into account, and the parser rejects some valid values.
+        let (url, _) = split_url_param(url, "sslmode");
         let mut pg = url
             .parse::<Config>()
             .map_err(|e| DbError::InvalidConfig(format!("URL de PostgreSQL inválida: {e}")))?;
         if let (None, Some(password)) = (pg.get_password(), cfg.password.as_deref()) {
             pg.password(password);
         }
-        return Ok(with_defaults(pg));
+        return Ok(with_defaults(pg, cfg));
     }
 
     let mut pg = Config::new();
@@ -110,10 +126,11 @@ fn build_pg_config(cfg: &ConnectionConfig) -> Result<Config, DbError> {
     if let Some(password) = cfg.password.as_deref() {
         pg.password(password);
     }
-    Ok(with_defaults(pg))
+    Ok(with_defaults(pg, cfg))
 }
 
-fn with_defaults(mut pg: Config) -> Config {
+fn with_defaults(mut pg: Config, cfg: &ConnectionConfig) -> Config {
+    pg.ssl_mode(tls::ssl_mode(cfg.required_tls()));
     if pg.get_application_name().is_none() {
         pg.application_name("db-craft");
     }
@@ -125,9 +142,10 @@ fn with_defaults(mut pg: Config) -> Config {
 
 async fn connect_client(
     cfg: &ConnectionConfig,
-) -> Result<(Client, JoinHandle<()>, ServerInfo), DbError> {
+) -> Result<(Client, JoinHandle<()>, ServerInfo, MakeRustlsConnect), DbError> {
     let pg_cfg = build_pg_config(cfg)?;
-    let (client, connection) = pg_cfg.connect(NoTls).await.map_err(map_connect_err)?;
+    let tls = tls::connector(cfg.required_tls()).await?;
+    let (client, connection) = pg_cfg.connect(tls.clone()).await.map_err(map_connect_err)?;
 
     let conn_task = tokio::spawn(async move {
         if let Err(e) = connection.await {
@@ -158,7 +176,7 @@ async fn connect_client(
         database,
     };
 
-    Ok((client, conn_task, info))
+    Ok((client, conn_task, info, tls))
 }
 
 #[async_trait]
@@ -174,14 +192,14 @@ impl DatabaseDriver for PostgresDriver {
             supports_transactions: true,
             supports_server_cancel: true,
             supports_explain: true,
-            supports_tls: false,
+            supports_tls: true,
             identifier_quote: '"',
             connection_mode: ConnectionMode::Network { default_port: 5432 },
         }
     }
 
     async fn test_connection(&self, config: &ConnectionConfig) -> Result<ServerInfo, DbError> {
-        let (_client, conn_task, info) = connect_client(config).await?;
+        let (_client, conn_task, info, _tls) = connect_client(config).await?;
         conn_task.abort();
         Ok(info)
     }
@@ -190,12 +208,13 @@ impl DatabaseDriver for PostgresDriver {
         &self,
         config: &ConnectionConfig,
     ) -> Result<Box<dyn DatabaseSession>, DbError> {
-        let (client, conn_task, server_info) = connect_client(config).await?;
+        let (client, conn_task, server_info, tls) = connect_client(config).await?;
         Ok(Box::new(PostgresSession::new(
             client,
             conn_task,
             server_info,
             config.read_only,
+            tls,
         )))
     }
 }

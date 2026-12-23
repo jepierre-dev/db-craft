@@ -17,7 +17,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
 - **100% Native Rust (`eframe`/`egui` + `tokio`)**: zero JVM, zero Electron, reactive repainting (`~0%` idle CPU), and virtualized data grids.
 - **Multi-Engine Architecture**: Clean/Hexagonal workspace where `dbcraft-ui` is completely decoupled from engine drivers via `DatabaseDriver`, `DatabaseSession`, and `EngineCapabilities`.
 - **PostgreSQL + SQLite out of the box**:
-  - **PostgreSQL (`tokio-postgres`)**: exact OID type mapping, lossless binary `NUMERIC`, native `CancelToken`, `pg_catalog` lazy introspection, and column metadata even on 0-row queries.
+  - **PostgreSQL (`tokio-postgres` + `rustls`)**: connections to other computers encrypted and verified by default, exact OID type mapping, lossless binary `NUMERIC`, native `CancelToken`, `pg_catalog` lazy introspection, and column metadata even on 0-row queries.
   - **SQLite (`rusqlite` bundled)**: dedicated thread per session, `InterruptHandle` cancellation, and zero-setup `:memory:` mode.
 - **Safe & Productive Daily Workflow**:
   - Bounded streaming (`max_rows + 1`) so accidental unbounded `SELECT` queries never blow up RAM.
@@ -27,10 +27,6 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
   - Keyboard first: `Ctrl+K` search everywhere, `Ctrl+T`/`Ctrl+W`/`Ctrl+Tab` consoles, `Ctrl+B` explorer, `F5` refresh, arrow keys and `Ctrl+C` in the grid.
   - Export to **CSV** (plain or spreadsheet-safe), **JSON**, and **SQL `INSERT`**, per-cell/row clipboard copy, Table Structure/DDL inspector, `EXPLAIN`, and inline grid editing with SQL diff preview, applied all or nothing.
-
-## Known Limitations
-
-- **PostgreSQL connections are not encrypted yet.** For servers outside your own computer, use a VPN or an SSH tunnel. The app warns about it in the connection dialog and in the status bar.
 
 ## Quick Start
 

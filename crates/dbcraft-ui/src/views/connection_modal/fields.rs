@@ -1,14 +1,11 @@
-use dbcraft_core::{ConnectionMode, EngineKind};
-use egui::{CornerRadius, Key, RichText, Sense, Stroke, TextEdit, Vec2};
-use uuid::Uuid;
+use dbcraft_core::{ConnectionMode, TlsMode};
+use egui::{CornerRadius, RichText, Sense, Stroke, TextEdit, Vec2};
 
+use super::FIELD_WIDTH;
 use crate::app::DbCraftApp;
-use crate::runtime::UiCommand;
 use crate::state::{ConnectionForm, FormField};
 use crate::theme::{self, Palette};
-use crate::views::is_exposed;
 
-const FIELD_WIDTH: f32 = 300.0;
 const GROUP_PRESETS: [&str; 4] = ["Local", "Desarrollo", "Staging", "Producción"];
 const COLOR_SWATCHES: [(&str, Option<&str>); 5] = [
     ("Sin color", None),
@@ -18,103 +15,37 @@ const COLOR_SWATCHES: [(&str, Option<&str>); 5] = [
     ("Producción", Some("prod")),
 ];
 
-#[derive(Clone, Copy)]
-enum Action {
-    Test,
-    Save,
-    SaveAndConnect,
-    Close,
-}
+const TLS_CHOICES: [(Option<TlsMode>, &str, &str); 4] = [
+    (
+        None,
+        "Automático",
+        "Fuera de este equipo, cifra y verifica. En este equipo, cifra si el servidor lo ofrece.",
+    ),
+    (
+        Some(TlsMode::Verify),
+        "Cifrar y verificar",
+        "Comprueba con su certificado que el servidor es quien dice ser.",
+    ),
+    (
+        Some(TlsMode::Encrypt),
+        "Cifrar sin verificar",
+        "Para servidores con un certificado propio que este equipo no conoce.",
+    ),
+    (
+        Some(TlsMode::Disable),
+        "Sin cifrar",
+        "Para redes de confianza: una VPN o un túnel SSH.",
+    ),
+];
 
-pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
-    if !app.conn_form.open {
-        return;
-    }
-    let p = app.palette();
-    let mut action = None;
-
-    let modal = egui::Modal::new(egui::Id::new("connection_modal"))
-        .frame(theme::modal_frame(&p, app.theme_mode))
-        .show(ctx, |ui| {
-            ui.set_width(FIELD_WIDTH + 140.0);
-            let title = if app.conn_form.editing_id.is_some() {
-                "Editar conexión"
-            } else {
-                "Nueva conexión"
-            };
-            if theme::dialog_title(ui, &p, title) {
-                action = Some(Action::Close);
-            }
-            ui.add_space(8.0);
-
-            egui::ScrollArea::vertical()
-                .max_height((ctx.screen_rect().height() - 170.0).max(200.0))
-                .show(ui, |ui| {
-                    egui::Grid::new("conn_form_grid")
-                        .num_columns(2)
-                        .spacing([16.0, 10.0])
-                        .show(ui, |ui| form_fields(app, ui, &p));
-                    security_notes(app, ui, &p);
-                });
-
-            ui.add_space(10.0);
-            test_status(&app.conn_form, ui, &p);
-            ui.separator();
-            ui.add_space(6.0);
-            if let Some(chosen) = buttons(&app.conn_form, ui, &p) {
-                action = Some(chosen);
-            }
-        });
-
-    // Clicking outside is ignored on purpose: it would throw away what was typed.
-    let escape = ctx.input(|i| i.key_pressed(Key::Escape));
-    if modal.is_top_modal && !modal.any_popup_open && escape {
-        action = Some(Action::Close);
-    }
-    if let Some(action) = action {
-        run(app, action);
-    }
-}
-
-fn run(app: &mut DbCraftApp, action: Action) {
-    if matches!(action, Action::Close) {
-        app.conn_form.close();
-        return;
-    }
-    app.conn_form.test_status = None;
-    if !app.conn_form.validate() {
-        return;
-    }
-    let config = app.conn_form.to_config();
-    match action {
-        Action::Test => {
-            let test_id = Uuid::new_v4();
-            app.conn_form.test_id = Some(test_id);
-            // While editing, an empty password field means "the one already stored".
-            let config = app.with_stored_password(config);
-            app.worker
-                .send(UiCommand::TestConnection { test_id, config });
-        }
-        Action::Save | Action::SaveAndConnect => {
-            app.save_connection_entry(&config);
-            app.conn_form.close();
-            if matches!(action, Action::SaveAndConnect) {
-                app.connect_to_saved(config);
-            }
-        }
-        Action::Close => {}
-    }
-}
-
-fn form_fields(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
+pub(super) fn form_fields(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
     label(ui, p, "Motor");
     engine_selector(app, ui);
     ui.end_row();
 
-    let mode = app
-        .registry
-        .capabilities(app.conn_form.engine)
-        .map(|c| c.connection_mode);
+    let capabilities = app.registry.capabilities(app.conn_form.engine);
+    let supports_tls = capabilities.as_ref().is_some_and(|c| c.supports_tls);
+    let mode = capabilities.map(|c| c.connection_mode);
     let form = &mut app.conn_form;
 
     label(ui, p, "Nombre");
@@ -126,7 +57,14 @@ fn form_fields(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
 
     match mode {
         Some(ConnectionMode::LocalFile { extensions }) => file_field(form, ui, p, &extensions),
-        _ => network_fields(form, ui, p),
+        _ => {
+            network_fields(form, ui, p);
+            if supports_tls {
+                label(ui, p, "Cifrado");
+                tls_selector(form, ui, p);
+                ui.end_row();
+            }
+        }
     }
 
     label(ui, p, "Grupo");
@@ -204,7 +142,7 @@ fn engine_selector(app: &mut DbCraftApp, ui: &mut egui::Ui) {
     let previous = app.conn_form.engine;
     egui::ComboBox::from_id_salt("engine_select")
         .selected_text(previous.display_name())
-        .width(FIELD_WIDTH)
+        .width(FIELD_WIDTH + 8.0)
         .show_ui(ui, |ui| {
             for engine in app.registry.registered_engines() {
                 ui.selectable_value(&mut app.conn_form.engine, engine, engine.display_name());
@@ -301,6 +239,24 @@ fn network_fields(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
     ui.end_row();
 }
 
+fn tls_selector(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
+    let current = TLS_CHOICES.iter().find(|(mode, ..)| *mode == form.tls);
+    let (_, name, hint) = current.unwrap_or(&TLS_CHOICES[0]);
+    ui.vertical(|ui| {
+        egui::ComboBox::from_id_salt("tls_select")
+            .selected_text(*name)
+            .width(FIELD_WIDTH + 8.0)
+            .show_ui(ui, |ui| {
+                for (mode, name, hint) in TLS_CHOICES {
+                    ui.selectable_value(&mut form.tls, mode, name)
+                        .on_hover_text(hint);
+                }
+            });
+        ui.set_max_width(FIELD_WIDTH);
+        ui.label(RichText::new(*hint).color(p.text_muted).small());
+    });
+}
+
 fn color_selector(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -325,64 +281,4 @@ fn color_selector(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
             }
         }
     });
-}
-
-fn security_notes(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
-    let form = &app.conn_form;
-    if form.engine == EngineKind::Sqlite {
-        return;
-    }
-    ui.add_space(8.0);
-    let text = "La contraseña se guarda en el llavero del sistema, nunca en un archivo.";
-    ui.label(RichText::new(text).color(p.text_muted).small());
-
-    let supports_tls = app
-        .registry
-        .capabilities(form.engine)
-        .is_some_and(|c| c.supports_tls);
-    if is_exposed(&form.to_config(), supports_tls) {
-        ui.add_space(6.0);
-        let text = "Conexión sin cifrar: alguien en la red podría leer la contraseña y los \
-                    datos. Úsala solo por VPN o túnel SSH.";
-        theme::status_banner(ui, text, p.warning, p.warning_bg, p.warning);
-    }
-}
-
-fn test_status(form: &ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
-    if form.test_id.is_some() {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(RichText::new("Probando conexión...").color(p.text_secondary));
-        });
-    } else if let Some(status) = &form.test_status {
-        match status {
-            Ok(text) => theme::status_banner(ui, text, p.success, p.success_bg, p.success),
-            Err(text) => theme::status_banner(ui, text, p.danger, p.danger_bg, p.danger_border),
-        }
-    } else {
-        return;
-    }
-    ui.add_space(8.0);
-}
-
-fn buttons(form: &ConnectionForm, ui: &mut egui::Ui, p: &Palette) -> Option<Action> {
-    let mut action = None;
-    theme::button_row(ui, |ui| {
-        if ui
-            .add(theme::primary_button(p, "Guardar y conectar"))
-            .clicked()
-        {
-            action = Some(Action::SaveAndConnect);
-        }
-        if ui.add(theme::secondary_button(p, "Guardar")).clicked() {
-            action = Some(Action::Save);
-        }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let test = theme::secondary_button(p, "Probar conexión");
-            if ui.add_enabled(form.test_id.is_none(), test).clicked() {
-                action = Some(Action::Test);
-            }
-        });
-    });
-    action
 }

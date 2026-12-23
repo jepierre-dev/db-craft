@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Security
+- **Breaking:** PostgreSQL connections to other computers are encrypted and verify the server's certificate by default. Servers without TLS, or with a certificate your system does not trust, are rejected until you change "Cifrado" in the connection. The `sslmode` of a URL is honored.
 - Passwords written inside a connection URL are moved to the OS credential store. Existing connections are migrated on first start.
 - Passwords in SQL statements are redacted from the query history, which now keeps the last 5000 entries.
 - Row edits run in one transaction and are rolled back unless each statement affects exactly one row.
@@ -14,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - PostgreSQL literals with backslashes, `NUMERIC` values and binary data are escaped correctly in generated SQL.
 - The read-only mode can no longer be switched off from a console.
 - SQLite databases are opened with `trusted_schema` off, and testing a connection never creates the file.
-- Warning when a PostgreSQL connection is not encrypted.
+- Warning when a PostgreSQL connection to another computer is not encrypted or not verified.
 - Updated the bundled SQLite, which was affected by CVE-2026-119375.
 - Release workflow with least privilege, actions pinned by commit and `--locked` builds.
 

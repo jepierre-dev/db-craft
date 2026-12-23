@@ -42,6 +42,7 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 
 ### Drivers (`crates/dbcraft-sqlite/src/`, `crates/dbcraft-postgres/src/`)
 - `driver.rs` — Implementación de `DatabaseDriver` (fábrica, configuración y `EngineCapabilities`).
+- `tls.rs` (solo PostgreSQL) — Cifrado con `rustls`. Conectar y cancelar usan el mismo conector; nunca `NoTls`.
 - `session.rs` — Implementación de `DatabaseSession` y `CancelHandle` (ejecución y estado de transacción).
 - `introspection.rs` — Consultas *lazy* de metadatos (`list_children`, `table_details`).
 - `type_mapper.rs` — Mapeo exacto de tipos nativos del motor a `DbValue` (cuando aplica, ej. Postgres OIDs).
@@ -59,7 +60,7 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 - `app/` — Acciones del coordinador por tema (`connections.rs`, `events.rs`, `queries.rs`, `tabs.rs`, `shortcuts.rs`, `window.rs`).
 - `state/` — Estado puro de UI (`tab.rs`, `connection_form.rs`, etc.).
 - `runtime/` — Puente asíncrono (`commands.rs`, `events.rs`, `sessions.rs`, `worker.rs`).
-- `views/` — Componentes visuales enfocados (`toolbar.rs`, `explorer/`, `workspace.rs`, `console_toolbar.rs`, `sql_editor.rs`, `results.rs`, `results_grid.rs`, `cell_inspector.rs`, `history.rs`, `messages.rs`, `connection_modal.rs`, etc.).
+- `views/` — Componentes visuales enfocados (`toolbar.rs`, `explorer/`, `workspace.rs`, `console_toolbar.rs`, `sql_editor.rs`, `results.rs`, `results_grid.rs`, `cell_inspector.rs`, `history.rs`, `messages.rs`, `connection_modal/`, etc.).
 
 ## 4. Convenciones de Código y Pruebas
 
