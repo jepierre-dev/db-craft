@@ -1,7 +1,11 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use dbcraft_core::domain::schema::{
+    MigrationError, MigrationReport, MigrationRequest, SchemaModel,
+};
+use dbcraft_core::services::MigrationPolicy;
 use dbcraft_core::{
     escapes_read_only, leading_keywords, CancelHandle, ColumnMeta, DatabaseSession, DbError,
     ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage, RowStoreBuilder,
@@ -16,6 +20,8 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use crate::cursor::{self, can_use_cursor, ReadError, SharedCursor};
 use crate::driver::map_pg_err;
 use crate::introspection;
+use crate::migrator;
+use crate::schema_reader;
 use crate::type_mapper::push_pg_row;
 
 struct PostgresCancelHandle {
@@ -42,6 +48,7 @@ pub struct PostgresSession {
     server_info: ServerInfo,
     tx_state: TxState,
     read_only: bool,
+    migration_policy: MigrationPolicy,
     cancel_handle: Arc<dyn CancelHandle>,
 }
 
@@ -51,6 +58,7 @@ impl PostgresSession {
         conn_task: JoinHandle<()>,
         server_info: ServerInfo,
         read_only: bool,
+        migration_policy: MigrationPolicy,
         tls: MakeRustlsConnect,
     ) -> Self {
         let cancel_handle = Arc::new(PostgresCancelHandle {
@@ -64,6 +72,7 @@ impl PostgresSession {
             server_info,
             tx_state: TxState::Idle,
             read_only,
+            migration_policy,
             cancel_handle,
         }
     }
@@ -121,6 +130,18 @@ impl PostgresSession {
             // If the server had already closed the session, the next statement will say so.
             let _ = cursor::close(&self.client, cursor).await;
         }
+    }
+
+    /// The whole connection, for what opens and closes transactions of its own. The open read
+    /// ends first: its transaction is not one of the user, and nobody else may see it.
+    async fn exclusive_client(&mut self) -> Result<&mut Client, DbError> {
+        self.finish_read().await;
+        // The timer of that read shares the client until its task goes away.
+        while Arc::strong_count(&self.client) > 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Arc::get_mut(&mut self.client)
+            .ok_or_else(|| DbError::Internal("la conexión está en uso".to_string()))
     }
 
     fn explain(&mut self, err: ReadError) -> DbError {
@@ -203,6 +224,24 @@ impl DatabaseSession for PostgresSession {
     async fn table_details(&mut self, path: &ObjectPath) -> Result<TableDetails, DbError> {
         self.finish_read().await;
         introspection::table_details(&self.client, path).await
+    }
+
+    async fn read_schema(&mut self) -> Result<SchemaModel, DbError> {
+        let tx_state = self.tx_state;
+        let client = self.exclusive_client().await?;
+        schema_reader::read_schema(client, tx_state)
+            .await
+            .map_err(map_pg_err)
+    }
+
+    async fn apply_migration(
+        &mut self,
+        request: &MigrationRequest,
+    ) -> Result<MigrationReport, MigrationError> {
+        self.migration_policy.authorize(request, self.tx_state)?;
+        let client = self.exclusive_client().await;
+        let client = client.map_err(|e| MigrationError::Rejected(e.to_string()))?;
+        migrator::apply(client, request).await
     }
 
     async fn execute(

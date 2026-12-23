@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::domain::{
+    schema::{MigrationError, MigrationReport, MigrationRequest, SchemaModel},
     DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, RowPage, ServerInfo,
     TableDetails, TxState,
 };
@@ -30,6 +31,16 @@ pub trait DatabaseSession: Send {
 
     /// Returns columns, indexes, foreign keys, and optional DDL for a table/view.
     async fn table_details(&mut self, path: &ObjectPath) -> Result<TableDetails, DbError>;
+
+    /// Reads the structure of the whole database with a fixed number of catalog queries.
+    async fn read_schema(&mut self) -> Result<SchemaModel, DbError>;
+
+    /// Runs an approved plan, all or nothing except for the steps marked as outside the
+    /// transaction. Implementations have to ask `MigrationPolicy` first.
+    async fn apply_migration(
+        &mut self,
+        request: &MigrationRequest,
+    ) -> Result<MigrationReport, MigrationError>;
 
     /// Executes a single SQL statement with bounded streaming (`options.max_rows`).
     async fn execute(

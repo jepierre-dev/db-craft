@@ -4,6 +4,7 @@ pub mod error;
 pub mod metadata;
 pub mod query;
 pub mod rows;
+pub mod schema;
 pub mod transport;
 pub mod value;
 

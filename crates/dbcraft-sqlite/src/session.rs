@@ -5,6 +5,10 @@ use std::sync::{
 use std::time::Instant;
 
 use async_trait::async_trait;
+use dbcraft_core::domain::schema::{
+    MigrationError, MigrationReport, MigrationRequest, SchemaModel,
+};
+use dbcraft_core::services::MigrationPolicy;
 use dbcraft_core::{
     CancelHandle, ConnectionConfig, DatabaseSession, DbError, ExecutionOutcome, MetadataNode,
     ObjectPath, QueryOptions, RowPage, ServerInfo, TableDetails, TxState,
@@ -14,7 +18,9 @@ use tokio::sync::oneshot;
 
 use crate::driver::{open_sqlite_connection, read_server_info};
 use crate::introspection::{handle_list_children, handle_table_details};
+use crate::migrator;
 use crate::reader::{self, PausedRead, ReadEnd};
+use crate::schema_reader;
 
 struct SqliteCancelHandle {
     handle: InterruptHandle,
@@ -36,6 +42,13 @@ pub(crate) enum WorkerCommand {
     TableDetails {
         path: ObjectPath,
         reply: oneshot::Sender<Result<TableDetails, DbError>>,
+    },
+    ReadSchema {
+        reply: oneshot::Sender<Result<SchemaModel, DbError>>,
+    },
+    Migrate {
+        request: Box<MigrationRequest>,
+        reply: oneshot::Sender<Result<MigrationReport, MigrationError>>,
     },
     Execute {
         sql: String,
@@ -112,7 +125,8 @@ pub(crate) async fn spawn_sqlite_session(
                 return;
             }
 
-            run_worker(conn, &cmd_rx, &worker_tx_state);
+            let policy = MigrationPolicy::new(&cfg);
+            run_worker(conn, policy, &cmd_rx, &worker_tx_state);
         })
         .map_err(|e| DbError::Internal(format!("No se pudo iniciar hilo SQLite: {e}")))?;
 
@@ -171,6 +185,23 @@ impl DatabaseSession for SqliteSession {
             .await
     }
 
+    async fn read_schema(&mut self) -> Result<SchemaModel, DbError> {
+        self.ask(|reply| WorkerCommand::ReadSchema { reply }).await
+    }
+
+    async fn apply_migration(
+        &mut self,
+        request: &MigrationRequest,
+    ) -> Result<MigrationReport, MigrationError> {
+        let closed = |_| MigrationError::Rejected("la sesión SQLite está cerrada".to_string());
+        let (reply, rx) = oneshot::channel();
+        let request = Box::new(request.clone());
+        self.cmd_tx
+            .send(WorkerCommand::Migrate { request, reply })
+            .map_err(|_| MigrationError::Rejected("la sesión SQLite está cerrada".to_string()))?;
+        rx.await.map_err(closed)?
+    }
+
     async fn execute(
         &mut self,
         sql: &str,
@@ -219,7 +250,12 @@ pub(crate) fn map_sqlite_err(err: rusqlite::Error) -> DbError {
 }
 
 /// Attends the commands of a session until it is closed. Runs in its own thread.
-fn run_worker(conn: Connection, commands: &mpsc::Receiver<WorkerCommand>, tx_state: &AtomicU8) {
+fn run_worker(
+    conn: Connection,
+    policy: MigrationPolicy,
+    commands: &mpsc::Receiver<WorkerCommand>,
+    tx_state: &AtomicU8,
+) {
     let mut paused: Option<PausedRead> = None;
     let mut next = None;
     while let Some(command) = next.take().or_else(|| commands.recv().ok()) {
@@ -248,6 +284,19 @@ fn run_worker(conn: Connection, commands: &mpsc::Receiver<WorkerCommand>, tx_sta
                     }
                 }
             },
+            // Any open statement is already released here, so none of these finds a read in its way.
+            WorkerCommand::ReadSchema { reply } => {
+                let _ = reply.send(schema_reader::read_schema(&conn));
+                continue;
+            }
+            WorkerCommand::Migrate { request, reply } => {
+                let result = migrator::apply(&conn, policy, &request);
+                if !matches!(result, Err(MigrationError::Rejected(_))) {
+                    paused = None;
+                }
+                let _ = reply.send(result);
+                continue;
+            }
             WorkerCommand::EndRead { reply } => {
                 let _ = reply.send(Ok(()));
                 ReadEnd::default()
