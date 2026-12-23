@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use dbcraft_core::domain::schema::SchemaModel;
 use dbcraft_core::{
     escapes_read_only, leading_keywords, CancelHandle, ColumnMeta, DatabaseSession, DbError,
     DbValue, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, ServerInfo,
@@ -15,6 +16,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::driver::map_pg_err;
 use crate::introspection;
+use crate::schema_reader;
 use crate::type_mapper::map_pg_cell;
 
 struct PostgresCancelHandle {
@@ -191,6 +193,12 @@ impl DatabaseSession for PostgresSession {
 
     async fn table_details(&mut self, path: &ObjectPath) -> Result<TableDetails, DbError> {
         introspection::table_details(&self.client, path).await
+    }
+
+    async fn read_schema(&mut self) -> Result<SchemaModel, DbError> {
+        schema_reader::read_schema(&mut self.client, self.tx_state)
+            .await
+            .map_err(map_pg_err)
     }
 
     async fn execute(
