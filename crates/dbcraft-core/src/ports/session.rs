@@ -3,8 +3,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::domain::{
-    DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ServerInfo, TableDetails,
-    TxState,
+    schema::SchemaModel, DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions,
+    ServerInfo, TableDetails, TxState,
 };
 
 /// Handle that can request real server-side or driver-side cancellation of a running query.
@@ -30,6 +30,9 @@ pub trait DatabaseSession: Send {
 
     /// Returns columns, indexes, foreign keys, and optional DDL for a table/view.
     async fn table_details(&mut self, path: &ObjectPath) -> Result<TableDetails, DbError>;
+
+    /// Reads the structure of the whole database with a fixed number of catalog queries.
+    async fn read_schema(&mut self) -> Result<SchemaModel, DbError>;
 
     /// Executes a single SQL statement with bounded streaming (`options.max_rows`).
     async fn execute(

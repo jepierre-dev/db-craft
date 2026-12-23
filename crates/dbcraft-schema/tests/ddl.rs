@@ -1,0 +1,153 @@
+mod common;
+
+use common::*;
+use dbcraft_core::domain::schema::{
+    EnumType, Identity, IdentityKind, ObjectId, OpaqueKind, SchemaModel,
+};
+use dbcraft_core::EngineKind::{Postgres, Sqlite};
+use dbcraft_schema::generate_ddl;
+
+fn position(statements: &[String], text: &str) -> usize {
+    let found = statements.iter().position(|s| s.contains(text));
+    found.unwrap_or_else(|| panic!("{text} not in {statements:#?}"))
+}
+
+fn circular() -> SchemaModel {
+    let mut a = table(Postgres, name("public", "a"), &["id integer", "b integer"]);
+    let mut b = table(Postgres, name("public", "b"), &["id integer", "a integer"]);
+    a.constraints
+        .push(foreign_key(&["b"], name("public", "b"), &["id"]));
+    b.constraints
+        .push(foreign_key(&["a"], name("public", "a"), &["id"]));
+    model(Postgres, vec![a, b])
+}
+
+#[test]
+fn circular_foreign_keys_are_added_after_both_tables() {
+    let script = generate_ddl(&circular(), Postgres);
+    assert_eq!(script.statements.len(), 4);
+    let first_key = position(&script.statements, "ADD FOREIGN KEY");
+    assert!(position(&script.statements, "CREATE TABLE \"public\".\"b\"") < first_key);
+}
+
+#[test]
+fn objects_are_created_after_what_they_mention() {
+    let mut users = table(
+        Postgres,
+        name("app", "users"),
+        &["id integer", "mood app.mood", "code text"],
+    );
+    users.columns[2].default = Some("app.next_code()".to_string());
+    let mut model = model(Postgres, vec![users]);
+    model.enums.push(EnumType {
+        id: ObjectId::generate(),
+        name: name("app", "mood"),
+        values: vec!["it's ok".to_string()],
+        comment: None,
+    });
+    for (kind, object, sql) in [
+        (
+            OpaqueKind::View,
+            "a",
+            "CREATE VIEW app.a AS SELECT * FROM app.z",
+        ),
+        (
+            OpaqueKind::View,
+            "z",
+            "CREATE VIEW app.z AS SELECT * FROM app.all_users()",
+        ),
+        (
+            OpaqueKind::Function,
+            "all_users()",
+            "CREATE FUNCTION app.all_users() RETURNS SETOF app.users LANGUAGE sql AS 'x'",
+        ),
+        (
+            OpaqueKind::Function,
+            "next_code()",
+            "CREATE FUNCTION app.next_code() RETURNS text LANGUAGE sql AS 'x'",
+        ),
+    ] {
+        model.opaque.push(opaque(kind, name("app", object), sql));
+    }
+    let statements = generate_ddl(&model, Postgres).statements;
+    let order = [
+        "check_function_bodies = false",
+        "CREATE SCHEMA IF NOT EXISTS \"app\"",
+        "CREATE TYPE \"app\".\"mood\" AS ENUM ('it''s ok')",
+        "app.next_code() RETURNS",
+        "CREATE TABLE",
+        "app.all_users() RETURNS",
+        "VIEW app.z",
+        "VIEW app.a",
+    ];
+    let positions: Vec<_> = order
+        .iter()
+        .map(|text| position(&statements, text))
+        .collect();
+    assert!(positions.is_sorted(), "{statements:#?}");
+}
+
+#[test]
+fn postgres_schemas_become_valid_sqlite_with_every_loss_reported() {
+    let mut model = circular();
+    let a = &mut model.tables[0];
+    a.columns[0].identity = Some(Identity {
+        kind: IdentityKind::Always,
+        options: None,
+    });
+    for text in [
+        "price numeric(10,2)",
+        "made timestamp with time zone",
+        "span interval",
+    ] {
+        a.columns.push(column(Postgres, text));
+    }
+    a.columns[3].default = Some("now()".to_string());
+    a.columns[2].default = Some("'1'::numeric".to_string());
+    a.constraints.push(check("(price > (0)::numeric)"));
+    a.constraints.push(check("(made ~ 'x'::text)"));
+    model.opaque.push(opaque(
+        OpaqueKind::View,
+        name("public", "v"),
+        "CREATE VIEW v",
+    ));
+
+    let script = generate_ddl(&model, Sqlite);
+    let sql = script.to_sql();
+    for expected in [
+        "CREATE TABLE \"main\".\"a\"",
+        "\"id\" INTEGER,",
+        "\"price\" NUMERIC(10,2) DEFAULT '1'",
+        "\"made\" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP",
+        "\"span\" TEXT",
+        "CHECK ((price > (0)))",
+        "FOREIGN KEY (\"b\") REFERENCES \"b\" (\"id\")",
+    ] {
+        assert!(sql.contains(expected), "{expected} not in {sql}");
+    }
+    assert!(!sql.contains("ALTER TABLE") && !sql.contains("::"));
+    // The interval, the regular expression and the view.
+    assert_eq!(script.warnings.len(), 3, "{:#?}", script.warnings);
+}
+
+#[test]
+fn sqlite_schemas_become_valid_postgres() {
+    let mut notes = table(
+        Sqlite,
+        name("main", "notes"),
+        &["id INTEGER", "done BOOLEAN", "at DATETIME", "raw BLOB"],
+    );
+    notes.columns[1].default = Some("0".to_string());
+    let script = generate_ddl(&model(Sqlite, vec![notes]), Postgres);
+    assert_eq!(script.warnings, Vec::<String>::new());
+    let sql = script.to_sql();
+    for expected in [
+        "CREATE TABLE \"public\".\"notes\"",
+        "\"id\" bigint GENERATED BY DEFAULT AS IDENTITY",
+        "\"done\" boolean DEFAULT false",
+        "\"at\" timestamp without time zone",
+        "\"raw\" bytea",
+    ] {
+        assert!(sql.contains(expected), "{expected} not in {sql}");
+    }
+}

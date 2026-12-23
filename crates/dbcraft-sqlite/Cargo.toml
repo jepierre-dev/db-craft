@@ -11,4 +11,5 @@ rusqlite.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+dbcraft-schema.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
