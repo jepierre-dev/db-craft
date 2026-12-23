@@ -117,6 +117,21 @@ impl ConnectionConfig {
         self.ssh_secret = None;
     }
 
+    /// Whether both lead to the same database. `localhost` is another computer at the other end
+    /// of a tunnel, so the SSH server counts too. How the user logs in does not.
+    pub fn same_destination(&self, other: &Self) -> bool {
+        let ssh_server = |c: &Self| {
+            let ssh = c.ssh.as_ref()?;
+            Some((ssh.host.trim().to_lowercase(), ssh.port))
+        };
+        self.engine == other.engine
+            && self.host == other.host
+            && self.port == other.port
+            && self.database == other.database
+            && self.url == other.url
+            && ssh_server(self) == ssh_server(other)
+    }
+
     /// Moves a password embedded in `url` to the `password` field, so that persisting the
     /// configuration can never write it to disk. Returns whether anything changed.
     pub fn move_url_password_to_secret(&mut self) -> bool {
@@ -199,6 +214,7 @@ pub enum TxState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::SshAuthMethod;
 
     fn with_url(url: &str) -> ConnectionConfig {
         let mut cfg = ConnectionConfig::postgres("x", "localhost", 5432, "db", "u", None);
@@ -216,5 +232,30 @@ mod tests {
         cfg.move_url_password_to_secret();
         assert_eq!(cfg.password.as_deref(), Some("url-hunter2"));
         assert!(!serde_json::to_string(&cfg).unwrap().contains("hunter2"));
+    }
+
+    #[test]
+    fn the_same_address_through_another_ssh_server_is_another_database() {
+        let direct = ConnectionConfig::postgres("pg", "localhost", 5432, "app", "ana", None);
+        let through = |host: &str, port, auth| {
+            let mut config = direct.clone();
+            config.ssh = Some(SshConfig {
+                host: host.to_string(),
+                port,
+                username: "ana".to_string(),
+                auth,
+            });
+            config
+        };
+        let bastion = through("bastion", 22, SshAuthMethod::Agent);
+        assert!(direct.same_destination(&direct));
+        assert!(!direct.same_destination(&bastion) && !bastion.same_destination(&direct));
+        assert!(!bastion.same_destination(&through("otro", 22, SshAuthMethod::Agent)));
+        assert!(!bastion.same_destination(&through("bastion", 2222, SshAuthMethod::Agent)));
+        assert!(bastion.same_destination(&through("Bastion", 22, SshAuthMethod::Password)));
+
+        let mut other = direct.clone();
+        other.database = "otra".to_string();
+        assert!(!direct.same_destination(&other));
     }
 }
