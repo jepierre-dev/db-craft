@@ -5,6 +5,7 @@ use dbcraft_core::domain::schema::{
 use dbcraft_core::EngineKind;
 use dbcraft_schema::rename_table;
 
+use super::keys::describe_lost_key;
 use super::{find, Outcome};
 use crate::design::Applied;
 use crate::names::constraint_name;
@@ -84,8 +85,7 @@ pub fn drop(model: &mut SchemaModel, table: &ObjectId) -> Outcome {
             };
             let points_here = key.referenced_table == gone.name;
             if points_here {
-                let columns = key.columns.join(", ");
-                effects.push(format!("«{own}» pierde su clave foránea ({columns})"));
+                effects.push(describe_lost_key(&own, c, key));
             }
             !points_here
         });

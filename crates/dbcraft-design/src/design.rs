@@ -4,7 +4,7 @@ use dbcraft_schema::Problem;
 use crate::edit::{Edit, EditError};
 use crate::patch::Patch;
 use crate::status::{statuses, Status, Statuses};
-use crate::{edits, problems, removed};
+use crate::{dragged, edits, problems, removed};
 
 /// A schema being changed. `base` is the one in the database and never changes.
 #[derive(Debug, Clone)]
@@ -139,6 +139,11 @@ impl Design {
     /// what goes away next to what stays. It is not a schema: names may be repeated.
     pub fn with_removed(&self) -> SchemaModel {
         removed::with_removed(&self.base, &self.current)
+    }
+
+    /// What nobody asked to remove but goes away with something else, in Spanish.
+    pub fn dragged(&self) -> Vec<String> {
+        dragged::dragged(&self.base, &self.current)
     }
 
     /// What is wrong because of the changes. What was already like that in the database is not

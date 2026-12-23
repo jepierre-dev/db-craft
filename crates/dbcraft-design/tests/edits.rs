@@ -33,7 +33,7 @@ fn dropping_a_table_takes_its_triggers_and_the_keys_that_point_to_it() {
     let applied = design.apply(&Edit::DropTable(id("clientes"))).unwrap();
     assert_eq!(
         applied.effects,
-        ["«pedidos» pierde su clave foránea (cliente)"]
+        ["«pedidos» pierde su clave foránea «pedidos_cliente_fkey» (cliente → clientes.id)"]
     );
     assert_eq!(design.current().tables[0].foreign_keys().count(), 0);
     let warning = &design.problems()[0];

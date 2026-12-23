@@ -1,10 +1,10 @@
 use dbcraft_core::domain::schema::{
-    Column, ConstraintKind, IndexKey, LogicalType, ObjectId, SchemaModel, Table,
+    Column, Constraint, ConstraintKind, Index, IndexKey, LogicalType, ObjectId, SchemaModel, Table,
 };
 use dbcraft_core::EngineKind;
 use dbcraft_schema::rename_column;
 
-use super::keys::describe;
+use super::keys::{describe, describe_lost_key};
 use super::tables::new_column;
 use super::{find, Outcome};
 use crate::design::Applied;
@@ -141,10 +141,7 @@ pub fn drop(model: &mut SchemaModel, column: &ObjectId) -> Outcome {
             let points_here =
                 key.referenced_table == owner && key.referenced_columns.contains(&name);
             if points_here {
-                let columns = key.columns.join(", ");
-                effects.push(format!(
-                    "«{other_name}» pierde su clave foránea ({columns})"
-                ));
+                effects.push(describe_lost_key(&other_name, c, key));
             }
             !points_here
         });
@@ -152,30 +149,39 @@ pub fn drop(model: &mut SchemaModel, column: &ObjectId) -> Outcome {
     Ok(Applied::with(effects))
 }
 
+pub(crate) fn constraint_uses(constraint: &Constraint, column: &String) -> bool {
+    match &constraint.kind {
+        ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns } => {
+            columns.contains(column)
+        }
+        ConstraintKind::ForeignKey(key) => key.columns.contains(column),
+        check => mentions(check, column),
+    }
+}
+
+pub(crate) fn index_uses(index: &Index, column: &String) -> bool {
+    let in_text = |sql: &str| {
+        let names = crate::problems::names_in(sql);
+        names.contains(&column.to_ascii_lowercase())
+    };
+    let mut parts = index.parts.iter();
+    let in_parts = parts.any(|part| match &part.key {
+        IndexKey::Column(name) => name == column,
+        IndexKey::Expression(sql) => in_text(sql),
+    });
+    in_parts || index.predicate.as_deref().is_some_and(in_text)
+}
+
 fn drop_own(table: &mut Table, column: &String, effects: &mut Vec<String>) {
     table.constraints.retain(|c| {
-        let uses = match &c.kind {
-            ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns } => {
-                columns.contains(column)
-            }
-            ConstraintKind::ForeignKey(key) => key.columns.contains(column),
-            check => mentions(check, column),
-        };
+        let uses = constraint_uses(c, column);
         if uses {
             effects.push(format!("Se elimina {}", describe(c)));
         }
         !uses
     });
     table.indexes.retain(|index| {
-        let in_text = |sql: &str| {
-            let names = crate::problems::names_in(sql);
-            names.contains(&column.to_ascii_lowercase())
-        };
-        let uses = index.parts.iter().any(|part| match &part.key {
-            IndexKey::Column(name) => name == column,
-            IndexKey::Expression(sql) => in_text(sql),
-        });
-        let uses = uses || index.predicate.as_deref().is_some_and(in_text);
+        let uses = index_uses(index, column);
         if uses {
             effects.push(format!("Se elimina el índice «{}»", index.name));
         }

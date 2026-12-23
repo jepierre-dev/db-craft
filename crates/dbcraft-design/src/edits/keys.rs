@@ -1,5 +1,5 @@
 use dbcraft_core::domain::schema::{
-    Constraint, ConstraintKind, IdentityKind, ObjectId, SchemaModel, Table,
+    Constraint, ConstraintKind, ForeignKey, IdentityKind, ObjectId, SchemaModel, Table,
 };
 use dbcraft_core::EngineKind;
 
@@ -135,6 +135,18 @@ pub fn refuse_native(constraint: &Constraint) -> Result<(), EditError> {
         ))),
         None => Ok(()),
     }
+}
+
+/// What a table loses when the other end of one of its foreign keys goes away.
+pub fn describe_lost_key(owner: &str, constraint: &Constraint, key: &ForeignKey) -> String {
+    let name = constraint.name.as_deref();
+    let name = name.map(|n| format!(" «{n}»")).unwrap_or_default();
+    format!(
+        "«{owner}» pierde su clave foránea{name} ({} → {}.{})",
+        key.columns.join(", "),
+        key.referenced_table.name,
+        key.referenced_columns.join(", ")
+    )
 }
 
 pub fn describe(constraint: &Constraint) -> String {

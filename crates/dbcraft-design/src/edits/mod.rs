@@ -13,7 +13,9 @@ use dbcraft_core::domain::schema::{ObjectId, SchemaModel};
 use crate::design::Applied;
 use crate::edit::{Edit, EditError};
 
+pub(crate) use columns::{constraint_uses, index_uses};
 pub(crate) use enums::is_type;
+pub(crate) use keys::{describe, describe_lost_key};
 
 type Outcome = Result<Applied, EditError>;
 
