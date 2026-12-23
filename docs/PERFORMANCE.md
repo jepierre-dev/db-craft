@@ -27,6 +27,41 @@ It takes about a minute. The app runs with an empty temporary folder set through
 
 Compare results only with others from the same computer, and repeat a surprising one before believing it.
 
+## Large results
+
+Before and after reading by pages, storing rows by columns and painting only the visible cells. Measured on 2026-12-23 on the same computer, in release, alternating both versions. Clocks were lower than in the baseline above, so compare the two columns with each other and not with other tables.
+
+| Metric | Before | After |
+|---|---|---|
+| Memory held by 1,000,000 rows × 10 columns | 381.0 MB | 71.6 MB |
+| Reading those rows from SQLite | 1.34–1.41 s | 1.54–1.55 s |
+| CPU per frame while scrolling 1,000,000 rows, median | 1.19–1.50 ms | 0.43–0.45 ms |
+| The same, 95th percentile | 1.74–2.34 ms | 0.55–0.65 ms |
+| First 1,000 of 10,000,000 rows, SQLite | 1.89–1.97 ms | 2.12–2.44 ms |
+| First 1,000 of 10,000,000 rows, PostgreSQL, `SELECT` | 13.8 ms | 10.9–16.1 ms |
+| The same, `WITH` query | 5,732 ms | 10.3–17.7 ms |
+| The same, `SELECT` inside a transaction | 4,798 ms | 13.1–24.3 ms |
+
+Every figure is a median except memory, the total reading time and the 95th percentile. Ranges are the medians of 2 or 3 repetitions; a single figure was measured once. SQLite and plain `SELECT` samples have 15 runs. The last two rows have only 3 runs each, and PostgreSQL was measured while other programs were compiling: trust their order of magnitude, not their decimals.
+
+What they say:
+
+- Storing rows by columns takes a fifth of the memory, and in exchange reading everything is about 10–15% slower.
+- The first page of a plain `SELECT` already came quickly. What changed is that `WITH` queries and open transactions no longer make the server send every row first.
+- Memory is what the program asks for to hold the rows, without the rest of the process. How much columns save depends on the data: these have a repeated status, dates, numbers and mostly unique texts.
+- The frame cost covers the grid up to its triangles, without the rest of the window or the graphics card.
+
+To repeat them:
+
+```powershell
+cargo run --release --locked -p dbcraft-sqlite --example measure_results
+cargo test --release --locked -p dbcraft-ui scroll_cost -- --ignored --nocapture
+# Needs DBCRAFT_TEST_PG_URL. It fills a temporary table that disappears at the end.
+cargo run --release --locked -p dbcraft-postgres --example measure_first_rows
+```
+
+To compare two versions, give each one its own `CARGO_TARGET_DIR`. With a shared one, cargo can take the crates of the other version as up to date and measure the same code twice.
+
 ## What the numbers mean
 
 - **Startup** goes from launching the process to its window being visible, right after the first frame. The executable is already in the disk cache: the first start after turning on the computer is slower and is not measured. The antivirus can also add a few seconds to the first launches of a new build; repeat the measurement if the range is wide.
@@ -35,6 +70,7 @@ Compare results only with others from the same computer, and repeat a surprising
 
 ## Not measured yet
 
-- Memory with large results loaded, long sessions and many open consoles.
+- Long sessions, many open consoles, and results that do not fit in memory and go to disk.
+- Startup, idle memory and idle CPU again after the changes in large results. The binary went from 28.9 to 29.4 MB.
 - Linux and macOS.
 - Other database clients. Do not publish comparisons until they are measured on the same computer and with the same steps.

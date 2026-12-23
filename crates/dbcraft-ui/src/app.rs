@@ -6,6 +6,7 @@ mod events;
 mod files;
 mod parameters;
 mod queries;
+pub(crate) mod results;
 mod shortcuts;
 mod tabs;
 #[cfg(test)]
@@ -14,9 +15,10 @@ pub(crate) mod undo_memory;
 mod window;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, MetadataNode, ObjectPath};
-use dbcraft_core::{ServerInfo, TableDetails};
+use dbcraft_core::{RowPool, ServerInfo, TableDetails};
 use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
 
 use crate::app::consoles::Autosave;
@@ -103,6 +105,7 @@ impl DbCraftApp {
         cc: &eframe::CreationContext<'_>,
         registry: DriverRegistry,
         store: Result<AppStore, StorageError>,
+        pool: Arc<RowPool>,
     ) -> Self {
         theme::fonts::install_fonts(&cc.egui_ctx);
         let mut messages = MessageLog::default();
@@ -176,7 +179,7 @@ impl DbCraftApp {
 
         Self {
             ctx: cc.egui_ctx.clone(),
-            worker: BackendWorker::start(cc.egui_ctx.clone(), registry.clone()),
+            worker: BackendWorker::start(cc.egui_ctx.clone(), registry.clone(), pool),
             registry,
             store,
             saved_connections,
@@ -289,7 +292,7 @@ impl DbCraftApp {
 
 impl eframe::App for DbCraftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.process_events();
+        self.process_events(ctx);
         self.process_console_events();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);

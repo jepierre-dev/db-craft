@@ -4,12 +4,15 @@ mod state;
 mod theme;
 mod views;
 
-use dbcraft_core::DriverRegistry;
+use dbcraft_core::{DriverRegistry, RowPool, SpillStorage};
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
-use dbcraft_storage::AppStore;
+use dbcraft_storage::{AppStore, SpillDir};
 
 use crate::app::DbCraftApp;
+
+/// Memory for the rows of every open result. Past it, they go to a private temporary file.
+const RESULTS_MEMORY: usize = 256 * 1024 * 1024;
 
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt()
@@ -22,6 +25,14 @@ fn main() -> eframe::Result<()> {
     let mut registry = DriverRegistry::new();
     registry.register(SqliteDriver::new());
     registry.register(PostgresDriver::new());
+
+    let store = AppStore::open_default();
+    // Next to the local database, in a folder that only the user can read.
+    let folder = store.as_ref().ok().and_then(AppStore::db_path);
+    let spill = folder
+        .and_then(|path| path.parent())
+        .map(|dir| Box::new(SpillDir::open(dir.join("results"))) as Box<dyn SpillStorage>);
+    let pool = RowPool::new(RESULTS_MEMORY, spill);
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("DB Craft")
@@ -44,12 +55,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "DB Craft",
         native_options,
-        Box::new(move |cc| {
-            Ok(Box::new(DbCraftApp::new(
-                cc,
-                registry,
-                AppStore::open_default(),
-            )))
-        }),
+        Box::new(move |cc| Ok(Box::new(DbCraftApp::new(cc, registry, store, pool)))),
     )
 }

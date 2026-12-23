@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{ConnectionConfig, DbValue, DriverRegistry, ExecutionOutcome};
+use dbcraft_core::{ConnectionConfig, DbValue, DriverRegistry, ExecutionOutcome, RowPool};
 use dbcraft_sqlite::SqliteDriver;
 use dbcraft_storage::{AppStore, MemorySecretStore};
 use eframe::App;
@@ -30,7 +30,7 @@ impl Harness {
         let mut registry = DriverRegistry::new();
         registry.register(SqliteDriver::new());
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let app = DbCraftApp::new(&cc, registry, Ok(store));
+        let app = DbCraftApp::new(&cc, registry, Ok(store), RowPool::new(usize::MAX, None));
         let mut harness = Self {
             ctx,
             app,
@@ -108,9 +108,9 @@ impl Harness {
         self.wait_for("conexión", |app| app.active_connection.is_some());
     }
 
-    fn first_cell(&self) -> Option<&DbValue> {
+    fn first_cell(&self) -> Option<DbValue> {
         match self.app.active_tab()?.last_result.as_ref()? {
-            ExecutionOutcome::Rows(rs) => rs.rows.first()?.first(),
+            ExecutionOutcome::Rows(rs) => rs.rows.value(0, 0),
             ExecutionOutcome::Affected { .. } => None,
         }
     }
@@ -189,7 +189,7 @@ fn parameters_are_asked_and_the_risk_is_assessed_over_the_final_sql() {
     h.wait_for("resultado", |app| app.tabs[0].last_result.is_some());
     assert_eq!(
         h.first_cell(),
-        Some(&DbValue::Text("it's :otro::x".to_string()))
+        Some(DbValue::Text("it's :otro::x".to_string()))
     );
 
     h.write("UPDATE t SET a = :valor");
@@ -287,7 +287,7 @@ fn a_large_text_goes_plain_but_runs_the_statement_of_the_cursor() {
     h.key(Modifiers::COMMAND, Key::Enter);
     h.wait_for("resultado", |app| app.tabs[0].last_result.is_some());
     let expected = DbValue::Text("la del cursor".to_string());
-    assert_eq!(h.first_cell(), Some(&expected));
+    assert_eq!(h.first_cell(), Some(expected));
 
     // Going back to a short text brings the colors back, and can be undone.
     let edited = Edited::splice(&sql, 0..sql.len(), "SELECT 1");

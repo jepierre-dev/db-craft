@@ -92,6 +92,9 @@ impl DbCraftApp {
             ConfirmedAction::RunStatements { tab_id, statements } => {
                 self.start_statements(tab_id, statements, None);
             }
+            ConfirmedAction::RunTableQuery { tab_id, query, sql } => {
+                self.run_table_query(tab_id, query, sql);
+            }
             ConfirmedAction::CloseTab(id) => self.close_tab(id),
             ConfirmedAction::OverwriteFile(id) => self.save_tab(id, true),
             ConfirmedAction::Connect(config) => self.connect_now(*config),

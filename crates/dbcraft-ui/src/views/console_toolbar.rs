@@ -103,7 +103,9 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
                         }
                     })
                     .response
-                    .on_hover_text("Máximo de filas que se cargan por consulta");
+                    .on_hover_text(
+                        "Filas que se leen cada vez. Al desplazarte hacia el final se leen más.",
+                    );
                 if app.max_rows != previous_limit {
                     app.remember("max_rows", &app.max_rows.to_string());
                 }

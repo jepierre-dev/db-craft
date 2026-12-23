@@ -1,9 +1,9 @@
 use dbcraft_core::{DbValue, ResultSet};
 use egui::{FontId, Key, Margin, Modifiers, RichText, TextEdit};
 
-use crate::state::QueryTab;
+use crate::state::{CellPos, QueryTab};
 use crate::theme::{self, Icon, Palette};
-use crate::views::results_grid::{copyable, current_value};
+use crate::views::results_grid::copyable;
 
 /// Space to leave under the grid for the inspector.
 pub fn reserved_height(visible: bool, editable: bool) -> f32 {
@@ -28,7 +28,20 @@ pub fn render_cell_inspector(
     let Some(column) = rs.columns.get(cell.col) else {
         return;
     };
-    let value = current_value(rs, tab, cell);
+    let Some(value) = current_value(rs, tab, cell) else {
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.label(RichText::new("Leyendo la fila...").color(p.text_muted));
+            });
+        return;
+    };
+    // The editor follows the selection, once the value is available.
+    if tab.view.inspected != Some(cell) {
+        tab.view.inspected = Some(cell);
+        tab.edit_is_null = value.is_null();
+        tab.edit_buffer = editable_text(&value).unwrap_or_default();
+    }
     let has_text_form = editable_text(&value).is_some();
     let editor_id = egui::Id::new("cell_inspector_editor");
     let mut save = editable
@@ -67,6 +80,7 @@ pub fn render_cell_inspector(
                     .clicked()
                     {
                         tab.selected_cell = None;
+                        tab.view.anchor = None;
                     }
                     if ui.add(theme::secondary_button(p, "Copiar")).clicked() {
                         ui.ctx().copy_text(copyable(&value));
@@ -119,14 +133,27 @@ pub fn render_cell_inspector(
         });
 
     if save && (tab.edit_is_null || has_text_form) {
-        let original = &rs.rows[cell.row][cell.col];
-        let edited = parse_edited_value(original, &tab.edit_buffer, tab.edit_is_null);
-        if edited == *original {
-            tab.changes.updates.remove(&(cell.row, cell.col));
+        let Some(view) = rs.rows.view(cell.row) else {
+            return;
+        };
+        let original = view.cell(cell.col).to_value();
+        let edited = parse_edited_value(&original, &tab.edit_buffer, tab.edit_is_null);
+        if edited == original {
+            tab.changes.unstage_update(cell.row, cell.col);
         } else {
+            tab.changes.keep_original(cell.row, view.to_values());
             tab.changes.stage_update(cell.row, cell.col, edited);
         }
     }
+}
+
+/// Value of a cell as the user sees it: the draft if there is one, otherwise the original.
+/// `None` while its row comes from disk.
+pub fn current_value(rs: &ResultSet, tab: &QueryTab, cell: CellPos) -> Option<DbValue> {
+    if let Some(staged) = tab.changes.updates.get(&(cell.row, cell.col)) {
+        return Some(staged.clone());
+    }
+    Some(rs.rows.view(cell.row)?.cell(cell.col).to_value())
 }
 
 /// Text the user can edit without losing data. `None` when the value only has a summary, such

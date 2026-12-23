@@ -25,7 +25,7 @@ async fn connect(cfg: &ConnectionConfig) -> Result<Box<dyn DatabaseSession>, DbE
 async fn is_encrypted(session: &mut dyn DatabaseSession) -> bool {
     let sql = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
     match session.execute(sql, QueryOptions::default()).await.unwrap() {
-        ExecutionOutcome::Rows(rs) => rs.rows[0][0] == DbValue::Bool(true),
+        ExecutionOutcome::Rows(rs) => rs.rows.value(0, 0) == Some(DbValue::Bool(true)),
         _ => panic!("expected rows"),
     }
 }
