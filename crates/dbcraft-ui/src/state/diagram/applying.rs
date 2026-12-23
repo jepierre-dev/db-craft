@@ -17,6 +17,14 @@ pub struct Applying {
     pub interrupted: bool,
 }
 
+/// A table that the database knows by another identity since the design was applied.
+pub struct KeptPlace {
+    pub was: TableKey,
+    pub key: TableKey,
+    /// Where it is drawn.
+    pub rect: Rect,
+}
+
 /// What a plan left done.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -160,7 +168,7 @@ pub enum ScriptCopy {
 impl DiagramState {
     /// The plan is done: the design goes on from what the database is now. Returns the tables
     /// whose place has to be saved again, because they did not have this identity until now.
-    pub fn applied(&mut self, result: MigrationResult, steps: usize) -> Vec<(TableKey, Rect)> {
+    pub fn applied(&mut self, result: MigrationResult, steps: usize) -> Vec<KeptPlace> {
         let Some(editing) = &mut self.editing else {
             return Vec::new();
         };
@@ -176,7 +184,7 @@ impl DiagramState {
             rewritten: result.differences.rewritten,
         };
         let moved = self.places_to_keep(&schema);
-        let kept: Vec<TableKey> = moved.iter().map(|(key, _)| key.clone()).collect();
+        let kept: Vec<TableKey> = moved.iter().map(|k| k.key.clone()).collect();
         self.by_hand.extend(kept);
         if let Some(editing) = &mut self.editing {
             editing.restart(Design::new(schema.clone()));
@@ -192,7 +200,7 @@ impl DiagramState {
         moved
     }
 
-    fn places_to_keep(&self, schema: &SchemaModel) -> Vec<(TableKey, Rect)> {
+    fn places_to_keep(&self, schema: &SchemaModel) -> Vec<KeptPlace> {
         let Some(scene) = &self.scene else {
             return Vec::new();
         };
@@ -209,11 +217,12 @@ impl DiagramState {
                 let mut tables = schema.tables.iter();
                 let table = tables.find(|t| t.name.schema == key.schema && t.name.name == key.name);
                 let id = table?.id.as_str();
+                let (was, rect) = (key.clone(), *rect);
                 let key = TableKey {
                     id: id.to_string(),
                     ..key.clone()
                 };
-                (!by_hand(&key)).then_some((key, *rect))
+                (!by_hand(&key)).then_some(KeptPlace { was, key, rect })
             });
         places.collect()
     }

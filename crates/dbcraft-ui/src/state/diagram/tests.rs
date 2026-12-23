@@ -19,6 +19,7 @@ fn place(x: f32, y: f32) -> Place {
     Place {
         corner: Point::new(x, y),
         size: None,
+        gives_way: false,
     }
 }
 

@@ -4,7 +4,11 @@ use dbcraft_diagram::{
 
 /// A place from when the sizes were not written down.
 fn at(corner: Point) -> Place {
-    Place { corner, size: None }
+    Place {
+        corner,
+        size: None,
+        gives_way: false,
+    }
 }
 
 fn same_tables(graph: &DiagramGraph) -> Vec<Option<usize>> {
@@ -303,6 +307,27 @@ fn a_table_that_grew_since_it_was_saved_does_not_cover_another() {
     assert_eq!(rects[0].min, scene.table_rects()[0].min);
     assert_eq!(overlapping(rects), []);
     assert_eq!(opened.pushed[0], (0, 1));
+}
+
+#[test]
+fn the_one_that_gives_way_is_the_one_that_moves_and_only_if_they_meet() {
+    let mut scene = column_of_tables(40.0);
+    scene.move_table(1, Point::new(10.0, 10.0));
+    let mut saved: Vec<Option<Place>> = scene
+        .table_rects()
+        .iter()
+        .map(|r| Some((*r).into()))
+        .collect();
+    for (table, moves) in [(0, true), (1, true), (2, false)] {
+        saved.iter_mut().flatten().for_each(|p| p.gives_way = false);
+        saved[table].as_mut().unwrap().gives_way = true;
+        let opened = DiagramScene::build_at(scene.graph().clone(), &saved);
+        let (rects, old) = (opened.scene.table_rects(), scene.table_rects());
+        assert_eq!(overlapping(rects).is_empty(), moves);
+        for i in (0..3).filter(|&i| !moves || i != table) {
+            assert_eq!(rects[i].min, old[i].min);
+        }
+    }
 }
 
 #[test]

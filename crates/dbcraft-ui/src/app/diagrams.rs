@@ -7,7 +7,8 @@ use dbcraft_storage::{DiagramPosition, StorageError};
 use crate::app::DbCraftApp;
 use crate::runtime::{Epoch, UiCommand};
 use crate::state::{
-    DiagramRead, DiagramSource, DiagramState, DiagramView, Level, RefreshPrompt, TableKey,
+    DiagramRead, DiagramSource, DiagramState, DiagramView, KeptPlace, Level, RefreshPrompt,
+    TableKey,
 };
 use crate::views::database_label;
 
@@ -201,19 +202,12 @@ impl DbCraftApp {
             .with_positions(|store, id, view| store.diagram_positions(id, view))
             .unwrap_or_default();
         let saved = saved.into_iter().map(|p| {
-            let key = TableKey {
-                id: p.object_id,
-                schema: p.schema,
-                name: p.table,
+            let place = Place {
+                corner: Point::new(p.x, p.y),
+                size: p.size,
+                gives_way: p.gives_way,
             };
-            let corner = Point::new(p.x, p.y);
-            (
-                key,
-                Place {
-                    corner,
-                    size: p.size,
-                },
-            )
+            (saved_key(&p), place)
         });
         let saved = saved.collect();
         if let Some(diagram) = &mut self.diagram {
@@ -240,35 +234,48 @@ impl DbCraftApp {
         let rect = scene.table_rects()[table];
         // A table that does not exist yet has its place saved when it does.
         if !key.is_new() {
-            let place = (key.clone(), rect);
-            self.save_places(vec![place]);
+            let key = key.clone();
+            self.save_place(key, rect);
         }
     }
 
-    /// Tables that made room for one that has grown. A design has not changed the database yet,
-    /// so it does not change what is saved either.
-    pub(crate) fn save_pushed_tables(&mut self) {
-        let ready = self.diagram.as_mut().filter(|d| !d.has_unapplied_changes());
-        let Some(diagram) = ready else {
-            return;
+    fn save_place(&mut self, key: TableKey, rect: Rect) {
+        self.settle_saved(&key, rect);
+        let position = DiagramPosition {
+            object_id: key.id,
+            schema: key.schema,
+            table: key.name,
+            x: rect.min.x,
+            y: rect.min.y,
+            size: Some((rect.width(), rect.height())),
+            gives_way: false,
         };
-        let tables = std::mem::take(&mut diagram.to_save);
-        let rects = diagram.scene.as_ref().map(|s| s.table_rects());
-        let place = |table: usize| Some((diagram.key(table)?.clone(), *rects?.get(table)?));
-        let places = tables.into_iter().filter_map(place).collect();
-        self.save_places(places);
+        self.with_positions(|store, id, view| store.save_diagram_position(id, view, &position));
     }
 
-    pub(super) fn save_places(&mut self, places: Vec<(TableKey, Rect)>) {
-        for (key, rect) in places {
-            self.settle_saved(&key, rect);
+    /// After applying a design: what has just been created has a place to remember, and what has
+    /// another identity keeps the place that the user gave it, even if it has made room since.
+    pub(super) fn keep_places(&mut self, kept: Vec<KeptPlace>) {
+        let saved = self.with_positions(|store, id, view| store.diagram_positions(id, view));
+        let saved = saved.unwrap_or_default();
+        let find = |key: &TableKey| saved.iter().find(|p| saved_key(p).is_same(key)).cloned();
+        let kept: Vec<_> = kept.into_iter().map(|k| (find(&k.was), k)).collect();
+        // All of them first: they may have exchanged their names.
+        for (old, _) in &kept {
+            if let Some(old) = old {
+                self.with_positions(|store, id, view| store.forget_diagram_position(id, view, old));
+            }
+        }
+        for (old, KeptPlace { key, rect, .. }) in kept {
+            let Some(old) = old else {
+                self.save_place(key, rect);
+                continue;
+            };
             let position = DiagramPosition {
                 object_id: key.id,
                 schema: key.schema,
                 table: key.name,
-                x: rect.min.x,
-                y: rect.min.y,
-                size: Some((rect.width(), rect.height())),
+                ..old
             };
             self.with_positions(|store, id, view| store.save_diagram_position(id, view, &position));
         }
@@ -276,15 +283,11 @@ impl DbCraftApp {
 
     /// Makes what is saved around a table agree with what the user sees when leaving it there.
     /// Otherwise a table that is not drawn now, or that is somewhere else, would come back on top
-    /// of this one.
+    /// of this one. No place chosen by the user changes.
     fn settle_saved(&mut self, moved: &TableKey, rect: Rect) {
         let saved = self.with_positions(|store, id, view| store.diagram_positions(id, view));
-        for mut position in saved.unwrap_or_default() {
-            let key = TableKey {
-                id: position.object_id.clone(),
-                schema: position.schema.clone(),
-                name: position.table.clone(),
-            };
+        for position in saved.unwrap_or_default() {
+            let key = saved_key(&position);
             let Some(scene) = self.diagram.as_ref().and_then(|d| d.scene.as_ref()) else {
                 return;
             };
@@ -300,14 +303,14 @@ impl DbCraftApp {
             if key.is_same(moved) || !is_over {
                 continue;
             }
-            if is_there.is_none() {
+            let settled = DiagramPosition {
+                size,
+                gives_way: is_there.is_none(),
+                ..position.clone()
+            };
+            if settled != position {
                 self.with_positions(|store, id, view| {
-                    store.forget_diagram_position(id, view, &position)
-                });
-            } else if size != position.size {
-                position.size = size;
-                self.with_positions(|store, id, view| {
-                    store.save_diagram_position(id, view, &position)
+                    store.save_diagram_position(id, view, &settled)
                 });
             }
         }
@@ -343,6 +346,14 @@ impl DbCraftApp {
                 None
             }
         }
+    }
+}
+
+fn saved_key(position: &DiagramPosition) -> TableKey {
+    TableKey {
+        id: position.object_id.clone(),
+        schema: position.schema.clone(),
+        name: position.table.clone(),
     }
 }
 

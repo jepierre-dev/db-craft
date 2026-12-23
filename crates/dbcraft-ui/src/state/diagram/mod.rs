@@ -20,7 +20,7 @@ use uuid::Uuid;
 use arrange::{Arranged, Start};
 use camera::Flight;
 
-pub use applying::{Applying, Failure, Hold, Outcome, RefreshPrompt, ScriptCopy};
+pub use applying::{Applying, Failure, Hold, KeptPlace, Outcome, RefreshPrompt, ScriptCopy};
 pub use arrange::Wake;
 pub use camera::Camera;
 pub use draft::{Draft, Field};
@@ -79,8 +79,6 @@ pub struct DiagramState {
     by_hand: Vec<TableKey>,
     /// Something about the last drawing that the user should know.
     pub warning: Option<String>,
-    /// Tables placed by hand that are no longer as they were saved.
-    pub to_save: Vec<usize>,
     pending: Option<Receiver<Arranged>>,
     wake: Wake,
 
@@ -140,7 +138,6 @@ impl DiagramState {
             keys: Vec::new(),
             by_hand: Vec::new(),
             warning: None,
-            to_save: Vec::new(),
             pending: None,
             wake,
             camera: Camera {
@@ -340,8 +337,6 @@ impl DiagramState {
         self.menu_table = None;
         self.menu_row = None;
         self.warning = pushed_text(&arranged);
-        let pushed = arranged.pushed.iter();
-        self.to_save = pushed.flat_map(|&(a, b)| [a, b]).collect();
         self.keys = arranged.keys;
         self.scene = Some(arranged.scene);
         self.fit_pending |= !arranged.in_place;
@@ -434,8 +429,8 @@ fn pushed_text(arranged: &Arranged) -> Option<String> {
         n => format!(" Hay otros {n} casos iguales."),
     };
     Some(format!(
-        "«{}» ha crecido y tapaba a «{}», que se ha apartado lo justo aunque la colocaste a mano.\
-         {more}",
+        "«{}» ha crecido y tapaba a «{}», que se aparta lo justo. El sitio donde la \
+         colocaste sigue guardado; muévela si la quieres en otro.{more}",
         name(*a),
         name(*b)
     ))

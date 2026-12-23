@@ -218,36 +218,110 @@ fn overlaps(app: &mut DbCraftApp) -> usize {
     (0..rects.len()).map(over).sum()
 }
 
+fn saved(app: &mut DbCraftApp, id: &str) -> DiagramPosition {
+    let all = app.with_positions(|store, id, view| store.diagram_positions(id, view));
+    let mut all = all.unwrap().into_iter();
+    all.find(|p| p.object_id == id).unwrap()
+}
+
+/// Leaves the second table right under the first one, both by hand. Returns their corners.
+fn one_under_the_other(app: &mut DbCraftApp) -> (Point, Point) {
+    let first = rect(app, 0);
+    move_table(app, 0, first.min);
+    let below = Point::new(first.min.x, first.max.y + 10.0);
+    move_table(app, 1, below);
+    (first.min, below)
+}
+
 #[test]
-fn a_table_that_grows_over_another_placed_by_hand_pushes_it_and_tells_once() {
+fn making_room_for_a_table_that_grows_is_told_and_does_not_change_what_the_user_saved() {
     // While the diagram is open, and with the app closed.
     for is_open in [true, false] {
         let (mut app, ctx) = app();
         app.show_diagram(&ctx, DiagramView::All);
         answer(&mut app, 1, database());
-        let first = rect(&mut app, 0);
-        move_table(&mut app, 0, first.min);
-        let below = Point::new(first.min.x, first.max.y + 10.0);
-        move_table(&mut app, 1, below);
+        let (first, below) = one_under_the_other(&mut app);
+        let before = (saved(&mut app, "c:0"), saved(&mut app, "c:1"));
         if is_open {
             app.refresh_diagram();
             answer(&mut app, 1, grown());
         } else {
             reopen(&mut app, &ctx, grown());
         }
-        assert_eq!(corner(&mut app, 0), first.min);
-        assert_eq!(overlaps(&mut app), 0);
-        let diagram = app.diagram.as_ref().unwrap();
-        let warning = diagram.warning.clone().unwrap();
+        assert_eq!((corner(&mut app, 0), overlaps(&mut app)), (first, 0));
+        assert_ne!(corner(&mut app, 1), below);
+        let warning = app.diagram.as_ref().unwrap().warning.clone().unwrap();
         assert!(warning.contains(&database().keys[1].name), "{warning}");
 
-        // From now on that is its place.
-        app.save_pushed_tables();
-        let place = corner(&mut app, 1);
-        reopen(&mut app, &ctx, grown());
-        assert_eq!(corner(&mut app, 1), place);
+        // Not even by drawing it.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let p = crate::theme::Palette::dark();
+                crate::views::diagram::render_diagram_view(&mut app, ui, &p);
+            });
+        });
+        let after = (saved(&mut app, "c:0"), saved(&mut app, "c:1"));
+        assert_eq!(after, before);
+        // Without the reason to be somewhere else, it is back where the user left it.
+        reopen(&mut app, &ctx, database());
+        assert_eq!(corner(&mut app, 1), below);
         assert_eq!(app.diagram.as_ref().unwrap().warning, None);
     }
+}
+
+#[test]
+fn a_table_that_made_room_is_saved_when_the_user_moves_it() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    one_under_the_other(&mut app);
+    reopen(&mut app, &ctx, grown());
+    let chosen = Point::new(-3_210.0, 45.0);
+    move_table(&mut app, 1, chosen);
+    reopen(&mut app, &ctx, grown());
+    assert_eq!((corner(&mut app, 1), overlaps(&mut app)), (chosen, 0));
+    assert_eq!(app.diagram.as_ref().unwrap().warning, None);
+}
+
+#[test]
+fn moving_the_table_that_grew_does_not_lose_the_place_of_the_one_that_made_room() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    let (first, below) = one_under_the_other(&mut app);
+    reopen(&mut app, &ctx, grown());
+    // A little, still over the place of the other one.
+    let near = Point::new(first.x + 5.0, first.y);
+    move_table(&mut app, 0, near);
+    let kept = saved(&mut app, "c:1");
+    assert_eq!(Point::new(kept.x, kept.y), below);
+    reopen(&mut app, &ctx, grown());
+    assert_eq!((corner(&mut app, 0), overlaps(&mut app)), (near, 0));
+    // And away from it.
+    move_table(&mut app, 0, Point::new(-3_210.0, 45.0));
+    reopen(&mut app, &ctx, grown());
+    assert_eq!(corner(&mut app, 1), below);
+}
+
+#[test]
+fn a_table_with_another_identity_keeps_the_place_that_the_user_gave_it() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    let (_, below) = one_under_the_other(&mut app);
+    reopen(&mut app, &ctx, grown());
+    let (was, rect) = (database().keys[1].clone(), rect(&mut app, 1));
+    let key = TableKey {
+        id: "c:nueva".into(),
+        name: "renombrada".into(),
+        ..was.clone()
+    };
+    app.keep_places(vec![KeptPlace { was, key, rect }]);
+    let kept = saved(&mut app, "c:nueva");
+    assert_eq!((kept.x, kept.y), (below.x, below.y));
+    assert_eq!(kept.table, "renombrada");
+    let all = app.with_positions(|store, id, view| store.diagram_positions(id, view));
+    assert_eq!(all.unwrap().len(), 2, "the old name has no place any more");
 }
 
 #[test]

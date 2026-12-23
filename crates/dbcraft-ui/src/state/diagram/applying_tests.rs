@@ -104,10 +104,10 @@ fn what_was_applied_is_the_new_start_and_a_new_table_keeps_its_place() {
 
     let places: Vec<_> = moved
         .iter()
-        .map(|(k, r)| (k.name.as_str(), r.min))
+        .map(|k| (k.key.name.as_str(), k.rect.min))
         .collect();
     assert_eq!(places, [("tabla_nueva", corner)]);
-    assert!(!moved[0].0.is_new());
+    assert!(!moved[0].key.is_new());
     assert!(!design(&session).has_changes());
     let editing = session.state.editing.as_ref().unwrap();
     let outcome = editing.outcome.as_ref().unwrap();

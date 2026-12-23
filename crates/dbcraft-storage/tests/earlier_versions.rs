@@ -89,6 +89,7 @@ fn check_new(store: &AppStore) {
         x: 10.0,
         y: 20.0,
         size: Some((180.0, 90.0)),
+        gives_way: false,
     };
     store
         .save_diagram_position(id(1), "all", &position)

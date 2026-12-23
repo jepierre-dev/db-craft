@@ -31,6 +31,8 @@ pub struct Updated {
 pub struct Place {
     pub corner: Point,
     pub size: Option<(f32, f32)>,
+    /// Another table was left there while this one was not: if they meet, this one makes room.
+    pub gives_way: bool,
 }
 
 impl From<Rect> for Place {
@@ -38,6 +40,7 @@ impl From<Rect> for Place {
         Self {
             corner: rect.min,
             size: Some((rect.width(), rect.height())),
+            gives_way: false,
         }
     }
 }
@@ -53,15 +56,26 @@ impl DiagramScene {
         }
         let mut before = vec![None; scene.table_rects().len()];
         let mut now = before.clone();
-        let places = places.iter().zip(scene.table_rects()).enumerate();
-        for (table, (place, rect)) in places {
-            if let Some(Place { corner, size }) = *place {
+        let sized = places.iter().zip(scene.table_rects()).enumerate();
+        for (table, (place, rect)) in sized {
+            if let Some(Place { corner, size, .. }) = *place {
                 let current = (rect.width(), rect.height());
                 let at = |(width, height)| Some(Rect::new(corner.x, corner.y, width, height));
                 [before[table], now[table]] = [size.unwrap_or(current), current].map(at);
             }
         }
-        let pushed = spread(&before, &mut now, &vec![true; before.len()]);
+        let gives_way = |table: usize| {
+            let (rect, others) = (before[table], before.iter().enumerate());
+            let mut others = others.filter(|&(other, _)| other != table);
+            places[table].is_some_and(|p| p.gives_way)
+                && others.any(|(_, r)| r.zip(rect).is_some_and(|(a, b)| a.overlaps(&b)))
+        };
+        let fixed: Vec<bool> = (0..before.len()).map(|t| !gives_way(t)).collect();
+        // Nobody left it over the other one, so it does not count as having been there.
+        for (place, fixed) in before.iter_mut().zip(&fixed) {
+            *place = place.filter(|_| *fixed);
+        }
+        let pushed = spread(&before, &mut now, &fixed);
         for (table, rect) in now.iter().enumerate() {
             if let Some(rect) = rect {
                 scene.move_table(table, rect.min);

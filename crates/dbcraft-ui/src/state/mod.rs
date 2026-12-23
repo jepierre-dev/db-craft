@@ -19,8 +19,8 @@ pub use confirm::{Confirmation, ConfirmedAction};
 pub use connection_form::{ConnectionForm, FormField};
 pub use diagram::{
     key_targets, Applying, Camera, DiagramRead, DiagramSource, DiagramState, DiagramView, Draft,
-    Drag, Editing, Failure, Field, Hold, LeftOut, NewKey, Outcome, RefreshPrompt, Review,
-    ScriptCopy, TableKey, MANY_TABLES, MAX_LEVELS, PANEL_WIDTH,
+    Drag, Editing, Failure, Field, Hold, KeptPlace, LeftOut, NewKey, Outcome,
+    RefreshPrompt, Review, ScriptCopy, TableKey, MANY_TABLES, MAX_LEVELS, PANEL_WIDTH,
 };
 pub use discard_prompt::{CopyState, DiscardPrompt};
 pub use find::FindBar;

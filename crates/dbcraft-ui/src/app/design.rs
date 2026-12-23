@@ -206,7 +206,7 @@ impl DbCraftApp {
                 let was_read = done.schema.is_some();
                 if let (Some(steps), Some(diagram)) = (steps, &mut self.diagram) {
                     let places = diagram.applied(done, steps);
-                    self.save_places(places);
+                    self.keep_places(places);
                     if !was_read {
                         self.refresh_diagram();
                     }
