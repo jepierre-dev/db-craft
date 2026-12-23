@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,10 @@ pub(crate) const CONSOLES_SCHEMA: &str = r#"
         updated_at TEXT NOT NULL
     );
 "#;
+
+/// Setting that names the key of this database in the vault. Each one has its own, so a copy or a
+/// test folder never shares the key of the user.
+const KEY_ACCOUNT_SETTING: &str = "console_key_account";
 
 const PLAIN_FORMAT: i64 = 0;
 
@@ -62,6 +66,7 @@ struct Row {
 pub struct ConsoleStore {
     conn: Connection,
     secrets: Arc<dyn SecretStore>,
+    key_account: String,
     cipher: Option<ConsoleCipher>,
     last_vault_attempt: Option<Instant>,
     rows: HashMap<Uuid, Row>,
@@ -73,19 +78,17 @@ pub struct ConsoleStore {
 }
 
 impl ConsoleStore {
+    /// The database must have been opened before with `AppStore`, which creates its tables.
     pub fn open(source: &ConsoleSource) -> Result<Self, StorageError> {
-        Self::open_at(&source.path, Arc::clone(&source.secrets))
-    }
-
-    fn open_at(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, StorageError> {
-        let conn = Connection::open(path)?;
+        let conn = Connection::open(&source.path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         // Freed pages are overwritten with zeros: no old text stays behind.
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON;")?;
-        conn.execute_batch(CONSOLES_SCHEMA)?;
+        let key_account = key_account(&conn)?;
         Ok(Self {
+            key_account,
             conn,
-            secrets,
+            secrets: Arc::clone(&source.secrets),
             cipher: None,
             last_vault_attempt: None,
             rows: HashMap::new(),
@@ -98,7 +101,8 @@ impl ConsoleStore {
     /// Reads the consoles of the last session.
     pub fn restore(&mut self) -> Result<RestoredConsoles, StorageError> {
         let mut restored = RestoredConsoles::default();
-        self.open_vault(&mut restored.notices)?;
+        let has_plain_rows = self.count(PLAIN_FORMAT)? > 0;
+        self.open_vault(has_plain_rows, &mut restored.notices)?;
 
         let mut stmt = self.conn.prepare(
             "SELECT id, is_active, connection_id, format, payload, revision
@@ -147,8 +151,9 @@ impl ConsoleStore {
         let retry = self
             .last_vault_attempt
             .is_none_or(|at| at.elapsed() >= VAULT_RETRY);
-        if self.cipher.is_none() && retry {
-            self.open_vault(&mut notices)?;
+        // Opening the app without writing anything leaves no trace in the vault.
+        if self.cipher.is_none() && retry && !batch.changed.is_empty() {
+            self.open_vault(true, &mut notices)?;
         }
 
         let tx = self.conn.unchecked_transaction()?;
@@ -286,15 +291,24 @@ impl ConsoleStore {
         serde_json::from_slice(&plain).ok()
     }
 
-    /// Gets the key from the vault, or creates it when nothing depends on a previous one.
-    fn open_vault(&mut self, notices: &mut Vec<ConsoleNotice>) -> Result<(), StorageError> {
+    /// Gets the key from the vault. `create` makes one if there is something to encrypt with it
+    /// and nothing depends on a previous one.
+    fn open_vault(
+        &mut self,
+        create: bool,
+        notices: &mut Vec<ConsoleNotice>,
+    ) -> Result<(), StorageError> {
         self.last_vault_attempt = Some(Instant::now());
         let encrypted = self.count(ENCRYPTED_FORMAT)?;
-        self.cipher = match ConsoleCipher::load(self.secrets.as_ref()) {
+        self.cipher = match ConsoleCipher::load(self.secrets.as_ref(), &self.key_account) {
             Ok(Some(cipher)) => Some(cipher),
             // A new key would leave those rows unreadable for good even if the old one came back.
             Ok(None) if encrypted > 0 => None,
-            Ok(None) => ConsoleCipher::create(self.secrets.as_ref()).ok(),
+            Ok(None) if !create => {
+                self.last_vault_attempt = None;
+                return Ok(());
+            }
+            Ok(None) => ConsoleCipher::create(self.secrets.as_ref(), &self.key_account).ok(),
             Err(_) => None,
         };
         if self.cipher.is_some() {
@@ -361,6 +375,19 @@ impl ConsoleStore {
         }
         Ok(())
     }
+}
+
+fn key_account(conn: &Connection) -> Result<String, StorageError> {
+    let new = format!("consoles:{}", Uuid::new_v4());
+    conn.execute(
+        "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?1, ?2)",
+        params![KEY_ACCOUNT_SETTING, new],
+    )?;
+    Ok(conn.query_row(
+        "SELECT value FROM app_settings WHERE key = ?1",
+        params![KEY_ACCOUNT_SETTING],
+        |row| row.get(0),
+    )?)
 }
 
 #[cfg(test)]

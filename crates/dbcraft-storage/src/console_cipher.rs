@@ -4,8 +4,6 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::secrets::SecretStore;
 
-/// Account of the console key in the credential vault.
-const KEY_ACCOUNT: &str = "consoles:key";
 const KEY_LEN: usize = 32;
 
 /// Version of the encrypted format. It is authenticated together with the row it belongs to.
@@ -18,22 +16,22 @@ pub(crate) struct ConsoleCipher {
 
 impl ConsoleCipher {
     /// Reads the key from the vault. `Ok(None)` means that the vault works but has no key.
-    pub fn load(secrets: &dyn SecretStore) -> Result<Option<Self>, StorageError> {
-        match secrets.get_secret(KEY_ACCOUNT)? {
+    pub fn load(secrets: &dyn SecretStore, account: &str) -> Result<Option<Self>, StorageError> {
+        match secrets.get_secret(account)? {
             Some(encoded) => Self::from_encoded(&encoded).map(Some),
             None => Ok(None),
         }
     }
 
     /// Creates the key. Only valid when nothing was encrypted with a previous one.
-    pub fn create(secrets: &dyn SecretStore) -> Result<Self, StorageError> {
+    pub fn create(secrets: &dyn SecretStore, account: &str) -> Result<Self, StorageError> {
         let mut bytes = [0u8; KEY_LEN];
         aws_lc_rs::rand::fill(&mut bytes).map_err(|_| failure("no se pudo generar la clave"))?;
         let encoded: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        secrets.set_secret(KEY_ACCOUNT, &encoded)?;
+        secrets.set_secret(account, &encoded)?;
         // Read back: it proves that the vault keeps it, and if another window has just created
         // one too, both end up using the same.
-        Self::load(secrets)?.ok_or_else(|| failure("el llavero no conservó la clave"))
+        Self::load(secrets, account)?.ok_or_else(|| failure("el llavero no conservó la clave"))
     }
 
     fn from_encoded(encoded: &str) -> Result<Self, StorageError> {

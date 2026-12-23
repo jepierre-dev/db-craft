@@ -57,7 +57,8 @@ impl Fixture {
     }
 
     fn open(&self) -> ConsoleStore {
-        ConsoleStore::open_at(&self.dir.join("db.sqlite"), self.vault.clone()).unwrap()
+        let app = AppStore::open_at_path(&self.dir.join("db.sqlite"), self.vault.clone()).unwrap();
+        ConsoleStore::open(&app.console_source().unwrap()).unwrap()
     }
 
     /// True if the text is in any file of the folder, the write-ahead log included.
@@ -132,6 +133,19 @@ fn consoles_survive_and_nothing_readable_is_left_on_disk() {
 }
 
 #[test]
+fn opening_without_writing_leaves_no_key_in_the_vault() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open();
+    assert_eq!(store.restore().unwrap().notices, []);
+    store.save(&ConsoleBatch::default()).unwrap();
+    let key = |store: &ConsoleStore| fixture.vault.get_secret(&store.key_account).unwrap();
+    assert_eq!(key(&store), None);
+    store.save(&batch(&[console("SELECT 1")])).unwrap();
+    assert!(key(&store).is_some());
+    assert_eq!(fixture.open().key_account, store.key_account);
+}
+
+#[test]
 fn every_write_uses_a_new_nonce() {
     let fixture = Fixture::new();
     let mut store = fixture.open();
@@ -167,13 +181,14 @@ fn closing_a_console_forgets_it() {
 #[test]
 fn a_lost_key_is_not_replaced_and_its_rows_are_kept() {
     let fixture = Fixture::new();
-    fixture.open().save(&batch(&[console("SELECT 1")])).unwrap();
-    let account = "consoles:key";
+    let mut store = fixture.open();
+    store.save(&batch(&[console("SELECT 1")])).unwrap();
+    let account = store.key_account.as_str();
     let key = fixture.vault.get_secret(account).unwrap().unwrap();
     fixture.vault.delete_secret(account).unwrap();
 
-    let mut store = fixture.open();
-    let restored = store.restore().unwrap();
+    let mut reopened = fixture.open();
+    let restored = reopened.restore().unwrap();
     assert!(restored.consoles.is_empty());
     assert_eq!(
         restored.notices,
@@ -182,7 +197,7 @@ fn a_lost_key_is_not_replaced_and_its_rows_are_kept() {
             ConsoleNotice::NotEncrypted
         ]
     );
-    store.save(&batch(&[console("SELECT 2")])).unwrap();
+    reopened.save(&batch(&[console("SELECT 2")])).unwrap();
     assert_eq!(fixture.vault.get_secret(account).unwrap(), None);
 
     // The key comes back, for example from a backup: nothing was lost.
@@ -265,7 +280,7 @@ fn plain_rows_are_encrypted_when_the_vault_comes_back() {
 
     fixture.vault_down(false);
     store.last_vault_attempt = None;
-    let notices = store.save(&ConsoleBatch::default()).unwrap();
+    let notices = store.save(&batch(std::slice::from_ref(&tab))).unwrap();
     assert_eq!(notices, [ConsoleNotice::NowEncrypted { consoles: 1 }]);
     assert!(!fixture.on_disk("texto-en-claro"));
     assert_eq!(fixture.open().restore().unwrap().consoles, [tab]);
