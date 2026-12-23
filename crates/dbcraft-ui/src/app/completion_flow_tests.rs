@@ -159,6 +159,22 @@ fn enter_right_after_a_letter_waits_for_the_list_of_that_text() {
 }
 
 #[test]
+fn it_waits_for_the_editor_to_scroll_to_the_cursor() {
+    let mut h = shop();
+    let filler = "SELECT 1;\n".repeat(300);
+    h.write(&format!("{filler}SELECT * FROM ;\n{filler}"));
+    let at = filler.len() + "SELECT * FROM ".len();
+    h.app.select_in_active_tab(at..at);
+    h.type_text("ord");
+    h.wait_for_list();
+    // Not on screen yet, or just drawn: either way it ends up there.
+    h.settle();
+    assert!(h.is_visible(POPUP) && h.app.completion.area.is_some());
+    h.key(NONE, Key::Tab);
+    assert!(h.sql().contains("SELECT * FROM order_lines;"));
+}
+
+#[test]
 fn arrows_held_down_repeat() {
     let mut h = shop();
     h.write("");
@@ -429,9 +445,9 @@ fn cost_per_letter() {
                 h.frame(vec![Event::Text(letter.into())], NONE);
                 typing.push(start.elapsed());
                 let (mut worst, mut shown) = (Duration::ZERO, None);
-                assert!(start.elapsed().as_secs() < 20);
                 let typed = Instant::now();
                 while typed.elapsed() < Duration::from_millis(130) || shown.is_none() == automatic {
+                    assert!(typed.elapsed().as_secs() < 5, "{kb} KB, letra {i}");
                     let frame = Instant::now();
                     h.frame(Vec::new(), NONE);
                     worst = worst.max(frame.elapsed());

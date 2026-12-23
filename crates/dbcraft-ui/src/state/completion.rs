@@ -106,7 +106,8 @@ pub struct CompletionState {
     /// The list opens by itself while typing.
     pub automatic: bool,
     pub list: Option<List>,
-    /// Where the word being completed is on screen, and what the list takes.
+    /// Where the word being completed is on screen, and what the list took when it was last
+    /// drawn. Without that the user has not seen it, and its keys are for the text box.
     pub anchor: Option<Rect>,
     pub area: Option<Rect>,
     /// A character is halfway: a dead key or an input method.

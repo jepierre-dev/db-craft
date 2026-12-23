@@ -54,6 +54,9 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                 .id_salt(("sql_editor_scroll", tab.id))
                 .auto_shrink([false, false])
                 .max_height(inner_height)
+                // Each letter asks to see the cursor, and egui adds up the movements that are not
+                // over: the cursor ended out of sight.
+                .animated(false)
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         let font_id = FontId::monospace(14.0);

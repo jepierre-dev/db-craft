@@ -31,6 +31,7 @@ pub fn render(
     notice: Option<SchemaNotice>,
     connected: bool,
 ) -> Option<PopupAction> {
+    state.area = None;
     let (Some(list), Some(anchor)) = (&mut state.list, state.anchor) else {
         return None;
     };

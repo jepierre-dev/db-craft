@@ -48,7 +48,9 @@ pub fn before(
             }
             let key = list_key(event).filter(|k| !(escape_is_taken && *k == ListKey::Escape));
             let outcome = match key {
-                Some(key) if accepted.is_none() => state.press(key, after_text),
+                Some(key) if accepted.is_none() && state.area.is_some() => {
+                    state.press(key, after_text)
+                }
                 _ => Outcome::Pass,
             };
             after_text |= is_input(event);
@@ -113,8 +115,8 @@ pub fn after(
         .map(|text| CCursor::new(text.chars().count()))
         .map(|at| drawn.0.pos_from_ccursor(at).translate(drawn.1.to_vec2()))
         .filter(|word| ui.clip_rect().intersects(*word));
+    // Out of sight, perhaps only until the text box scrolls to the cursor.
     if state.anchor.is_none() {
-        state.close();
         return;
     }
     // Otherwise egui would use these to move the keyboard to another widget.

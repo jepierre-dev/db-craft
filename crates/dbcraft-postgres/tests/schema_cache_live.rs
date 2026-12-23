@@ -232,6 +232,7 @@ async fn an_open_session_obeys_a_restriction_at_once() {
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn the_search_path_follows_the_session() {
+    let _turn = TURN.lock().await;
     let schema = "dbcraft_test_search_path";
     let mut session = open(&config()).await;
     drop_schema(&mut session, schema).await;
