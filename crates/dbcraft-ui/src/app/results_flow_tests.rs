@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use dbcraft_core::{
     build_diff_sql, ConnectionConfig, DbValue, DriverRegistry, ExportFormat, InsertTarget,
-    ObjectKind, ObjectPath, RowPool, SortDirection,
+    ObjectKind, ObjectPath, RowPool, SortDirection, SpillStorage,
 };
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
@@ -22,11 +22,14 @@ struct Program {
 
 impl Program {
     fn new(memory: usize, spill: &Path) -> Self {
+        Self::with_storage(memory, Box::new(SpillDir::open(spill.to_path_buf())))
+    }
+
+    pub fn with_storage(memory: usize, storage: Box<dyn SpillStorage>) -> Self {
         let ctx = egui::Context::default();
         let mut registry = DriverRegistry::new();
         registry.register(SqliteDriver::new());
         registry.register(PostgresDriver::new());
-        let storage = Box::new(SpillDir::open(spill.to_path_buf()));
         let pool = RowPool::new(memory, Some(storage));
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let store = AppStore::open_in_memory();
@@ -363,3 +366,6 @@ fn production_reads_are_released_sooner() {
     connection.config.color_tag = Some("prod".to_string());
     assert_eq!(program.app.idle_read_limit(), Duration::from_secs(15));
 }
+
+#[path = "results_disk_tests.rs"]
+mod disk;

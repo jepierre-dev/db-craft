@@ -44,7 +44,10 @@ pub(super) async fn load_rows(rows: PendingRows, out: &Emitter) {
         Ok(Ok(())) => out.repaint(),
         Ok(Err(err)) => out.notice(
             Level::Error,
-            format!("No se pudieron leer las filas del archivo temporal: {err}"),
+            format!(
+                "Algunas filas no se pueden mostrar porque falló la lectura del archivo \
+                 temporal. Vuelve a ejecutar la consulta para recuperarlas. ({err})"
+            ),
         ),
         Err(err) => tracing::error!("falló la lectura del archivo temporal: {err}"),
     }

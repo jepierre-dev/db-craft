@@ -101,19 +101,26 @@ impl Block {
     }
 
     /// Reads the block from disk and keeps it for a while. Blocks the thread.
+    ///
+    /// A block that fails stays claimed: asking again on every frame would never end. Only the
+    /// first failure of a result is returned, because the rest have the same cause.
     pub fn load(self: &Arc<Self>) -> io::Result<()> {
-        let result = self.fetch();
-        if let Body::Disk {
+        let Body::Disk {
             cached, loading, ..
         } = &self.body
-        {
-            if let Ok(bytes) = &result {
-                *cached.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(bytes));
+        else {
+            return Ok(());
+        };
+        match self.fetch() {
+            Ok(bytes) => {
+                *cached.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes);
                 self.space.pool().remember(self);
+                loading.store(false, Ordering::Relaxed);
+                Ok(())
             }
-            loading.store(false, Ordering::Relaxed);
+            Err(err) if self.space.mark_unreadable() => Err(err),
+            Err(_) => Ok(()),
         }
-        result.map(|_| ())
     }
 
     pub fn unload(&self) {
