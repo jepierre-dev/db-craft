@@ -16,12 +16,14 @@ impl Comparison {
         match_objects(
             &candidates(old.columns.iter().map(|c| &c.id), side(old)),
             &candidates(new.columns.iter().map(|c| &c.id), side(new)),
+            self.ids,
         )
     }
 
     pub(super) fn columns(&mut self, old: &Table, new: &Table, matches: &Matches) {
         for pair in &matches.pairs {
             let (from, to) = (&old.columns[pair.from], &new.columns[pair.to]);
+            self.link(&from.id, &to.id);
             if from.name != to.name {
                 let action = Action::RenameColumn {
                     table: new.name.clone(),
