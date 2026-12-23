@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The read-only mode can no longer be switched off from a console.
 - SQLite databases are opened with `trusted_schema` off, and testing a connection never creates the file.
 - Warning when a PostgreSQL connection is not encrypted.
+- Updated the bundled SQLite, which was affected by CVE-2026-119375.
 - Release workflow with least privilege, actions pinned by commit and `--locked` builds.
 
 ### Added
