@@ -924,6 +924,7 @@ dependencies = [
  "dbcraft-diagram",
  "dbcraft-postgres",
  "dbcraft-schema",
+ "dbcraft-schema-diagram",
  "dbcraft-sqlite",
  "dbcraft-storage",
  "rusqlite",
@@ -963,6 +964,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcraft-schema-diagram"
+version = "0.1.0"
+dependencies = [
+ "dbcraft-core",
+ "dbcraft-diagram",
+]
+
+[[package]]
 name = "dbcraft-sqlite"
 version = "0.1.0"
 dependencies = [
@@ -998,7 +1007,9 @@ dependencies = [
  "chrono",
  "dbcraft-core",
  "dbcraft-diagram",
+ "dbcraft-mcp",
  "dbcraft-postgres",
+ "dbcraft-schema-diagram",
  "dbcraft-sqlite",
  "dbcraft-storage",
  "eframe",

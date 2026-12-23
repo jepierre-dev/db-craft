@@ -9,6 +9,7 @@ dbcraft-core.workspace = true
 dbcraft-diagram.workspace = true
 dbcraft-postgres.workspace = true
 dbcraft-schema.workspace = true
+dbcraft-schema-diagram.workspace = true
 dbcraft-sqlite.workspace = true
 dbcraft-storage.workspace = true
 serde.workspace = true

@@ -2,7 +2,6 @@
 mod connections;
 mod definitions;
 mod diagram;
-mod diagram_graph;
 mod job;
 mod migration;
 mod query;

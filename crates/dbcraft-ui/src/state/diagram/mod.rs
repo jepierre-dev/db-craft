@@ -1,13 +1,13 @@
 mod arrange;
 mod camera;
 mod search;
-mod source;
 mod view;
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 use dbcraft_diagram::{DiagramScene, Point};
+use dbcraft_schema_diagram::match_tables;
 use uuid::Uuid;
 
 use arrange::{Arranged, Start};
@@ -15,7 +15,7 @@ use camera::Flight;
 
 pub use arrange::Wake;
 pub use camera::Camera;
-pub use source::{DiagramSource, TableKey};
+pub use dbcraft_schema_diagram::{DiagramSource, TableKey};
 pub use view::{DiagramView, LeftOut, MAX_LEVELS};
 
 /// With more tables than this, a part of the database is offered before drawing it all.
@@ -223,7 +223,7 @@ impl DiagramState {
 
     fn show(&mut self, arranged: Arranged) {
         let find = |key: TableKey| {
-            let found = source::match_tables(&[key], &arranged.keys);
+            let found = match_tables(&[key], &arranged.keys);
             found.iter().position(Option::is_some)
         };
         let selected = self.selected.and_then(|i| self.keys.get(i)).cloned();

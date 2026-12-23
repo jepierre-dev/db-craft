@@ -3,10 +3,10 @@ use std::collections::HashSet;
 use dbcraft_core::domain::schema::SchemaModel;
 use dbcraft_core::AgentAccess;
 use dbcraft_diagram::{to_mermaid, DiagramGraph};
+use dbcraft_schema_diagram::{only_keys, DiagramSource, UndrawnKind};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::diagram_graph::{graph_of, only_keys};
 use super::job::Job;
 use crate::gate::CallError;
 use crate::reply::{safe_json, Reply};
@@ -49,7 +49,11 @@ pub(super) async fn draw(job: &mut Job<'_>, arguments: Arguments) -> Result<Repl
 }
 
 fn diagram(model: &SchemaModel, asked: &Arguments, max_bytes: usize) -> Result<Reply, CallError> {
-    let (mut graph, unknown_targets) = graph_of(model);
+    let DiagramSource {
+        mut graph, undrawn, ..
+    } = DiagramSource::from_model(model);
+    let relations = undrawn.iter().filter(|u| u.kind == UndrawnKind::Relation);
+    let unknown_targets = relations.count();
     if asked.columns == Columns::Keys {
         only_keys(&mut graph);
     }
@@ -110,7 +114,7 @@ fn diagram(model: &SchemaModel, asked: &Arguments, max_bytes: usize) -> Result<R
             "Claves foráneas de la base hacia tablas que no se conocen: {unknown_targets}."
         ));
     }
-    let others = model.enums.len() + model.opaque.len();
+    let others = undrawn.len() - unknown_targets;
     if others > 0 {
         notes.push(format!(
             "No se dibujan vistas, enumerados, funciones ni otros objetos: hay {others} en la \
