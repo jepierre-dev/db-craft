@@ -43,6 +43,8 @@ No se abre sola si lo escrito ya es igual a la única propuesta. Dentro de comen
 | `Ctrl+Intro` | Ejecutar, como siempre. No acepta la propuesta. |
 | Cualquier otra | Llega al editor. |
 
+Las flechas repiten al mantenerlas pulsadas. `Tab` e `Intro` no: tras aceptar, mantenerlas no escribe nada más. El segundo clic de un doble clic sobre la lista tampoco llega al editor. Si la palabra queda fuera de la vista, la lista se oculta y no toma ninguna tecla.
+
 La primera propuesta sale seleccionada, **salvo si `may_be_new_name` es cierto**. Ahí se puede estar escribiendo un alias (`FROM orders o⏎`), y aceptar sin querer estropearía el texto. En ese caso no hay ninguna seleccionada hasta que se pulse una flecha.
 
 ## Insertar
@@ -56,7 +58,7 @@ No hay que añadir espacios, comillas ni esquema: el motor ya los pone cuando ha
 
 ## Qué se ve
 
-- Cada fila: icono propio según `kind`, `label`, y `detail` en gris a la derecha. No se muestra `insert` salvo en las condiciones de `JOIN`, donde coincide con `label`.
+- Cada fila: icono propio según `kind`, `label`, y `detail` en gris a la derecha. No se muestra `insert` salvo en las condiciones de `JOIN` y en las columnas cuyo nombre está en varias tablas (`p.id`, `c.id`), donde coincide con `label`.
 - Diez filas a la vista y desplazamiento, dibujando solo las visibles.
 - Si `truncated` es cierto, una última línea «Hay más: sigue escribiendo».
 - El tipo no puede distinguirse solo por el color.
@@ -77,7 +79,7 @@ No hay que añadir espacios, comillas ni esquema: el motor ya los pone cuando ha
 - Un `IndexSlot` por conexión, creado con `IndexSlot::new(engine)`. Desde el primer momento ofrece palabras clave y funciones, aunque el esquema no haya llegado.
 - Tras cada `SchemaCache::refresh` con `Refresh::Updated`, llamar a `slot.update(&model)` en una tarea bloqueante. Construye el índice aparte y lo cambia de golpe; quien estuviera usando el anterior termina con él.
 - Refrescar: al conectar, al abrir la lista si han pasado más de 30 s (5 min si el motor no tiene versión del esquema), con F5, y después de ejecutar DDL o un `COMMIT`. Escribir nunca espera al refresco.
-- El refresco usa la sesión del explorador y no abre otra conexión. Comparte turno con el explorador y con el diagrama, así que nunca hay dos lecturas completas a la vez. Se cancela a los 30 s; tras un fallo no se repite solo hasta pasado un minuto.
+- El refresco usa la sesión del explorador y no abre otra conexión. Comparte turno con el explorador y con el diagrama, así que nunca hay dos lecturas completas a la vez. Nadie espera por él: si alguien despliega el árbol, abre una tabla o pide un diagrama, se cancela y vuelve a empezar después. A la segunda interrupción seguida espera a que el explorador lleve 5 s sin usarse, para no empezar en vano una y otra vez. Cada intento se cancela a los 30 s; tras un fallo no se repite solo hasta pasado un minuto.
 - Un esquema que no cabe en memoria no se vuelve a leer salvo que se pida.
 - Pie de la lista, solo cuando aporta algo:
   - sin esquema todavía: «Leyendo el esquema…»;

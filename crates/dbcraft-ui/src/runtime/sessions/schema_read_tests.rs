@@ -14,7 +14,7 @@ use super::*;
 
 /// An engine whose operations last until they are let go or cancelled.
 #[derive(Clone)]
-struct Engine(Arc<Shared>);
+pub(super) struct Engine(Arc<Shared>);
 
 struct Shared {
     info: ServerInfo,
@@ -25,7 +25,7 @@ struct Shared {
 }
 
 impl Engine {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(Arc::new(Shared {
             info: ServerInfo {
                 engine: EngineKind::Sqlite,
@@ -51,15 +51,15 @@ impl Engine {
         Ok(())
     }
 
-    async fn wait_until_busy(&self) {
+    pub(super) async fn wait_until_busy(&self) {
         self.0.started.acquire().await.unwrap().forget();
     }
 
-    fn let_go(&self) {
+    pub(super) fn let_go(&self) {
         self.0.let_go.add_permits(1);
     }
 
-    fn cancels(&self) -> usize {
+    pub(super) fn cancels(&self) -> usize {
         self.0.cancels.load(Ordering::SeqCst)
     }
 }
@@ -149,7 +149,7 @@ impl DatabaseSession for Engine {
     }
 }
 
-fn run(test: impl std::future::Future<Output = ()>) {
+pub(super) fn run(test: impl std::future::Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -157,21 +157,38 @@ fn run(test: impl std::future::Future<Output = ()>) {
     runtime.block_on(test);
 }
 
-fn sessions(engine: &Engine) -> Arc<Sessions> {
+pub(super) fn sessions(engine: &Engine) -> Arc<Sessions> {
     let mut registry = DriverRegistry::new();
     registry.register(engine.clone());
     Arc::new(Sessions::new(registry))
 }
 
-async fn connect(sessions: &Sessions) -> Epoch {
+pub(super) async fn connect(sessions: &Sessions) -> Epoch {
     let config = ConnectionConfig::sqlite_memory("prueba");
     let session = sessions.registry().open_session(&config).await.unwrap();
     sessions.activate(config, session).await
 }
 
-type Reading = tokio::task::JoinHandle<Result<SchemaModel, DbError>>;
+pub(super) const LONGEST: Duration = Duration::from_secs(30);
 
-fn read(sessions: &Arc<Sessions>, epoch: Epoch, id: u64) -> Reading {
+pub(super) type Refreshing = tokio::task::JoinHandle<Result<(), DbError>>;
+
+pub(super) fn refresh(
+    sessions: &Arc<Sessions>,
+    epoch: Epoch,
+    id: u64,
+    cache: &Arc<SchemaCache>,
+) -> Refreshing {
+    let (sessions, cache) = (Arc::clone(sessions), Arc::clone(cache));
+    tokio::spawn(async move {
+        let result = sessions.refresh_schema(epoch, id, &cache, LONGEST).await;
+        result.map(|_| ())
+    })
+}
+
+pub(super) type Reading = tokio::task::JoinHandle<Result<SchemaModel, DbError>>;
+
+pub(super) fn read(sessions: &Arc<Sessions>, epoch: Epoch, id: u64) -> Reading {
     let sessions = Arc::clone(sessions);
     tokio::spawn(async move { sessions.read_schema(epoch, id).await })
 }
@@ -336,13 +353,14 @@ fn refreshing_the_cache_can_be_cancelled_and_leaves_what_there_was() {
         let epoch = connect(&sessions).await;
         let cache = Arc::new(SchemaCache::default());
         engine.let_go();
-        assert!(sessions.refresh_schema(epoch, 1, &cache).await.is_ok());
+        assert!(sessions
+            .refresh_schema(epoch, 1, &cache, LONGEST)
+            .await
+            .is_ok());
         engine.wait_until_busy().await;
         let before = cache.get().unwrap().model;
 
-        let (again, cached) = (Arc::clone(&sessions), Arc::clone(&cache));
-        let reading =
-            tokio::spawn(async move { again.refresh_schema(epoch, 2, &cached).await.map(|_| ()) });
+        let reading = refresh(&sessions, epoch, 2, &cache);
         engine.wait_until_busy().await;
         sessions.cancel_schema_read(2).await;
         assert!(matches!(reading.await.unwrap(), Err(DbError::Cancelled)));
@@ -350,6 +368,9 @@ fn refreshing_the_cache_can_be_cancelled_and_leaves_what_there_was() {
         assert!(Arc::ptr_eq(&before, &cache.get().unwrap().model));
         // Neither the session nor the cache is left busy.
         engine.let_go();
-        assert!(sessions.refresh_schema(epoch, 3, &cache).await.is_ok());
+        assert!(sessions
+            .refresh_schema(epoch, 3, &cache, LONGEST)
+            .await
+            .is_ok());
     });
 }

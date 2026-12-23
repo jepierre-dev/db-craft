@@ -11,7 +11,7 @@ use crate::runtime::worker::Emitter;
 use crate::runtime::{AppEvent, Epoch};
 use crate::state::{ConnectionSchema, SchemaNews};
 
-/// It shares the session with the explorer, which cannot be left waiting for long.
+/// Prudent for a database in use: from here on it is not worth it.
 const LONGEST_REFRESH: Duration = Duration::from_secs(30);
 
 /// A text to complete. Only the last one asked for matters.
@@ -60,21 +60,15 @@ fn answer(job: &CompletionJob, known: &mut Statements) -> Completions {
 
 /// Brings the schema of the connection up to date, with its index.
 pub(super) async fn refresh(
-    sessions: &Arc<Sessions>,
+    sessions: &Sessions,
     epoch: Epoch,
     read_id: u64,
     schema: Arc<ConnectionSchema>,
     out: &Emitter,
 ) {
-    let limit = {
-        let sessions = Arc::clone(sessions);
-        tokio::spawn(async move {
-            tokio::time::sleep(LONGEST_REFRESH).await;
-            sessions.cancel_schema_read(read_id).await;
-        })
-    };
-    let result = sessions.refresh_schema(epoch, read_id, &schema.cache).await;
-    limit.abort();
+    let result = sessions
+        .refresh_schema(epoch, read_id, &schema.cache, LONGEST_REFRESH)
+        .await;
     let (news, search_path) = match result {
         Ok((refresh, path)) => (update_index(refresh, schema).await, Some(path)),
         Err(DbError::UnsupportedOperation(_)) => (SchemaNews::Busy, None),

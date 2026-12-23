@@ -1,5 +1,6 @@
 mod schema_read;
 mod turn;
+mod visits;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 pub use turn::Turn;
+use visits::{Visit, Visits};
 
 use crate::runtime::Epoch;
 
@@ -55,6 +57,7 @@ impl State {
 pub struct Sessions {
     registry: DriverRegistry,
     state: Mutex<State>,
+    visits: Visits,
 }
 
 impl Sessions {
@@ -62,6 +65,7 @@ impl Sessions {
         Self {
             registry,
             state: Mutex::default(),
+            visits: Visits::default(),
         }
     }
 
@@ -159,11 +163,20 @@ impl Sessions {
         Some(result)
     }
 
+    /// To be held while using the explorer for somebody who is waiting. A read in the background
+    /// either sees the visit before it starts, or is already there to be cancelled.
+    async fn visit(&self) -> Visit<'_> {
+        let visit = self.visits.start();
+        self.state.lock().await.schema_reads.give_way();
+        visit
+    }
+
     pub async fn list_children(
         &self,
         epoch: Epoch,
         parent: Option<&ObjectPath>,
     ) -> Result<Vec<MetadataNode>, DbError> {
+        let _visit = self.visit().await;
         let session = self.explorer(epoch).await?;
         let result = session.lock().await.list_children(parent).await;
         match result {
@@ -181,6 +194,7 @@ impl Sessions {
         epoch: Epoch,
         path: &ObjectPath,
     ) -> Result<TableDetails, DbError> {
+        let _visit = self.visit().await;
         let session = self.explorer(epoch).await?;
         let result = session.lock().await.table_details(path).await;
         match result {
