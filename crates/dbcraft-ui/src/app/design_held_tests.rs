@@ -1,6 +1,7 @@
 //! A held key or a double click over the plan of a design: a loss is accepted once, and the
 //! database changes once.
 
+use dbcraft_core::AgentAccess;
 use dbcraft_design::Edit;
 use egui::{Key, Modifiers, Pos2};
 
@@ -10,7 +11,7 @@ use super::design_flow_tests::{
 use super::diagram_flow_tests::{run, wait_for_diagram};
 use super::held_input_tests::{click, place};
 use super::tests::{Harness, TempDir};
-use crate::state::DiagramView;
+use crate::state::{Confirmation, ConfirmedAction, DiagramView, ScriptCopy};
 
 const NONE: Modifiers = Modifiers::NONE;
 const KEYS: [Key; 2] = [Key::Enter, Key::Space];
@@ -206,4 +207,40 @@ fn going_back_to_a_design_with_changes_asks_nothing_and_loses_nothing() {
     click(&mut h, button);
     assert!(h.app.confirmation.is_none() && h.app.diagram_in_front());
     assert!(editing(&h).design.has_changes());
+}
+
+#[test]
+fn a_saved_script_only_answers_questions_about_the_diagram() {
+    let dir = TempDir::new();
+    let (mut h, _) = file(&dir);
+    open_diagram(&mut h, DiagramView::All);
+    h.app.start_design();
+    let drop = Edit::DropColumn(column(&h, "items", "name"));
+    h.app.diagram.as_mut().unwrap().edit(&drop).unwrap();
+    let question = |action| Confirmation {
+        title: "¿Seguro?".to_string(),
+        reasons: Vec::new(),
+        sql: None,
+        accept_label: "Sí",
+        action,
+    };
+    // Letting agents read has nothing to do with it, however the script ended.
+    h.app.confirmation = Some(question(ConfirmedAction::AllowAgentRead {
+        id: uuid::Uuid::new_v4(),
+        current: AgentAccess::None,
+    }));
+    h.app.diagram.as_mut().unwrap().script = ScriptCopy::Saved;
+    h.frame(Vec::new(), NONE);
+    h.frame(Vec::new(), NONE);
+    assert!(h.app.confirmation.is_some());
+    place(&mut h, "Mantener sin acceso");
+    h.key(NONE, Key::Escape);
+    assert!(h.app.confirmation.is_none() && editing(&h).design.has_changes());
+
+    // Saying no, or another question, forgets the script that was on its way.
+    h.app.confirmation = Some(question(ConfirmedAction::CloseDiagram));
+    h.app.diagram.as_mut().unwrap().script = ScriptCopy::Saving;
+    h.app.cancel_confirmation();
+    let script = &h.app.diagram.as_ref().unwrap().script;
+    assert_eq!(*script, ScriptCopy::NotAsked);
 }

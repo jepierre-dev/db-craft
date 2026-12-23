@@ -1,6 +1,7 @@
 use egui::{Key, Modifiers, ViewportCommand};
 
 use crate::app::DbCraftApp;
+use crate::runtime::agents::AgentRequest;
 use crate::state::{Confirmation, ConfirmedAction, QueryTab};
 
 impl DbCraftApp {
@@ -84,6 +85,8 @@ impl DbCraftApp {
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        // This question replaces the one on screen, which stays without an answer.
+        self.cancel_confirmation();
         self.confirmation = Some(Confirmation {
             title: "¿Cerrar DB Craft?".to_string(),
             reasons,
@@ -108,6 +111,15 @@ impl DbCraftApp {
             ConfirmedAction::DeleteConnection(id) => self.delete_connection_now(id),
             ConfirmedAction::ForgetSshHost { host, port } => self.forget_ssh_host_now(host, port),
             ConfirmedAction::ClearHistory => self.clear_history_now(),
+            ConfirmedAction::AllowAgentRead { id, .. } => {
+                self.ask_agents(AgentRequest::AllowProductionRead(id));
+            }
+            ConfirmedAction::ClearAgentActivity => {
+                self.ask_agents(AgentRequest::ClearActivity);
+            }
+            ConfirmedAction::ChangeAgentApp { .. } => {
+                self.ask_agents(AgentRequest::ApplyProposal);
+            }
             ConfirmedAction::ReplaceDiagram(Some(view)) => self.show_diagram(ctx, view),
             ConfirmedAction::ReplaceDiagram(None) => self.show_sample_diagram(ctx),
             ConfirmedAction::CloseDiagram => self.close_diagram(),

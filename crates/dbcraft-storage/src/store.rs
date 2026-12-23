@@ -29,31 +29,63 @@ const DATA_DIR_VAR: &str = "DBCRAFT_DATA_DIR";
 /// Local application store persisting saved connections and query history in SQLite,
 /// while delegating passwords to the OS credential vault (`SecretStore`).
 pub struct AppStore {
-    conn: Connection,
+    pub(crate) conn: Connection,
     secrets: Arc<dyn SecretStore>,
     db_path: Option<PathBuf>,
+}
+
+/// Who opens the database. Several processes and threads have it open at the same time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// It also keeps it in order: it moves old passwords and rewrites the file, once per start.
+    App,
+    /// Only adds what it needs. It would be wrong to rewrite the file under the application.
+    Guest,
 }
 
 impl AppStore {
     /// Opens (or creates) the default local database inside the OS user data directory, or in
     /// `DBCRAFT_DATA_DIR` if set, and pairs it with the native OS keyring.
     pub fn open_default() -> Result<Self, StorageError> {
-        let data_dir = data_dir(std::env::var_os(DATA_DIR_VAR))?;
-        std::fs::create_dir_all(&data_dir)?;
-        let db_path = data_dir.join("dbcraft.sqlite");
-        restrict_to_current_user(&data_dir, &db_path)?;
-        Self::open_at_path(&db_path, Arc::new(KeyringSecretStore::new()))
+        Self::open_as(
+            &default_path()?,
+            Arc::new(KeyringSecretStore::new()),
+            Role::App,
+        )
+    }
+
+    /// The same database for another program, such as the MCP server, whether the application is
+    /// open or not. It neither moves passwords nor rewrites the file.
+    pub fn open_default_as_guest() -> Result<Self, StorageError> {
+        Self::open_as(
+            &default_path()?,
+            Arc::new(KeyringSecretStore::new()),
+            Role::Guest,
+        )
     }
 
     /// Opens a store at a specific SQLite file path with a custom `SecretStore`.
     pub fn open_at_path(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, StorageError> {
+        Self::open_as(path, secrets, Role::App)
+    }
+
+    /// Another connection to a database that the application already has open.
+    pub fn open_as_guest(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, StorageError> {
+        Self::open_as(path, secrets, Role::Guest)
+    }
+
+    fn open_as(
+        path: &Path,
+        secrets: Arc<dyn SecretStore>,
+        role: Role,
+    ) -> Result<Self, StorageError> {
         let conn = Connection::open(path)?;
         let store = Self {
             conn,
             secrets,
             db_path: Some(path.to_path_buf()),
         };
-        store.init_schema()?;
+        store.init_schema(role)?;
         Ok(store)
     }
 
@@ -65,7 +97,7 @@ impl AppStore {
             secrets: Arc::new(MemorySecretStore::new()),
             db_path: None,
         };
-        store.init_schema()?;
+        store.init_schema(Role::App)?;
         Ok(store)
     }
 
@@ -87,7 +119,7 @@ impl AppStore {
         self.db_path.clone().map(SshHostKeys::new)
     }
 
-    fn init_schema(&self) -> Result<(), StorageError> {
+    fn init_schema(&self, role: Role) -> Result<(), StorageError> {
         self.conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
@@ -150,8 +182,11 @@ impl AppStore {
         let _ = self
             .conn
             .execute("ALTER TABLE connections ADD COLUMN ssh_config TEXT", []);
-        diagram_positions::create_table(&self.conn)?;
-        self.protect_plaintext_secrets();
+        self.init_agent_tables()?;
+        if role == Role::App {
+            diagram_positions::create_table(&self.conn)?;
+            self.protect_plaintext_secrets();
+        }
         Ok(())
     }
 
@@ -324,6 +359,11 @@ impl AppStore {
         config: &ConnectionConfig,
     ) -> Result<ConnectionConfig, StorageError> {
         let mut hydrated = config.clone();
+        // It is still in the URL until the application can move it. Here it is only told apart,
+        // so that it is treated as a password: never shown, nor quoted in an error.
+        if hydrated.move_url_password_to_secret() && hydrated.password.as_deref() == Some("") {
+            hydrated.password = None;
+        }
         if hydrated.password.is_none() {
             hydrated.password = self.secrets.get_password(config.id)?;
         }
@@ -481,6 +521,14 @@ impl AppStore {
         self.conn.execute("DELETE FROM query_history", [])?;
         Ok(())
     }
+}
+
+fn default_path() -> Result<PathBuf, StorageError> {
+    let data_dir = data_dir(std::env::var_os(DATA_DIR_VAR))?;
+    std::fs::create_dir_all(&data_dir)?;
+    let db_path = data_dir.join("dbcraft.sqlite");
+    restrict_to_current_user(&data_dir, &db_path)?;
+    Ok(db_path)
 }
 
 fn data_dir(custom: Option<std::ffi::OsString>) -> Result<PathBuf, StorageError> {

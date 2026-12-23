@@ -25,10 +25,19 @@ use crate::schema_reader;
 use crate::schema_version;
 use crate::type_mapper::push_pg_row;
 
-struct PostgresCancelHandle {
+pub(crate) struct PostgresCancelHandle {
     token: CancelToken,
     /// Cancelling opens another connection, which must go the same way as the first one.
     route: Route,
+}
+
+impl PostgresCancelHandle {
+    pub(crate) fn new(client: &Client, route: Route) -> Self {
+        Self {
+            token: client.cancel_token(),
+            route,
+        }
+    }
 }
 
 #[async_trait]
@@ -59,10 +68,7 @@ impl PostgresSession {
         migration_guard: MigrationGuard,
         route: Route,
     ) -> Self {
-        let cancel_handle = Arc::new(PostgresCancelHandle {
-            token: client.cancel_token(),
-            route,
-        });
+        let cancel_handle = Arc::new(PostgresCancelHandle::new(&client, route));
         Self {
             client: Arc::new(client),
             cursor: SharedCursor::default(),

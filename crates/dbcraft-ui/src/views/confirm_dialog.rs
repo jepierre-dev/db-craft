@@ -1,3 +1,4 @@
+use egui::text::LayoutJob;
 use egui::{FontId, Key, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
@@ -39,8 +40,14 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     .max_height(180.0)
                     .show(ui, |ui| {
                         let font = FontId::monospace(12.5);
+                        let is_sql = confirmation.action.shows_sql();
                         let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
-                            let job = sql_highlight::highlight_sql(text, font.clone(), &p, wrap);
+                            let (font, text_color) = (font.clone(), p.text_primary);
+                            let job = if is_sql {
+                                sql_highlight::highlight_sql(text, font, &p, wrap)
+                            } else {
+                                LayoutJob::simple(text.to_owned(), font, text_color, wrap)
+                            };
                             ui.fonts(|f| f.layout_job(job))
                         };
                         ui.add(
@@ -57,7 +64,11 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
             }
             ui.add_space(16.0);
             theme::button_row(ui, |ui| {
-                let accept = theme::danger_button(&p, confirmation.accept_label, !is_saving);
+                let accept = if confirmation.action.is_harmless() {
+                    theme::primary_button(&p, confirmation.accept_label)
+                } else {
+                    theme::danger_button(&p, confirmation.accept_label, !is_saving)
+                };
                 accepted = theme::clicked_once(&ui.add_enabled(!is_saving, accept));
                 if offers_script {
                     let label = if is_saving {
@@ -70,7 +81,10 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     let save = ui.add_enabled(!is_saving, save).on_hover_text(tip);
                     save_script = theme::clicked_once(&save);
                 }
-                let cancel = ui.add(theme::secondary_button(&p, "Cancelar"));
+                let cancel = ui.add(theme::secondary_button(
+                    &p,
+                    confirmation.action.cancel_label(),
+                ));
                 // The safe answer holds the focus: a reflex Enter destroys nothing.
                 if ui.memory(|m| m.focused().is_none()) {
                     cancel.request_focus();
@@ -80,8 +94,7 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
         });
 
     if cancelled || theme::dismissed(&modal) || ctx.input(|i| i.key_pressed(Key::Escape)) {
-        app.confirmation = None;
-        app.forget_script();
+        app.cancel_confirmation();
     } else if save_script {
         crate::views::diagram::save_design_script(app);
     } else if accepted || script == ScriptCopy::Saved {

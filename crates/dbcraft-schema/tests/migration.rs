@@ -197,3 +197,22 @@ fn concurrent_indexes_wait_until_the_transaction_ends() {
     let commit = sql.find("COMMIT").unwrap();
     assert!(sql.find("CREATE INDEX CONCURRENTLY").unwrap() > commit);
 }
+
+#[test]
+fn tables_are_dropped_after_the_ones_that_refer_to_them() {
+    for engine in [Postgres, Sqlite] {
+        let mut base = shop(engine);
+        // `orders` refers to `users`, whatever their order in the model is.
+        base.tables.reverse();
+        let mut design = base.clone();
+        design.tables.clear();
+        let sql = plan(&base, &design).to_sql();
+        let drop = |table: &str| {
+            let mut lines = sql.lines();
+            let found = lines.position(|l| l.contains("DROP TABLE") && l.contains(table));
+            found.unwrap_or_else(|| panic!("{table} in {sql}"))
+        };
+        let releases = sql.find("DROP CONSTRAINT").is_some();
+        assert!(releases || drop("orders") < drop("users"), "{sql}");
+    }
+}

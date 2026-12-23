@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dbcraft_diagram::{DiagramScene, Place, Point, Updated};
 
-use super::source::{match_tables, DiagramSource, TableKey};
+use dbcraft_schema_diagram::{match_tables, DiagramSource, TableKey};
 
 /// Wakes up the UI from another thread.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;

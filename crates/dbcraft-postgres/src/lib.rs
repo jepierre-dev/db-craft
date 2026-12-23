@@ -1,6 +1,9 @@
 mod catalog_race;
 mod cursor;
 mod driver;
+mod guarded;
+mod guarded_functions;
+mod guarded_values;
 mod introspection;
 mod migrator;
 mod route;

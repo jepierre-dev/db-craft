@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use dbcraft_core::domain::schema::{
     ConstraintKind, IndexKey, ObjectId, OpaqueKind, SchemaModel, Table as ModelTable, TableOption,
@@ -73,18 +72,6 @@ pub enum UndrawnKind {
     Relation,
     Enum,
     Object(OpaqueKind),
-}
-
-/// What comes back when a database is asked for its diagram.
-pub enum DiagramRead {
-    /// What was already known of it, and since when. The real answer comes later.
-    Kept {
-        source: DiagramSource,
-        age: Duration,
-    },
-    /// It is still as the diagram knows it.
-    Unchanged,
-    Changed(DiagramSource),
 }
 
 /// A database as the diagram needs it. What cannot be drawn is written down, never dropped.

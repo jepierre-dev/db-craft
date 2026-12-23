@@ -167,6 +167,12 @@ impl ConnectionConfig {
         Self::sqlite_file(name, ":memory:")
     }
 
+    /// Its data only exists inside the process that opened it: another one would see an empty
+    /// database.
+    pub fn is_in_memory(&self) -> bool {
+        self.engine == EngineKind::Sqlite && self.database.trim() == ":memory:"
+    }
+
     pub fn postgres(
         name: impl Into<String>,
         host: impl Into<String>,

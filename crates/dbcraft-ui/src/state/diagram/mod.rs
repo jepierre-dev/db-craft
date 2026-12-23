@@ -4,9 +4,9 @@ mod camera;
 mod design;
 mod draft;
 mod editing;
+mod read;
 mod review;
 mod search;
-mod source;
 mod view;
 
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -16,6 +16,7 @@ use std::time::Instant;
 use dbcraft_core::domain::schema::{ObjectId, SchemaModel};
 use dbcraft_core::ConnectionConfig;
 use dbcraft_diagram::{DiagramScene, Mark, Place, Point};
+use dbcraft_schema_diagram::match_tables;
 
 use arrange::{Arranged, Start};
 use camera::Flight;
@@ -23,10 +24,11 @@ use camera::Flight;
 pub use applying::{Applying, Failure, Hold, KeptPlace, Outcome, RefreshPrompt, ScriptCopy};
 pub use arrange::Wake;
 pub use camera::Camera;
+pub use dbcraft_schema_diagram::{DiagramSource, TableKey};
 pub use draft::{Draft, Field};
 pub use editing::{key_targets, Editing, NewKey};
+pub use read::DiagramRead;
 pub use review::Review;
-pub use source::{DiagramRead, DiagramSource, TableKey};
 pub use view::{DiagramView, LeftOut, MAX_LEVELS};
 
 /// With more tables than this, a part of the database is offered before drawing it all.
@@ -229,7 +231,7 @@ impl DiagramState {
 
     /// The drawn table that a saved one is, by identity or by name.
     pub fn table_known_as(&self, known: &TableKey) -> Option<usize> {
-        let found = source::match_tables(std::slice::from_ref(known), &self.keys);
+        let found = match_tables(std::slice::from_ref(known), &self.keys);
         found.iter().position(Option::is_some)
     }
 
@@ -336,7 +338,7 @@ impl DiagramState {
 
     fn show(&mut self, arranged: Arranged) {
         let find = |key: TableKey| {
-            let found = source::match_tables(&[key], &arranged.keys);
+            let found = match_tables(&[key], &arranged.keys);
             found.iter().position(Option::is_some)
         };
         let selected = self.selected.and_then(|i| self.keys.get(i)).cloned();

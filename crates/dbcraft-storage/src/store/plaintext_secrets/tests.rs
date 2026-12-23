@@ -257,3 +257,20 @@ fn leftovers_of_an_interrupted_start_are_erased_by_the_next_one() {
     assert!(!folder.has(SECRET));
     assert_eq!(pragma(&store, "user_version"), CLEAN);
 }
+
+#[test]
+fn a_guest_uses_the_password_without_moving_it_nor_rewriting_the_file() {
+    let (folder, vault, id) = (Folder::new(), Arc::new(Vault::default()), Uuid::new_v4());
+    drop(folder.open(&vault));
+    write_url(&folder.old_version(), id, &dirty_url());
+
+    let guest = AppStore::open_as_guest(&folder.0.join("db.sqlite"), vault.clone()).unwrap();
+    assert_eq!(url(&guest, id), dirty_url());
+    assert_eq!(guest.conn.total_changes(), 0);
+    let config = guest.list_connections().unwrap().remove(0);
+    let ready = guest.resolve_with_secret(&config).unwrap();
+    // Known as a password, so whoever shows an error can hide it.
+    assert_eq!(ready.password.as_deref(), Some(SECRET));
+    assert_eq!(ready.url.as_deref(), Some("postgres://ana@db/app"));
+    assert_eq!(vault.uses.load(Ordering::Relaxed), 0);
+}
