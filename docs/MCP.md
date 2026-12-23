@@ -5,7 +5,8 @@ de DB Craft que el usuario elija, sin ver nunca una contraseña. Es un programa 
 de IA inicia y cierra. Habla por su entrada y salida estándar: no abre puertos.
 
 Funciona con la aplicación abierta o cerrada. Usa los mismos datos locales y el mismo llavero del
-sistema, y respeta `DBCRAFT_DATA_DIR`.
+sistema, y respeta `DBCRAFT_DATA_DIR`. En los datos locales solo anota su actividad: proteger las
+contraseñas antiguas y compactar el archivo lo hace únicamente la aplicación.
 
 ## Permisos
 
@@ -23,6 +24,20 @@ Todo empieza apagado. Hay un interruptor general y un nivel por conexión:
   en curso. Retirarlos cancela lo que se esté ejecutando.
 - Una conexión sin acceso produce el mismo error que una que no existe.
 - Una base `:memory:` nunca se ofrece: solo existe dentro de la aplicación.
+
+## El panel «Agentes de IA»
+
+Reúne los permisos, las aplicaciones y la actividad. Nunca activa nada por su cuenta.
+
+- **Permisos.** Sale marcado el nivel que se aplica, no el elegido. En producción, una lectura sin
+  confirmar es una petición pendiente: se aplica «Solo esquema» hasta que la confirmes. Responder que
+  no, pulsar Escape o cerrar la pregunta nunca da más permiso del que había. Apagar el interruptor
+  general conserva los permisos de cada conexión.
+- **Aplicaciones.** Antes de conectar, actualizar o desconectar una, enseña qué archivo cambia y lo
+  que escribe DB Craft. Guarda una copia al lado y se puede deshacer mientras el panel lo recuerde. Si
+  el archivo no se entiende, o si otro programa lo cambia mientras tanto, no lo toca. Conectar una
+  aplicación no da ningún permiso, y «Conectada» solo dice que está en su archivo.
+- **Actividad.** Qué hizo cada agente, con el SQL, y qué intentó y quedó bloqueado. Se puede borrar.
 
 ## Herramientas
 
@@ -112,7 +127,9 @@ puede deshacerlo. Estos son los archivos:
 | Cursor | `~/.cursor/mcp.json` | `mcpServers` |
 | VS Code | `~/.copilot/mcp-config.json` | `mcpServers` |
 
-El cliente lee su archivo al arrancar: después de un cambio hay que reiniciarlo.
+El cliente lee su archivo al arrancar: después de un cambio hay que reiniciarlo. Claude Code reescribe
+el suyo a menudo: si DB Craft avisa de que ha cambiado, ciérralo y vuelve a intentarlo. Claude Desktop
+no se encuentra hasta que se abre una vez.
 
 ## Protocolo
 

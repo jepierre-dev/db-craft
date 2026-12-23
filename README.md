@@ -24,7 +24,8 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - Dedicated session per SQL tab with live transaction state and `COMMIT`/`ROLLBACK` one click away.
   - `Ctrl+Enter` runs the statement under the cursor (or the selection); `Ctrl+Shift+Enter` runs the whole script. Statements that can destroy data ask first.
   - Large results read by pages as you scroll, sorted and filtered by the server.
-  - Diagrams of your real tables and relations, one click away in the explorer ("Diagrama") and exportable to SVG and Mermaid.
+  - Diagrams of your real tables and relations, one click away in the explorer ("Diagrama") and exportable to SVG and Mermaid. Edit them and review the SQL, the risks and the data that would be lost before applying anything.
+  - AI agents (optional, off by default): choose which connections your agent can read and review what it does. What it reads is sent to the provider of its model. See [docs/MCP.md](./docs/MCP.md).
   - Consoles come back the next time, encrypted, even after a crash.
   - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
@@ -43,7 +44,9 @@ DB Craft is in early development. Version 0.1.0 is a pre-release and `main` is w
 | SQL consoles with their own transaction, and cancellation in the server | ✅ | ✅ | |
 | Consoles that come back after closing, `.sql` files and `:name` parameters | ❌ | ✅ | Encrypted if the OS credential store works. The app warns if it does not |
 | Large results by pages, with sorting and filtering | ❌ | ✅ | Sorting and filtering only when the result comes from a table or view |
-| Database diagrams | ❌ | ✅ | Read-only. Tables and relations; views and other objects are listed but not drawn |
+| Database diagrams | ❌ | ✅ | Tables and relations; views and other objects are listed but not drawn |
+| Editing the schema on the diagram | ❌ | ✅ | Production and read-only connections only get the script |
+| Access for AI agents (MCP) | ❌ | ✅ | Read-only. It cannot see what the functions of a PostgreSQL database do inside: use a database user with only the permissions needed |
 | Confirmation before statements that can destroy data | ❌ | ✅ | It prevents mistakes, not attacks |
 | Read-only connections | Partial | ✅ | In v0.1.0 a console can switch it off |
 | Table explorer and structure | ✅ | ✅ | DDL only for SQLite. Indexes on expressions (PostgreSQL) and generated columns (SQLite) are missing |
@@ -106,11 +109,14 @@ cargo run -p dbcraft-ui
 ```text
 crates/
 ├── dbcraft-core/       # Domain entities, ports (DatabaseDriver/Session), registry, SQL splitter, exporter, diff builder
-├── dbcraft-schema/     # Schema comparison, DDL generation and migration planning (not in the interface yet)
+├── dbcraft-schema/     # Schema comparison, DDL generation and migration planning
+├── dbcraft-design/     # Edits to a schema before applying them, with undo and redo
 ├── dbcraft-diagram/    # Diagram layout, routing and export to SVG and Mermaid
+├── dbcraft-schema-diagram/ # Turns a schema, or a design, into a diagram
 ├── dbcraft-sqlite/     # SQLite adapter (rusqlite bundled)
 ├── dbcraft-postgres/   # PostgreSQL adapter (tokio-postgres)
 ├── dbcraft-storage/    # Local SQLite persistence + OS keyring SecretStore
+├── dbcraft-mcp/        # Local MCP server for AI agents, and its registration in other apps
 └── dbcraft-ui/         # Native desktop presentation (eframe/egui)
 ```
 

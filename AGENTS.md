@@ -24,19 +24,25 @@ Las fronteras de capas se hacen cumplir a nivel de **Cargo Workspace**:
 crates/
 ├── dbcraft-core/       # DOMAIN + PORTS + SERVICES (cero dependencias de UI, DB o SO)
 ├── dbcraft-schema/     # SERVICES: comparar, validar y convertir esquemas, y planificar migraciones
+├── dbcraft-design/     # Lógica pura: cambios a un esquema antes de aplicarlos, con deshacer y rehacer
 ├── dbcraft-diagram/    # Lógica pura: disposición, trazado y exportación de diagramas
+├── dbcraft-schema-diagram/ # Convierte un esquema, o un diseño, en un diagrama
 ├── dbcraft-sqlite/     # ADAPTER: DatabaseDriver + DatabaseSession para SQLite
 ├── dbcraft-postgres/   # ADAPTER: DatabaseDriver + DatabaseSession para PostgreSQL
 ├── dbcraft-storage/    # ADAPTER: Persistencia local SQLite + SecretStore (keyring)
+├── dbcraft-mcp/        # Servidor MCP local (otro proceso) y su registro en otras aplicaciones
 └── dbcraft-ui/         # PRESENTATION + COMPOSITION ROOT (eframe/egui)
 ```
 
 ### Regla de Dependencias
 - `dbcraft-core` **NO** puede depender de ningún otro crate del workspace ni de crates de UI o drivers concretos.
 - `dbcraft-schema` es lógica pura: solo depende de `dbcraft-core`, sin I/O propio. Los drivers solo lo usan en sus tests.
+- `dbcraft-design` es lógica pura: solo depende de `dbcraft-core` y `dbcraft-schema`.
 - `dbcraft-diagram` es lógica pura, sin dependencias: ni siquiera de `dbcraft-core`.
+- `dbcraft-schema-diagram` une `dbcraft-core`, `dbcraft-design` y `dbcraft-diagram`. Es la única conversión de esquema a diagrama: la usan la interfaz y el servidor MCP.
 - Los adaptadores (`dbcraft-sqlite`, `dbcraft-postgres`, `dbcraft-storage`) solo dependen de `dbcraft-core`.
-- `dbcraft-ui` solo registra drivers concretos en el *composition root* (`src/main.rs`). El resto de `dbcraft-ui` (`app.rs`, `state/`, `runtime/`, `views/`) **solo importa `dbcraft-core`, `dbcraft-diagram` y `dbcraft-storage`**, jamás lógica específica de Postgres o SQLite.
+- `dbcraft-ui` solo registra drivers concretos en el *composition root* (`src/main.rs`). El resto de `dbcraft-ui` (`app.rs`, `state/`, `runtime/`, `views/`) **solo importa `dbcraft-core`, `dbcraft-schema`, `dbcraft-design`, `dbcraft-diagram`, `dbcraft-schema-diagram`, `dbcraft-storage` y el módulo `dbcraft_mcp::clients`**, jamás lógica específica de Postgres o SQLite.
+- `dbcraft-mcp` es otro proceso y registra sus propios drivers. Nunca escribe en las bases del usuario ni aplica migraciones: `tests/no_way_to_write.rs` lo comprueba. Abre los datos locales con `AppStore::open_default_as_guest`: protegerlos y compactarlos es cosa de la aplicación.
 
 ## 3. Convención de Organización de Archivos por Crate
 
