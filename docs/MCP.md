@@ -1,0 +1,117 @@
+# Servidor MCP de DB Craft
+
+`dbcraft-mcp` permite que un agente de IA (Claude Code, Codex, Cursor…) consulte las conexiones
+de DB Craft que el usuario elija, sin ver nunca una contraseña. Es un programa local que el cliente
+de IA inicia y cierra. Habla por su entrada y salida estándar: no abre puertos.
+
+Funciona con la aplicación abierta o cerrada. Usa los mismos datos locales y el mismo llavero del
+sistema, y respeta `DBCRAFT_DATA_DIR`.
+
+## Permisos
+
+Todo empieza apagado. Hay un interruptor general y un nivel por conexión:
+
+| Nivel | Qué puede hacer el agente |
+|---|---|
+| Sin acceso (por defecto) | Nada. Para el agente, la conexión no existe. |
+| Solo esquema | Ver tablas, columnas, claves y objetos. No lee filas. |
+| Lectura | Además, consultar filas y ver planes de ejecución. |
+
+- Una conexión de producción (`prod`) llega como máximo a «Solo esquema». Leer sus filas exige una
+  confirmación aparte, que se pierde si cambian el entorno o el destino de la conexión.
+- Los permisos se leen del disco en cada llamada, y cada medio segundo mientras una operación está
+  en curso. Retirarlos cancela lo que se esté ejecutando.
+- Una conexión sin acceso produce el mismo error que una que no existe.
+
+## Herramientas
+
+| Nombre | Permiso | Qué hace |
+|---|---|---|
+| `list_connections` | — | Nombre, motor, entorno y permiso. Nunca la dirección ni la ruta. |
+| `describe_schema` | Solo esquema | Estructura, con filtro y por páginas. |
+| `draft_migration` | Solo esquema | Redacta el SQL de una migración. No lo ejecuta. |
+| `run_read_query` | Lectura | Una consulta de lectura. |
+| `explain_query` | Lectura | Plan estimado, sin ejecutar la consulta. |
+
+## Límites
+
+| Límite | Por defecto | Máximo |
+|---|---|---|
+| Filas | 100 | 1.000 |
+| Tiempo de una consulta | 15 s | 30 s |
+| Datos por respuesta | — | 64 KiB |
+| Valor de una celda | — | 4 KiB |
+| Texto del SQL | — | 64 KiB |
+| Operaciones a la vez | — | 4 |
+
+Si algo se recorta, la respuesta lo dice. Cancelar en el cliente cancela en la base de datos.
+
+## Qué se garantiza
+
+**PostgreSQL.** Cada consulta usa una conexión propia, dentro de una transacción `READ ONLY` que
+termina siempre en `ROLLBACK`. Se ejecuta como cursor, y el motor solo admite ahí una consulta sin
+escrituras. Si el usuario de la conexión es superusuario, antes se rebaja a `pg_read_all_data`.
+
+**SQLite.** El archivo se abre en modo de solo lectura, con `query_only` y una lista de operaciones
+permitidas que aplica el propio motor. No se pueden adjuntar otros archivos ni cargar extensiones.
+El motor puede crear junto al archivo sus auxiliares `-wal` y `-shm`. Las tablas R-Tree no se
+pueden leer.
+
+**Respuestas.** Lo que viene de la base de datos va en un bloque aparte, marcado como no confiable.
+Reduce el riesgo de que un texto guardado en una tabla dé órdenes al agente, pero no lo elimina: la
+decisión final es del modelo.
+
+## Qué no se puede garantizar
+
+Una transacción de solo lectura protege los datos de esa base, no todo lo demás. En PostgreSQL:
+
+- Una función propia que llame por dentro a `dblink`, a un programa o a otro servidor puede tener
+  efectos fuera. DB Craft rechaza las llamadas directas conocidas, pero no ve dentro de las
+  funciones.
+- Una función `SECURITY DEFINER` se ejecuta con los permisos de su dueño.
+- El agente puede leer todo lo que pueda leer el usuario de la conexión.
+- Una consulta pesada consume recursos del servidor hasta que se agota su tiempo.
+
+**Solo un usuario de base de datos con los permisos justos impide todo esto.** Para dar acceso a
+un agente, lo recomendable es crear uno:
+
+```sql
+CREATE ROLE agente LOGIN PASSWORD '…' NOSUPERUSER;
+GRANT USAGE ON SCHEMA public TO agente;
+GRANT SELECT ON TABLE cliente, pedido TO agente;
+-- PostgreSQL deja ejecutar las funciones a todos por defecto.
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+```
+
+El último comando afecta también a los demás usuarios: revísalo antes de aplicarlo.
+
+Lo que el agente lee sale hacia el proveedor de su modelo. DB Craft no puede controlar qué hace
+después con ello.
+
+## Registro de actividad
+
+Cada llamada queda en la base local: cuándo, qué cliente dice ser (dato sin verificar), conexión,
+herramienta, SQL con las credenciales reconocidas enmascaradas, número de filas y resultado. Nunca
+los datos devueltos. Los valores escritos dentro del SQL sí quedan. Se conservan las últimas 2.000
+llamadas. Si una llamada no se puede registrar, no se ejecuta.
+
+## Registrar el servidor en un cliente
+
+La aplicación usa el módulo `dbcraft_mcp::clients`, que calcula el cambio, guarda una copia y
+puede deshacerlo. Estos son los archivos:
+
+| Cliente | Archivo | Sección |
+|---|---|---|
+| Claude Code | `~/.claude.json` | `mcpServers` |
+| Claude Desktop | `claude_desktop_config.json`, en su carpeta de configuración | `mcpServers` |
+| Codex | `~/.codex/config.toml` | `[mcp_servers.dbcraft]` |
+| Cursor | `~/.cursor/mcp.json` | `mcpServers` |
+| VS Code | `~/.copilot/mcp-config.json` | `mcpServers` |
+
+El cliente lee su archivo al arrancar: después de un cambio hay que reiniciarlo.
+
+## Protocolo
+
+Implementa la revisión 2026-07-28 de MCP y acepta clientes de las revisiones 2025-11-25,
+2025-06-18 y 2024-11-05. La salida estándar lleva solo protocolo; la de errores, avisos sin SQL ni
+datos.
