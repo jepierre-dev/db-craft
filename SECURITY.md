@@ -23,5 +23,8 @@ The project is maintained by volunteers and does not guarantee response times. T
 - Connections to your own computer use TLS only if the server offers it, without verifying the certificate.
 - Client certificates and the `sslrootcert` URL parameter are not supported. Install private authorities in your system, or point `SSL_CERT_FILE` to them.
 - The query history is stored unencrypted in the local application database. Passwords found in statements such as `ALTER ROLE ... PASSWORD` are redacted, but other data written in a query is kept as is.
+- Open consoles are stored in the local database, encrypted with AES-256-GCM. The key is kept in the OS credential store. The connection id and tab position are not encrypted. If no credential store is available, consoles are stored unencrypted and the app warns about it; text in which a secret is detected is not saved. That detector is heuristic: it recognizes common forms, such as passwords in `CREATE ROLE` or connection URLs, and can miss others. `.sql` files saved by the user are plain text.
+- Values given to `:name` parameters are not saved with the consoles, but the query history keeps the final SQL, values included.
+- Results that do not fit in memory are written unencrypted to a temporary file in the local data folder. It is deleted when the result or the program closes, even if it is killed, but its content is not overwritten on disk: use disk encryption if that matters to you.
 - The read-only mode prevents mistakes. It is not a security boundary: use a database role without write permissions for that.
 - Released binaries are not signed. See [how to verify a download](./README.md#verify-the-download).

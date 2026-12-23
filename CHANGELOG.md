@@ -18,8 +18,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Warning when a PostgreSQL connection to another computer is not encrypted or not verified.
 - Updated the bundled SQLite, which was affected by CVE-2026-119375.
 - Release workflow with least privilege, actions pinned by commit and `--locked` builds.
+- Saved consoles are encrypted with AES-256-GCM and a key kept in the OS credential store. Without one, they are saved unencrypted, the app says so, and text with a detected secret is not saved.
 
 ### Added
+- Consoles are saved while you type and come back the next time, even after a crash. Restoring them never connects nor runs anything. `Ctrl+Shift+T` reopens the last closed one.
+- Open and save `.sql` files with `Ctrl+O`, `Ctrl+S` and `Ctrl+Shift+S`, with a warning if another program changed the file.
+- `:name` parameters in consoles and in table filters: the app asks for their values and shows the final SQL before running it.
+- The editor finds and replaces, comments, duplicates and moves lines, closes quotes and parentheses, and formats SQL with `Ctrl+Alt+L`.
+- Saved consoles whose encryption key is lost can be discarded from the SQL menu, after offering an encrypted copy.
+- Large results are read by pages while you scroll, or completely with "Leer todo". PostgreSQL uses a server-side cursor that closes after 60 s without use, or 15 s on production connections.
+- Sort by column and filter with a WHERE condition in table results, both applied by the server.
+- Select several cells to copy them and see their count, exact sum, average, minimum and maximum.
 - `Ctrl+Shift+Enter` runs the whole script; `Ctrl+Tab` and `Ctrl+Shift+Tab` switch consoles.
 - Confirmation before statements that can destroy data and before discarding unsaved work.
 - Keyboard navigation in the command palette and in the results grid.
@@ -29,6 +38,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 - `Ctrl+Enter` runs the statement under the cursor or the selection. It used to run the last statement of the script.
+- Opening a table no longer stops at 100 rows.
+- Results take about a fifth of the memory in our test with 1,000,000 rows. Past 256 MB they go to a private temporary file, deleted when the result or the program closes.
+- Scripts over 96 KB are shown without colors so that the editor stays responsive, and undo history has a memory limit.
 - The explorer filter also finds columns, and whole rows are clickable.
 - New logo: a database cylinder made of two pieces held by a dovetail joint.
 - Text colors meet a 4.5:1 contrast ratio in both themes.
@@ -37,6 +49,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Ctrl+K` and `Ctrl+W` no longer delete text from the editor.
 - Line numbers stay aligned when a long line wraps, and long file paths no longer break the layout.
 - A truncated PostgreSQL result no longer delays the next statement.
+- The Windows executable no longer needs the Microsoft Visual C++ Redistributable.
 
 ## [0.1.0] - 2026-12-23
 

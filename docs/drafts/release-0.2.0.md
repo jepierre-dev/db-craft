@@ -9,12 +9,23 @@
 - [ ] `version = "0.2.0"` en `[workspace.package]` del `Cargo.toml` raíz. Los crates la heredan.
 - [ ] `Cargo.lock` actualizado con `cargo update --workspace`, que solo cambia los crates propios. La publicación usa `--locked` y falla si no coincide.
 - [ ] `CHANGELOG.md`: `[Unreleased]` pasa a `[0.2.0] - AAAA-MM-DD`, y se abre un `[Unreleased]` vacío. El cambio incompatible del cifrado queda el primero.
-- [ ] Texto para `CHANGELOG.md`, en **Fixed**:
-  > - The Windows executable no longer needs the Microsoft Visual C++ Redistributable.
+- [x] `CHANGELOG.md` dice en **Fixed** que el ejecutable de Windows ya no necesita Visual C++ Redistributable.
 - [ ] `README.md`: quitar la nota sobre Visual C++ Redistributable, que solo afecta a la v0.1.0.
 - [ ] `README.md`: la tabla de estado compara la v0.2.0 en lugar de la v0.1.0, y el ejemplo de PowerShell usa el nombre del archivo nuevo.
 - [ ] `SECURITY.md`: el aviso sobre la 0.1.0 pide actualizar a la 0.2.0.
 - [ ] `docs/PERFORMANCE.md`: medido de nuevo con `scripts/measure.ps1`. El README solo repite cifras de ese documento.
+
+### Pendiente: cuando exista la pantalla de migraciones
+
+El código ya está en los drivers, pero nadie puede usarlo desde la interfaz: no anunciarlo todavía. Textos para `CHANGELOG.md`, en inglés como el resto de ese archivo:
+
+> **Added**
+> - Apply schema changes in PostgreSQL and SQLite: a plan with its SQL, risk and explanation; the data is checked first; all or nothing, except for the steps marked as outside the transaction.
+> - Changes made by others since the schema was imported are detected.
+> - SQLite files are backed up automatically before their schema changes.
+>
+> **Security**
+> - Production and read-only connections cannot apply schema changes, and each loss of data needs its own confirmation.
 
 ## 2. Comprobar
 
