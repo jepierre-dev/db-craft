@@ -4,7 +4,9 @@ use egui::{CursorIcon, Margin, Pos2, ScrollArea, Sense, Stroke, Vec2};
 use crate::app::DbCraftApp;
 use crate::state::BottomTab;
 use crate::theme::{self, Icon, Palette};
-use crate::views::{console_toolbar, count, history, messages, results, sql_editor, structure};
+use crate::views::{
+    console_toolbar, count, diagram, history, messages, results, sql_editor, structure,
+};
 
 /// Central area: consoles on top, results and tool panels below.
 pub fn render_workspace_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
@@ -16,6 +18,10 @@ pub fn render_workspace_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
 
             console_tabs(app, ui, &p);
             theme::hairline(ui, p.border);
+            if diagram::visible_diagram(app).is_some() {
+                diagram::render_diagram_view(app, ui, &p);
+                return;
+            }
             console_toolbar::render_console_toolbar(app, ui, &p);
             theme::hairline(ui, p.border_subtle);
 
@@ -50,6 +56,8 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
     let mut close_idx = None;
     let mut add_tab = false;
     let reveal = std::mem::take(&mut app.reveal_active_tab);
+    let in_diagram = app.diagram.as_ref().is_some_and(|d| d.visible);
+    let (mut show_diagram, mut close_diagram) = (false, false);
 
     egui::Frame::new()
         .fill(p.bg_panel)
@@ -66,7 +74,7 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                         ui.style_mut().always_scroll_the_only_direction = true;
                         let closable = app.tabs.len() > 1;
                         for (idx, tab) in app.tabs.iter().enumerate() {
-                            let selected = idx == app.active_tab_idx;
+                            let selected = idx == app.active_tab_idx && !in_diagram;
                             let start_x = ui.cursor().left();
                             let (clicked, closed) = theme::underline_tab(
                                 ui,
@@ -100,6 +108,16 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                                 close_idx = Some(idx);
                             }
                         }
+                        if let Some(diagram) = &app.diagram {
+                            (show_diagram, close_diagram) = theme::underline_tab(
+                                ui,
+                                &diagram.title(),
+                                in_diagram,
+                                diagram.reading.is_some(),
+                                true,
+                                p,
+                            );
+                        }
                     });
                 ui.add_space(2.0);
                 add_tab = theme::icon_button(
@@ -114,6 +132,11 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
             });
         });
 
+    if close_diagram {
+        app.close_diagram();
+    } else if let (true, Some(diagram)) = (show_diagram, &mut app.diagram) {
+        diagram.visible = true;
+    }
     if let Some(idx) = clicked_idx {
         app.activate_tab(idx);
     }

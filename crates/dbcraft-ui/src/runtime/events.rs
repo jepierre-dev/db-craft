@@ -4,7 +4,7 @@ use dbcraft_core::{
 use uuid::Uuid;
 
 use crate::runtime::Epoch;
-use crate::state::Level;
+use crate::state::{DiagramSource, Level};
 
 /// Events sent back from the background Tokio runtime to the egui main thread.
 pub enum AppEvent {
@@ -32,6 +32,11 @@ pub enum AppEvent {
         epoch: Epoch,
         path: ObjectPath,
         result: Result<TableDetails, String>,
+    },
+    DiagramRead {
+        epoch: Epoch,
+        read_id: u64,
+        result: Result<DiagramSource, String>,
     },
     QueryFinished {
         run_id: u64,

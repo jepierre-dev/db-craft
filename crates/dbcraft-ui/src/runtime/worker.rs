@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::runtime::sessions::Sessions;
 use crate::runtime::{AppEvent, Epoch, UiCommand};
-use crate::state::Level;
+use crate::state::{DiagramSource, Level};
 
 /// Bridges the immediate-mode egui thread with an asynchronous Tokio runtime.
 pub struct BackendWorker {
@@ -106,6 +106,17 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
                 result: result.map_err(|e| e.to_string()),
             });
         }
+        UiCommand::ReadDiagram { epoch, read_id } => {
+            let result = sessions.read_schema(epoch, read_id).await;
+            out.emit(AppEvent::DiagramRead {
+                epoch,
+                read_id,
+                result: result
+                    .map(|model| DiagramSource::from_model(&model))
+                    .map_err(|e| e.to_string()),
+            });
+        }
+        UiCommand::CancelDiagramRead { read_id } => sessions.cancel_schema_read(read_id).await,
         UiCommand::ExecuteQuery {
             epoch,
             tab_id,

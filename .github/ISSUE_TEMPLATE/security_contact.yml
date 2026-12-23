@@ -1,0 +1,19 @@
+name: Request a private security channel
+description: Only if the Security tab does not offer "Report a vulnerability"
+title: "Private security channel requested"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public. Do not describe the vulnerability here.**
+
+        First try the [Security tab](https://github.com/jepierre-dev/db-craft/security): if it shows **Report a vulnerability**, use it and close this form. Otherwise, submit it as is and a maintainer will enable a private channel.
+  - type: checkboxes
+    id: confirmation
+    attributes:
+      label: Before submitting
+      options:
+        - label: The Security tab does not let me report privately.
+          required: true
+        - label: This issue contains no details of the vulnerability, passwords or data.
+          required: true

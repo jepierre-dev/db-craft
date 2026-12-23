@@ -9,4 +9,4 @@ pub use agent_activity::{AgentActivityEntry, AgentCall, AgentOutcome};
 pub use error::StorageError;
 pub use models::QueryHistoryEntry;
 pub use secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
-pub use store::AppStore;
+pub use store::{AppStore, DiagramPosition};

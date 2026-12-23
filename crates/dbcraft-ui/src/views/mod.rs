@@ -3,6 +3,7 @@ pub mod command_palette;
 pub mod confirm_dialog;
 pub mod connection_modal;
 pub mod console_toolbar;
+pub mod diagram;
 pub mod diff_modal;
 pub mod explorer;
 pub mod history;

@@ -1,0 +1,220 @@
+use egui::{FontId, Margin, RichText, Ui};
+
+use super::Request;
+use crate::state::{DiagramState, DiagramView, LeftOut, MAX_LEVELS};
+use crate::theme::{self, Icon, Palette};
+use crate::views::count;
+
+const MENU_NAME: usize = 24;
+const MENU_HEIGHT: f32 = 320.0;
+
+/// Second bar: which part of the database is in view, what is left out of it, and how fresh it is.
+pub fn render(
+    diagram: &DiagramState,
+    ui: &mut Ui,
+    p: &Palette,
+    can_refresh: bool,
+) -> Option<Request> {
+    let mut request = None;
+    egui::Frame::new()
+        .fill(p.bg_panel)
+        .inner_margin(Margin {
+            left: 8,
+            right: 8,
+            top: 0,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.set_height(26.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    request = actions(diagram, ui, p, can_refresh);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if diagram.source.is_some() {
+                            request = view_menu(diagram, ui, p).or(request.take());
+                            request = levels(diagram, ui, p).or(request.take());
+                            left_out(diagram, ui, p);
+                        }
+                    });
+                });
+            });
+        });
+    request
+}
+
+fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) -> Option<Request> {
+    let mut request = None;
+    if diagram.reading.is_some() && diagram.scene.is_some() {
+        if theme::ghost_button(ui, p, "Cancelar", None, true).clicked() {
+            request = Some(Request::CancelRead);
+        }
+        ui.label(RichText::new("Leyendo...").color(p.text_muted).size(12.0));
+        ui.add(egui::Spinner::new().size(14.0));
+    } else if diagram.connection.is_some() {
+        let ready = can_refresh && diagram.reading.is_none();
+        let icon = Some((Icon::Refresh, p.text_secondary));
+        let tip = if can_refresh {
+            "Vuelve a leer la base de datos. Las tablas que ya están no se mueven."
+        } else {
+            "Conéctate de nuevo a esta base de datos para actualizar el diagrama."
+        };
+        let refresh = theme::ghost_button(ui, p, "Actualizar", icon, ready).on_hover_text(tip);
+        if refresh.clicked() {
+            request = Some(Request::Refresh);
+        }
+    }
+    if diagram.scene.is_some() {
+        let (label, tip) = if diagram.minimap {
+            ("Ocultar minimapa", "Quita el plano de la esquina")
+        } else {
+            (
+                "Mostrar minimapa",
+                "Aparece en la esquina cuando el diagrama no cabe entero",
+            )
+        };
+        let minimap = theme::ghost_button(ui, p, label, None, true).on_hover_text(tip);
+        if minimap.clicked() {
+            request = Some(Request::ToggleMinimap);
+        }
+    }
+    request
+}
+
+fn view_menu(diagram: &DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request> {
+    let source = diagram.source.as_ref()?;
+    let mut chosen = None;
+    let label = match &diagram.view {
+        DiagramView::All => "Todas las tablas".to_string(),
+        DiagramView::Schema(schema) => format!("Esquema {}", shortened(schema)),
+        DiagramView::Around { table, .. } => format!("Cerca de {}", shortened(&table.name)),
+    };
+    theme::chevron_menu(ui, p, &label, |ui| {
+        let mut item = |ui: &mut Ui, text: String, view: DiagramView| {
+            let current = same_place(&diagram.view, &view);
+            if ui.selectable_label(current, text).clicked() {
+                chosen = Some(view);
+                ui.close_menu();
+            }
+        };
+        let all = format!("Todas las tablas ({})", source.keys.len());
+        item(ui, all, DiagramView::All);
+        if let Some(table) = diagram.selected.and_then(|i| diagram.key(i)) {
+            let text = format!("Cerca de {}", table.name);
+            let view = DiagramView::Around {
+                table: table.clone(),
+                levels: 1,
+            };
+            item(ui, text, view);
+        } else {
+            let hint = "Selecciona una tabla para ver solo sus vecinas.";
+            ui.label(RichText::new(hint).color(p.text_muted).size(11.0));
+        }
+        if source.schemas.len() > 1 {
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(MENU_HEIGHT)
+                .show(ui, |ui| {
+                    for (schema, tables) in &source.schemas {
+                        let view = DiagramView::Schema(schema.clone());
+                        item(ui, format!("{schema} ({tables})"), view);
+                    }
+                });
+        }
+    });
+    chosen
+        .filter(|view| !same_place(&diagram.view, view))
+        .map(Request::SetView)
+}
+
+fn same_place(a: &DiagramView, b: &DiagramView) -> bool {
+    match (a, b) {
+        (DiagramView::Around { table: a, .. }, DiagramView::Around { table: b, .. }) => a == b,
+        _ => a == b,
+    }
+}
+
+fn shortened(name: &str) -> String {
+    if name.chars().count() <= MENU_NAME {
+        return name.to_string();
+    }
+    name.chars().take(MENU_NAME - 1).chain(['…']).collect()
+}
+
+/// How far to go from the table of the view.
+fn levels(diagram: &DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request> {
+    let DiagramView::Around { table, levels } = &diagram.view else {
+        return None;
+    };
+    let mut request = None;
+    ui.add_space(4.0);
+    ui.label(RichText::new("Niveles").color(p.text_secondary).size(12.0));
+    for level in 1..=MAX_LEVELS {
+        let tip = match level {
+            1 => "Las tablas relacionadas con ella",
+            2 => "También las relacionadas con sus vecinas",
+            _ => "Hasta tres relaciones de distancia",
+        };
+        let button = ui
+            .selectable_label(level == *levels, level.to_string())
+            .on_hover_text(tip);
+        if button.clicked() && level != *levels {
+            request = Some(Request::SetView(DiagramView::Around {
+                table: table.clone(),
+                levels: level,
+            }));
+        }
+    }
+    request
+}
+
+/// Nothing is left out without saying so.
+fn left_out(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
+    let left_out = &diagram.left_out;
+    if diagram.scene.is_none() || *left_out == LeftOut::default() {
+        return;
+    }
+    let mut parts = Vec::new();
+    if left_out.total > 0 {
+        parts.push(format!("{} sin dibujar", count(left_out.total, "objeto")));
+    }
+    if left_out.total == 0 && !left_out.properties.is_empty() {
+        parts.push("Hay propiedades sin dibujar".to_string());
+    }
+    if left_out.outside > 0 {
+        parts.push(match left_out.outside {
+            1 => "1 relación sale de esta vista".to_string(),
+            n => format!("{n} relaciones salen de esta vista"),
+        });
+    }
+    let text = parts.join(" · ");
+    ui.add_space(8.0);
+    let room = ui.available_width() - 8.0;
+    let label = theme::elided(ui, &text, FontId::proportional(12.0), p.warning, room);
+    let (rect, response) = ui.allocate_exact_size(label.size(), egui::Sense::hover());
+    ui.painter().galley(rect.min, label, p.warning);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str()));
+    response.on_hover_ui(|ui| {
+        ui.set_max_width(420.0);
+        if left_out.total > 0 {
+            ui.label(RichText::new("Por ahora el diagrama solo dibuja tablas. Faltan:").strong());
+            for line in &left_out.lines {
+                ui.label(line);
+            }
+            let note = "Los índices y las restricciones CHECK de las tablas tampoco se dibujan.";
+            ui.label(RichText::new(note).color(p.text_muted));
+        }
+        if !left_out.properties.is_empty() {
+            ui.label(RichText::new("Tampoco se ven estas propiedades:").strong());
+            for line in &left_out.properties {
+                ui.label(line);
+            }
+        }
+        if left_out.outside > 0 {
+            let note = "Las relaciones que salen van a tablas que esta vista no incluye.";
+            ui.label(RichText::new(note).color(p.text_muted));
+        }
+    });
+}

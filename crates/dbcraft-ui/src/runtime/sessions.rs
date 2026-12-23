@@ -1,3 +1,5 @@
+mod schema_read;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -21,6 +23,7 @@ struct State {
     tabs: HashMap<Uuid, (SharedSession, Cancel)>,
     running: HashSet<Uuid>,
     closed_tabs: HashSet<Uuid>,
+    schema_reads: schema_read::SchemaReads,
 }
 
 impl State {
@@ -38,6 +41,7 @@ impl State {
         self.epoch += 1;
         self.config = None;
         self.explorer = None;
+        self.schema_reads.cancel_all();
         let running = std::mem::take(&mut self.running);
         self.tabs
             .drain()

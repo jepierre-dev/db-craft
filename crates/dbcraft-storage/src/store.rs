@@ -1,3 +1,5 @@
+mod diagram_positions;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,6 +12,8 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::QueryHistoryEntry;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
+
+pub use diagram_positions::DiagramPosition;
 
 /// Older entries are pruned: history is a convenience, not an ever-growing log on disk.
 const MAX_HISTORY_ENTRIES: i64 = 5_000;
@@ -125,6 +129,7 @@ impl AppStore {
             .conn
             .execute("ALTER TABLE connections ADD COLUMN tls_mode TEXT", []);
         self.init_agent_tables()?;
+        self.conn.execute_batch(diagram_positions::DIAGRAM_SCHEMA)?;
         self.migrate_plaintext_secrets()
     }
 
