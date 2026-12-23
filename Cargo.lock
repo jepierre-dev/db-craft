@@ -948,6 +948,7 @@ dependencies = [
  "dbcraft-schema",
  "rusqlite",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

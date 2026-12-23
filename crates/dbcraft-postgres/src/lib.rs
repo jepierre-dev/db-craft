@@ -1,4 +1,7 @@
 mod driver;
+mod guarded;
+mod guarded_functions;
+mod guarded_values;
 mod introspection;
 mod schema_keys;
 mod schema_opaque_sql;
