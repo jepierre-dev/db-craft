@@ -46,3 +46,9 @@ dbcraft-schema = { path = "crates/dbcraft-schema" }
 dbcraft-storage = { path = "crates/dbcraft-storage" }
 dbcraft-sqlite = { path = "crates/dbcraft-sqlite" }
 dbcraft-postgres = { path = "crates/dbcraft-postgres" }
+
+# Less than half the size of the default release build, in exchange for a slower compilation.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"

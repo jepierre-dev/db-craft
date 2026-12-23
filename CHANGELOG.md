@@ -44,12 +44,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Scripts over 96 KB are shown without colors so that the editor stays responsive, and undo history has a memory limit.
 - The explorer filter also finds columns, and whole rows are clickable.
 - New logo: a database cylinder made of two pieces held by a dovetail joint.
+- The release binary takes less than half the space: 13 MB instead of 28.9 MB on Windows.
 - Text colors meet a 4.5:1 contrast ratio in both themes.
 
 ### Fixed
 - A failed export no longer replaces the existing file or leaves a partial one.
 - Reading a PostgreSQL schema, exploring it or viewing a table no longer fails when another session drops objects at the same time.
 - Viewing a PostgreSQL table no longer waits forever when a transaction left open has changed it: after 5 seconds the app explains why.
+- The Windows release no longer opens a console window next to the app.
 - `Ctrl+K` and `Ctrl+W` no longer delete text from the editor.
 - Line numbers stay aligned when a long line wraps, and long file paths no longer break the layout.
 - A truncated PostgreSQL result no longer delays the next statement.
