@@ -1,0 +1,43 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use crate::domain::{
+    DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ServerInfo, TableDetails,
+    TxState,
+};
+
+/// Handle that can request real server-side or driver-side cancellation of a running query.
+#[async_trait]
+pub trait CancelHandle: Send + Sync {
+    async fn cancel(&self) -> Result<(), DbError>;
+}
+
+/// Port representing a live, pinned database connection backing a query tab or schema explorer.
+#[async_trait]
+pub trait DatabaseSession: Send {
+    fn server_info(&self) -> &ServerInfo;
+
+    fn tx_state(&self) -> TxState;
+
+    fn cancel_handle(&self) -> Arc<dyn CancelHandle>;
+
+    /// Lazily lists child objects for the explorer tree.
+    async fn list_children(
+        &mut self,
+        parent: Option<&ObjectPath>,
+    ) -> Result<Vec<MetadataNode>, DbError>;
+
+    /// Returns columns, indexes, foreign keys, and optional DDL for a table/view.
+    async fn table_details(&mut self, path: &ObjectPath) -> Result<TableDetails, DbError>;
+
+    /// Executes a single SQL statement with bounded streaming (`options.max_rows`).
+    async fn execute(
+        &mut self,
+        sql: &str,
+        options: QueryOptions,
+    ) -> Result<ExecutionOutcome, DbError>;
+
+    /// Closes the underlying connection cleanly.
+    async fn close(self: Box<Self>) -> Result<(), DbError>;
+}

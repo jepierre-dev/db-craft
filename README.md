@@ -1,0 +1,53 @@
+# DB Craft
+
+[![CI](https://github.com/jepierre-dev/db-craft/actions/workflows/ci.yml/badge.svg)](https://github.com/jepierre-dev/db-craft/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/jepierre-dev/db-craft?include_prereleases)](https://github.com/jepierre-dev/db-craft/releases)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-MIT)
+
+An open-source, lightweight, native database client written **100% in Rust** — built as a fast, low-memory alternative to heavy JVM/Electron database IDEs.
+
+## Highlights
+
+- **100% Native Rust (`eframe`/`egui` + `tokio`)**: zero JVM, zero Electron, reactive repainting (`~0%` idle CPU), and virtualized data grids.
+- **Multi-Engine Architecture**: Clean/Hexagonal workspace where `dbcraft-ui` is completely decoupled from engine drivers via `DatabaseDriver`, `DatabaseSession`, and `EngineCapabilities`.
+- **PostgreSQL + SQLite out of the box**:
+  - **PostgreSQL (`tokio-postgres`)**: exact OID type mapping, lossless binary `NUMERIC`, native `CancelToken`, `pg_catalog` lazy introspection, and column metadata even on 0-row queries.
+  - **SQLite (`rusqlite` bundled)**: dedicated thread per session, `InterruptHandle` cancellation, and zero-setup `:memory:` mode.
+- **Safe & Productive Daily Workflow**:
+  - Bounded streaming (`max_rows + 1`) so accidental unbounded `SELECT` queries never blow up RAM.
+  - Dedicated session per SQL tab with live transaction state (`Auto-commit` / `In TX` / `Failed TX`).
+  - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
+  - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
+  - Export to **CSV**, **JSON**, and **SQL `INSERT`**, per-cell/row clipboard copy, Table Structure/DDL inspector, `EXPLAIN`, and inline grid editing with SQL diff preview (`UPDATE`/`INSERT`/`DELETE`).
+
+## Quick Start
+
+### From Releases
+Download the latest pre-built binary for Windows, Linux, or macOS from [GitHub Releases](https://github.com/jepierre-dev/db-craft/releases).
+
+### From Source
+```bash
+git clone https://github.com/jepierre-dev/db-craft.git
+cd db-craft
+cargo test --workspace
+cargo run -p dbcraft-ui
+```
+
+## Workspace Layout
+
+```text
+crates/
+├── dbcraft-core/       # Domain entities, ports (DatabaseDriver/Session), registry, SQL splitter, exporter, diff builder
+├── dbcraft-sqlite/     # SQLite adapter (rusqlite bundled)
+├── dbcraft-postgres/   # PostgreSQL adapter (tokio-postgres)
+├── dbcraft-storage/    # Local SQLite persistence + OS keyring SecretStore
+└── dbcraft-ui/         # Native desktop presentation (eframe/egui)
+```
+
+See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) and [AGENTS.md](./AGENTS.md) for architecture details and contribution rules.
+
+## Contributing & License
+
+Contributions are welcome! Please read [CONTRIBUTING.md](./CONTRIBUTING.md) first.
+
+Dual-licensed under [MIT](./LICENSE-MIT) or [Apache-2.0](./LICENSE-APACHE) at your option.

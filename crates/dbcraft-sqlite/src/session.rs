@@ -1,0 +1,399 @@
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc,
+};
+use std::time::Instant;
+
+use async_trait::async_trait;
+use dbcraft_core::{
+    CancelHandle, ColumnMeta, ConnectionConfig, DatabaseSession, DbError, DbValue,
+    ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, ServerInfo, TableDetails,
+    TxState,
+};
+use rusqlite::{types::ValueRef, Connection, ErrorCode, InterruptHandle};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::driver::{open_sqlite_connection, read_server_info};
+use crate::introspection::{handle_list_children, handle_table_details};
+
+struct SqliteCancelHandle {
+    handle: InterruptHandle,
+}
+
+#[async_trait]
+impl CancelHandle for SqliteCancelHandle {
+    async fn cancel(&self) -> Result<(), DbError> {
+        self.handle.interrupt();
+        Ok(())
+    }
+}
+
+enum WorkerCommand {
+    ListChildren {
+        parent: Option<ObjectPath>,
+        reply: oneshot::Sender<Result<Vec<MetadataNode>, DbError>>,
+    },
+    TableDetails {
+        path: ObjectPath,
+        reply: oneshot::Sender<Result<TableDetails, DbError>>,
+    },
+    Execute {
+        sql: String,
+        options: QueryOptions,
+        reply: oneshot::Sender<Result<ExecutionOutcome, DbError>>,
+    },
+    Close {
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+}
+
+pub struct SqliteSession {
+    server_info: ServerInfo,
+    tx_state: Arc<AtomicU8>,
+    cancel_handle: Arc<dyn CancelHandle>,
+    cmd_tx: mpsc::UnboundedSender<WorkerCommand>,
+}
+
+pub(crate) async fn spawn_sqlite_session(
+    config: &ConnectionConfig,
+) -> Result<Box<dyn DatabaseSession>, DbError> {
+    let cfg = config.clone();
+    let (init_tx, init_rx) = oneshot::channel();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<WorkerCommand>();
+    let tx_state_flag = Arc::new(AtomicU8::new(tx_state_to_u8(TxState::Idle)));
+    let worker_tx_state = Arc::clone(&tx_state_flag);
+
+    std::thread::Builder::new()
+        .name(format!("dbcraft-sqlite-{}", cfg.name))
+        .spawn(move || {
+            let conn = match open_sqlite_connection(&cfg) {
+                Ok(c) => c,
+                Err(err) => {
+                    let _ = init_tx.send(Err(err));
+                    return;
+                }
+            };
+
+            let server_info = match read_server_info(&conn, &cfg.database) {
+                Ok(info) => info,
+                Err(err) => {
+                    let _ = init_tx.send(Err(err));
+                    return;
+                }
+            };
+
+            let interrupt_handle = conn.get_interrupt_handle();
+            if init_tx.send(Ok((server_info, interrupt_handle))).is_err() {
+                return;
+            }
+
+            while let Some(cmd) = cmd_rx.blocking_recv() {
+                match cmd {
+                    WorkerCommand::ListChildren { parent, reply } => {
+                        let res = handle_list_children(&conn, parent.as_ref());
+                        let _ = reply.send(res);
+                    }
+                    WorkerCommand::TableDetails { path, reply } => {
+                        let res = handle_table_details(&conn, &path);
+                        let _ = reply.send(res);
+                    }
+                    WorkerCommand::Execute {
+                        sql,
+                        options,
+                        reply,
+                    } => {
+                        let res = handle_execute(&conn, &sql, options);
+                        let state = if conn.is_autocommit() {
+                            TxState::Idle
+                        } else {
+                            TxState::InTransaction
+                        };
+                        worker_tx_state.store(tx_state_to_u8(state), Ordering::Relaxed);
+                        let _ = reply.send(res);
+                    }
+                    WorkerCommand::Close { reply } => {
+                        let res = conn
+                            .close()
+                            .map_err(|(_, err)| DbError::Connection(err.to_string()));
+                        let _ = reply.send(res);
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|e| DbError::Internal(format!("No se pudo iniciar hilo SQLite: {e}")))?;
+
+    let (server_info, interrupt_handle) = init_rx
+        .await
+        .map_err(|_| DbError::Internal("Hilo SQLite terminó inesperadamente".to_string()))??;
+
+    Ok(Box::new(SqliteSession {
+        server_info,
+        tx_state: tx_state_flag,
+        cancel_handle: Arc::new(SqliteCancelHandle {
+            handle: interrupt_handle,
+        }),
+        cmd_tx,
+    }))
+}
+
+#[async_trait]
+impl DatabaseSession for SqliteSession {
+    fn server_info(&self) -> &ServerInfo {
+        &self.server_info
+    }
+
+    fn tx_state(&self) -> TxState {
+        u8_to_tx_state(self.tx_state.load(Ordering::Relaxed))
+    }
+
+    fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
+        Arc::clone(&self.cancel_handle)
+    }
+
+    async fn list_children(
+        &mut self,
+        parent: Option<&ObjectPath>,
+    ) -> Result<Vec<MetadataNode>, DbError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(WorkerCommand::ListChildren {
+                parent: parent.cloned(),
+                reply,
+            })
+            .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?;
+        rx.await
+            .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?
+    }
+
+    async fn table_details(&mut self, path: &ObjectPath) -> Result<TableDetails, DbError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(WorkerCommand::TableDetails {
+                path: path.clone(),
+                reply,
+            })
+            .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?;
+        rx.await
+            .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?
+    }
+
+    async fn execute(
+        &mut self,
+        sql: &str,
+        options: QueryOptions,
+    ) -> Result<ExecutionOutcome, DbError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(WorkerCommand::Execute {
+                sql: sql.to_string(),
+                options,
+                reply,
+            })
+            .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?;
+        rx.await
+            .map_err(|_| DbError::Connection("Sesión SQLite cerrada".to_string()))?
+    }
+
+    async fn close(self: Box<Self>) -> Result<(), DbError> {
+        let (reply, rx) = oneshot::channel();
+        if self.cmd_tx.send(WorkerCommand::Close { reply }).is_err() {
+            return Ok(());
+        }
+        rx.await.unwrap_or(Ok(()))
+    }
+}
+
+pub(crate) fn map_sqlite_err(err: rusqlite::Error) -> DbError {
+    match &err {
+        rusqlite::Error::SqliteFailure(ffi_err, _)
+            if ffi_err.code == ErrorCode::OperationInterrupted =>
+        {
+            DbError::Cancelled
+        }
+        _ => DbError::Query(err.to_string()),
+    }
+}
+
+fn handle_execute(
+    conn: &Connection,
+    sql: &str,
+    options: QueryOptions,
+) -> Result<ExecutionOutcome, DbError> {
+    let start = Instant::now();
+    let mut stmt = conn.prepare(sql).map_err(map_sqlite_err)?;
+    let col_count = stmt.column_count();
+
+    if col_count == 0 {
+        let affected = stmt.execute([]).map_err(map_sqlite_err)? as u64;
+        return Ok(ExecutionOutcome::Affected {
+            rows_affected: affected,
+            elapsed_ms: start.elapsed().as_millis(),
+        });
+    }
+
+    let columns: Vec<ColumnMeta> = (0..col_count)
+        .map(|idx| ColumnMeta {
+            name: stmt.column_name(idx).unwrap_or("?").to_string(),
+            data_type: "SQLITE".to_string(),
+            nullable: true,
+            is_primary_key: false,
+            default_value: None,
+        })
+        .collect();
+
+    let limit = options.max_rows.max(1);
+    let mut rows_iter = stmt.query([]).map_err(map_sqlite_err)?;
+    let mut collected_rows = Vec::new();
+    let mut truncated = false;
+
+    while let Some(row) = rows_iter.next().map_err(map_sqlite_err)? {
+        if collected_rows.len() == limit {
+            truncated = true;
+            break;
+        }
+        let mut values = Vec::with_capacity(col_count);
+        for idx in 0..col_count {
+            let val = match row.get_ref(idx).map_err(map_sqlite_err)? {
+                ValueRef::Null => DbValue::Null,
+                ValueRef::Integer(i) => DbValue::Int(i),
+                ValueRef::Real(f) => DbValue::Float(f),
+                ValueRef::Text(bytes) => DbValue::Text(String::from_utf8_lossy(bytes).into_owned()),
+                ValueRef::Blob(bytes) => DbValue::Bytes(bytes.to_vec()),
+            };
+            values.push(val);
+        }
+        collected_rows.push(values);
+    }
+
+    Ok(ExecutionOutcome::Rows(ResultSet {
+        columns,
+        rows: collected_rows,
+        elapsed_ms: start.elapsed().as_millis(),
+        truncated,
+    }))
+}
+
+fn tx_state_to_u8(state: TxState) -> u8 {
+    match state {
+        TxState::Idle => 0,
+        TxState::InTransaction => 1,
+        TxState::FailedTransaction => 2,
+    }
+}
+
+fn u8_to_tx_state(v: u8) -> TxState {
+    match v {
+        1 => TxState::InTransaction,
+        2 => TxState::FailedTransaction,
+        _ => TxState::Idle,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dbcraft_core::{DatabaseDriver, EngineKind, ObjectKind};
+
+    use super::*;
+    use crate::SqliteDriver;
+
+    #[tokio::test]
+    async fn sqlite_session_lifecycle_introspection_and_bounded_streaming() {
+        let driver = SqliteDriver::new();
+        let cfg = ConnectionConfig::sqlite_memory("test-mem");
+
+        let info = driver.test_connection(&cfg).await.unwrap();
+        assert_eq!(info.engine, EngineKind::Sqlite);
+
+        let mut session = driver.open_session(&cfg).await.unwrap();
+
+        session
+            .execute(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, balance REAL)",
+                QueryOptions::default(),
+            )
+            .await
+            .unwrap();
+
+        session
+            .execute(
+                "CREATE INDEX idx_users_name ON users(name)",
+                QueryOptions::default(),
+            )
+            .await
+            .unwrap();
+
+        session
+            .execute("BEGIN", QueryOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(session.tx_state(), TxState::InTransaction);
+
+        for i in 1..=12 {
+            session
+                .execute(
+                    &format!("INSERT INTO users (name, balance) VALUES ('user_{i}', {i}.5)"),
+                    QueryOptions::default(),
+                )
+                .await
+                .unwrap();
+        }
+
+        session
+            .execute("COMMIT", QueryOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(session.tx_state(), TxState::Idle);
+
+        let outcome = session
+            .execute(
+                "SELECT id, name, balance FROM users ORDER BY id",
+                QueryOptions { max_rows: 5 },
+            )
+            .await
+            .unwrap();
+        match outcome {
+            ExecutionOutcome::Rows(rs) => {
+                assert_eq!(rs.columns.len(), 3);
+                assert_eq!(rs.rows.len(), 5);
+                assert!(rs.truncated);
+                assert_eq!(rs.rows[0][1], DbValue::Text("user_1".to_string()));
+            }
+            _ => panic!("Expected Rows"),
+        }
+
+        let empty = session
+            .execute(
+                "SELECT id, name FROM users WHERE id = -1",
+                QueryOptions::default(),
+            )
+            .await
+            .unwrap();
+        match empty {
+            ExecutionOutcome::Rows(rs) => {
+                assert_eq!(rs.columns.len(), 2);
+                assert_eq!(rs.columns[0].name, "id");
+                assert_eq!(rs.columns[1].name, "name");
+                assert!(rs.rows.is_empty());
+                assert!(!rs.truncated);
+            }
+            _ => panic!("Expected Rows"),
+        }
+
+        let dbs = session.list_children(None).await.unwrap();
+        assert!(dbs.iter().any(|n| n.label == "main"));
+
+        let main_path = ObjectPath::new(ObjectKind::Database, vec!["main".to_string()]);
+        let tables = session.list_children(Some(&main_path)).await.unwrap();
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].label, "users");
+
+        let details = session.table_details(&tables[0].path).await.unwrap();
+        assert_eq!(details.columns.len(), 3);
+        assert!(details.columns[0].is_primary_key);
+        assert_eq!(details.indexes.len(), 1);
+        assert!(details.ddl.is_some());
+
+        session.close().await.unwrap();
+    }
+}

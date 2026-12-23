@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+*.pdb
+*.sqlite
+*.db
+.DS_Store
+Thumbs.db
+.env

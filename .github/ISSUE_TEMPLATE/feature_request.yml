@@ -1,0 +1,18 @@
+name: Feature Request
+description: Suggest a new engine, UX improvement, or capability
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow are you trying to improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it behave in DB Craft?
+    validations:
+      required: true

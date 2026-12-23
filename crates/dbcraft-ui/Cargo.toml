@@ -1,0 +1,20 @@
+[package]
+name = "dbcraft-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+dbcraft-core.workspace = true
+dbcraft-postgres.workspace = true
+dbcraft-sqlite.workspace = true
+dbcraft-storage.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+rfd.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true

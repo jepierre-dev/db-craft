@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate:
+    name: Validate SemVer & Workspace Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify strict SemVer tag matches Cargo.toml
+        id: ver
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "Error: Tag '$TAG' is not valid SemVer (expected vX.Y.Z or vX.Y.Z-pre)."
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}"
+          CARGO_VER=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          if [[ "$VERSION" != "$CARGO_VER" ]]; then
+            echo "Error: Tag version ($VERSION) does not match workspace Cargo.toml version ($CARGO_VER)."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == 0.* || "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build (${{ matrix.target_name }})
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target_name: windows-x86_64
+            bin_name: dbcraft-ui.exe
+            archive_ext: zip
+          - os: ubuntu-latest
+            target_name: linux-x86_64
+            bin_name: dbcraft-ui
+            archive_ext: tar.gz
+          - os: macos-latest
+            target_name: macos-aarch64
+            bin_name: dbcraft-ui
+            archive_ext: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux UI & keyring dev libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-3-dev libxkbcommon-dev libdbus-1-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace test suite
+        run: cargo test --workspace
+      - name: Build release binary
+        run: cargo build --release -p dbcraft-ui
+      - name: Package artifact (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          STAGE="dbcraft-v${{ needs.validate.outputs.version }}-${{ matrix.target_name }}"
+          mkdir -p "$STAGE"
+          cp "target/release/${{ matrix.bin_name }}" "$STAGE/dbcraft"
+          cp README.md LICENSE-MIT LICENSE-APACHE CHANGELOG.md "$STAGE/"
+          tar -czf "${STAGE}.tar.gz" "$STAGE"
+      - name: Package artifact (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = "dbcraft-v${{ needs.validate.outputs.version }}-${{ matrix.target_name }}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\${{ matrix.bin_name }}" "$stage\dbcraft.exe"
+          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE, CHANGELOG.md "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "$stage.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target_name }}
+          path: dbcraft-v${{ needs.validate.outputs.version }}-${{ matrix.target_name }}.${{ matrix.archive_ext }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "DB Craft v${{ needs.validate.outputs.version }}"
+          prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: dist/*

@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dbcraft-core",
+    "crates/dbcraft-storage",
+    "crates/dbcraft-sqlite",
+    "crates/dbcraft-postgres",
+    "crates/dbcraft-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+directories = "5"
+eframe = "0.31"
+egui = "0.31"
+egui_extras = { version = "0.31", features = ["all_loaders"] }
+futures-util = "0.3"
+rfd = "0.15"
+rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+dbcraft-core = { path = "crates/dbcraft-core" }
+dbcraft-storage = { path = "crates/dbcraft-storage" }
+dbcraft-sqlite = { path = "crates/dbcraft-sqlite" }
+dbcraft-postgres = { path = "crates/dbcraft-postgres" }
