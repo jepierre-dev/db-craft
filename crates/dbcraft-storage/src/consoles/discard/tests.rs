@@ -53,7 +53,7 @@ fn a_missing_key_can_be_given_up_and_the_rest_is_encrypted_again() {
     assert_ne!(store.key_account, lost.account);
 
     let restored = lost.fixture.open().restore().unwrap();
-    assert_eq!(restored.consoles, [lost.plain.clone()]);
+    assert_eq!(restored.consoles, std::slice::from_ref(&lost.plain));
     assert_eq!(restored.notices, []);
     // The window goes on saving, now passwords too.
     let mut tab = lost.plain;
