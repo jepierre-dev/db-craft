@@ -35,11 +35,11 @@ pub fn render_tool_stripe(app: &mut DbCraftApp, ctx: &egui::Context) {
                     &p,
                     Icon::Database,
                     app.explorer_open,
-                    "Database Explorer",
+                    "Explorador (Ctrl+B)",
                 )
                 .clicked()
                 {
-                    app.explorer_open = !app.explorer_open;
+                    app.toggle_explorer();
                 }
 
                 // Structure panel
@@ -109,7 +109,7 @@ fn stripe_button(
 
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
         let tint = if active {
-            p.accent_hover
+            p.accent_fg
         } else if response.hovered() {
             p.text_primary
         } else {
@@ -118,5 +118,6 @@ fn stripe_button(
         icons::paint_icon(ui.painter(), icon_rect, icon, tint);
     }
 
+    theme::as_button(ui, p, &response, true, tooltip);
     response.on_hover_text(tooltip)
 }

@@ -24,7 +24,8 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
         ui.add_space(10.0);
         ui.label(
             RichText::new(
-                "Haz clic derecho sobre una tabla o vista en el Explorador → 'Ver estructura / DDL'.",
+                "Para ver columnas, índices y DDL, haz clic derecho en una tabla del explorador y \
+                 elige «Ver estructura / DDL».",
             )
             .color(p.text_muted),
         );
@@ -75,7 +76,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                         .column(Column::initial(170.0).at_least(90.0))
                         .column(Column::initial(150.0).at_least(80.0))
                         .column(Column::initial(52.0))
-                        .column(Column::initial(84.0))
+                        .column(Column::initial(96.0))
                         .column(Column::remainder())
                         .header(30.0, |mut header| {
                             header.col(|ui| {
@@ -104,7 +105,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                             });
                             header.col(|ui| {
                                 ui.label(
-                                    RichText::new("Nullable")
+                                    RichText::new("Admite NULL")
                                         .color(p.text_secondary)
                                         .size(13.0)
                                         .strong(),
@@ -112,7 +113,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                             });
                             header.col(|ui| {
                                 ui.label(
-                                    RichText::new("Default")
+                                    RichText::new("Valor por defecto")
                                         .color(p.text_secondary)
                                         .size(13.0)
                                         .strong(),
@@ -148,11 +149,10 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                                                 RichText::new("Sí").color(p.text_muted).size(13.0),
                                             );
                                         } else {
-                                            theme::compact_tag(
-                                                ui,
-                                                "NOT NULL",
-                                                p.text_secondary,
-                                                p.bg_elevated,
+                                            ui.label(
+                                                RichText::new("No")
+                                                    .color(p.text_secondary)
+                                                    .size(13.0),
                                             );
                                         }
                                     });
@@ -189,7 +189,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                 for idx in &details.indexes {
                     ui.horizontal(|ui| {
                         if idx.unique {
-                            theme::compact_tag(ui, "UNIQUE", p.accent, p.accent_bg);
+                            theme::compact_tag(ui, "UNIQUE", p.accent_fg, p.accent_bg);
                         }
                         ui.label(
                             RichText::new(format!("{} ({})", idx.name, idx.columns.join(", ")))
@@ -224,7 +224,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                         .unwrap_or_default();
                     ui.label(
                         RichText::new(format!(
-                            "↗ {prefix}({}) → {}({})",
+                            "{prefix}({}) → {}({})",
                             fk.columns.join(", "),
                             fk.referenced_table,
                             fk.referenced_columns.join(", ")
@@ -252,12 +252,11 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new(ddl)
-                                .color(p.text_primary)
-                                .monospace()
-                                .size(13.0),
-                        );
+                        let text = RichText::new(ddl)
+                            .color(p.text_primary)
+                            .monospace()
+                            .size(13.0);
+                        ui.add(egui::Label::new(text).selectable(true));
                     });
             }
         });

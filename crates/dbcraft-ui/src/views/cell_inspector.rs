@@ -1,0 +1,205 @@
+use dbcraft_core::{DbValue, ResultSet};
+use egui::{FontId, Key, Margin, Modifiers, RichText, TextEdit};
+
+use crate::state::QueryTab;
+use crate::theme::{self, Icon, Palette};
+use crate::views::results_grid::{copyable, current_value};
+
+/// Space to leave under the grid for the inspector.
+pub fn reserved_height(visible: bool, editable: bool) -> f32 {
+    match (visible, editable) {
+        (false, _) => 0.0,
+        (true, true) => 142.0,
+        (true, false) => 122.0,
+    }
+}
+
+/// Full value of the selected cell, editable when the result comes straight from a table.
+pub fn render_cell_inspector(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    rs: &ResultSet,
+    tab: &mut QueryTab,
+    editable: bool,
+) {
+    let Some(cell) = tab.selected_cell else {
+        return;
+    };
+    let Some(column) = rs.columns.get(cell.col) else {
+        return;
+    };
+    let value = current_value(rs, tab, cell);
+    let has_text_form = editable_text(&value).is_some();
+    let editor_id = egui::Id::new("cell_inspector_editor");
+    let mut save = editable
+        && ui.memory(|m| m.has_focus(editor_id))
+        && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+
+    theme::hairline(ui, p.border);
+    egui::Frame::new()
+        .fill(p.bg_panel)
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let title = format!("Fila {} · {}", cell.row + 1, column.name);
+                theme::elided_label(
+                    ui,
+                    &title,
+                    FontId::proportional(12.0),
+                    p.text_primary,
+                    260.0,
+                );
+                if !column.data_type.is_empty() {
+                    theme::compact_tag(ui, &column.data_type, p.text_secondary, p.bg_elevated);
+                }
+                if editable {
+                    theme::checkbox(ui, p, &mut tab.edit_is_null, "NULL");
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::icon_button(
+                        ui,
+                        p,
+                        Icon::Close,
+                        p.text_secondary,
+                        "Cerrar (Esc)",
+                        true,
+                    )
+                    .clicked()
+                    {
+                        tab.selected_cell = None;
+                    }
+                    if ui.add(theme::secondary_button(p, "Copiar")).clicked() {
+                        ui.ctx().copy_text(copyable(&value));
+                    }
+                    if editable
+                        && ui
+                            .add(theme::primary_button(p, "Guardar en borrador"))
+                            .on_hover_text(
+                                "Ctrl+Enter. No se escribe en la base de datos hasta que \
+                                 revises y apliques los cambios.",
+                            )
+                            .clicked()
+                    {
+                        save = true;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+
+            egui::ScrollArea::vertical()
+                .id_salt(("cell_inspector_scroll", cell.row, cell.col))
+                .auto_shrink([false, false])
+                .max_height(68.0)
+                .show(ui, |ui| {
+                    let font = FontId::monospace(13.5);
+                    if editable && !tab.edit_is_null && has_text_form {
+                        ui.add(
+                            TextEdit::multiline(&mut tab.edit_buffer)
+                                .id(editor_id)
+                                .font(font)
+                                .desired_width(ui.available_width()),
+                        );
+                    } else if (editable && tab.edit_is_null) || value.is_null() {
+                        let text = if editable && !value.is_null() {
+                            "Se guardará como NULL"
+                        } else {
+                            "NULL"
+                        };
+                        ui.label(RichText::new(text).color(p.null_fg).italics());
+                    } else {
+                        let text = value.display_compact();
+                        ui.add(
+                            TextEdit::multiline(&mut text.as_str())
+                                .font(font)
+                                .frame(false)
+                                .desired_width(ui.available_width()),
+                        );
+                    }
+                });
+        });
+
+    if save && (tab.edit_is_null || has_text_form) {
+        let original = &rs.rows[cell.row][cell.col];
+        let edited = parse_edited_value(original, &tab.edit_buffer, tab.edit_is_null);
+        if edited == *original {
+            tab.changes.updates.remove(&(cell.row, cell.col));
+        } else {
+            tab.changes.stage_update(cell.row, cell.col, edited);
+        }
+    }
+}
+
+/// Text the user can edit without losing data. `None` when the value only has a summary, such
+/// as a large binary: saving that summary back would destroy the original.
+pub fn editable_text(value: &DbValue) -> Option<String> {
+    const MAX_BYTES: usize = 4096;
+    match value {
+        DbValue::Null => Some(String::new()),
+        DbValue::Bytes(bytes) if bytes.len() <= MAX_BYTES => {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            Some(format!("0x{hex}"))
+        }
+        DbValue::Bytes(_) | DbValue::Array(_) => None,
+        other => Some(other.display_compact()),
+    }
+}
+
+/// Keeps the original type when the text still fits it; otherwise the engine will decide.
+fn parse_edited_value(original: &DbValue, raw: &str, is_null: bool) -> DbValue {
+    if is_null {
+        return DbValue::Null;
+    }
+    let text = || DbValue::Text(raw.to_string());
+    let trimmed = raw.trim();
+    match original {
+        DbValue::Bool(_) => match trimmed.to_ascii_lowercase().as_str() {
+            "true" | "t" | "1" => DbValue::Bool(true),
+            "false" | "f" | "0" => DbValue::Bool(false),
+            _ => text(),
+        },
+        DbValue::Int(_) => trimmed.parse().map_or_else(|_| text(), DbValue::Int),
+        DbValue::Float(_) => trimmed.parse().map_or_else(|_| text(), DbValue::Float),
+        DbValue::Decimal(_) => DbValue::Decimal(trimmed.to_string()),
+        DbValue::Json(_) => DbValue::Json(raw.to_string()),
+        DbValue::Uuid(_) => DbValue::Uuid(trimmed.to_string()),
+        DbValue::DateTime(_) => DbValue::DateTime(trimmed.to_string()),
+        DbValue::Bytes(_) => parse_hex(trimmed).map_or_else(text, DbValue::Bytes),
+        _ => text(),
+    }
+}
+
+fn parse_hex(text: &str) -> Option<Vec<u8>> {
+    let digits = text.strip_prefix("0x")?;
+    if digits.len() % 2 != 0 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edited_values_keep_their_type_when_possible() {
+        let parse = |original: DbValue, raw| parse_edited_value(&original, raw, false);
+        assert_eq!(parse(DbValue::Int(1), " 42 "), DbValue::Int(42));
+        assert_eq!(parse(DbValue::Int(1), "x"), DbValue::Text("x".into()));
+        assert_eq!(parse(DbValue::Bool(true), "f"), DbValue::Bool(false));
+        assert_eq!(
+            parse_edited_value(&DbValue::Int(1), "42", true),
+            DbValue::Null
+        );
+    }
+
+    #[test]
+    fn binary_values_survive_an_edit() {
+        let long = DbValue::Bytes((0..40).collect());
+        let shown = editable_text(&long).unwrap();
+        assert_eq!(parse_edited_value(&long, &shown, false), long);
+        assert_eq!(editable_text(&DbValue::Bytes(vec![0; 5000])), None);
+    }
+}

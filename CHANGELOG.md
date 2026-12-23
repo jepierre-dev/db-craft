@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+- Passwords written inside a connection URL are moved to the OS credential store. Existing connections are migrated on first start.
+- Passwords in SQL statements are redacted from the query history, which now keeps the last 5000 entries.
+- Row edits run in one transaction and are rolled back unless each statement affects exactly one row.
+- Queries and edits are bound to the connection they were started on, so switching connection can no longer send them to another database.
+- PostgreSQL literals with backslashes, `NUMERIC` values and binary data are escaped correctly in generated SQL.
+- The read-only mode can no longer be switched off from a console.
+- SQLite databases are opened with `trusted_schema` off, and testing a connection never creates the file.
+- Warning when a PostgreSQL connection is not encrypted.
+- Release workflow with least privilege, actions pinned by commit and `--locked` builds.
+
+### Added
+- `Ctrl+Shift+Enter` runs the whole script; `Ctrl+Tab` and `Ctrl+Shift+Tab` switch consoles.
+- Confirmation before statements that can destroy data and before discarding unsaved work.
+- Keyboard navigation in the command palette and in the results grid.
+- Spreadsheet-safe CSV export, notifications, persistent preferences and a 10 s connection timeout.
+
+### Changed
+- `Ctrl+Enter` runs the statement under the cursor or the selection. It used to run the last statement of the script.
+- The explorer filter also finds columns, and whole rows are clickable.
+- Text colors meet a 4.5:1 contrast ratio in both themes.
+
+### Fixed
+- `Ctrl+K` and `Ctrl+W` no longer delete text from the editor.
+- Line numbers stay aligned when a long line wraps, and long file paths no longer break the layout.
+- A truncated PostgreSQL result no longer delays the next statement.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added

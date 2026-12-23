@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::domain::{ColumnMeta, DbError, DbValue, ObjectPath};
+use crate::domain::{ColumnMeta, DbError, DbValue, EngineKind, ObjectPath};
+use crate::services::sql_literal::{quote_identifier, sql_literal};
 
 /// A pending cell edit on an existing row identified by its row index in the `ResultSet`.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +62,7 @@ pub fn build_diff_sql(
     original_rows: &[Vec<DbValue>],
     changes: &GridChangeSet,
     quote: char,
+    engine: EngineKind,
 ) -> Result<Vec<String>, DbError> {
     if columns.is_empty() {
         return Err(DbError::InvalidConfig(
@@ -88,7 +90,7 @@ pub fn build_diff_sql(
         let orig_row = original_rows.get(row_idx).ok_or_else(|| {
             DbError::InvalidConfig(format!("Fila {row_idx} fuera de rango para DELETE"))
         })?;
-        let where_clause = build_where_clause(columns, orig_row, &key_indices, quote);
+        let where_clause = build_where_clause(columns, orig_row, &key_indices, quote, engine);
         statements.push(format!("DELETE FROM {quoted_table} WHERE {where_clause};"));
     }
 
@@ -115,11 +117,11 @@ pub fn build_diff_sql(
             })?;
             assignments.push(format!(
                 "{} = {}",
-                quote_ident(&col.name, quote),
-                sql_literal(new_val)
+                quote_identifier(&col.name, quote),
+                sql_literal(new_val, engine)
             ));
         }
-        let where_clause = build_where_clause(columns, orig_row, &key_indices, quote);
+        let where_clause = build_where_clause(columns, orig_row, &key_indices, quote, engine);
         statements.push(format!(
             "UPDATE {quoted_table} SET {} WHERE {where_clause};",
             assignments.join(", ")
@@ -130,7 +132,7 @@ pub fn build_diff_sql(
     if !changes.inserted_rows.is_empty() {
         let col_list = columns
             .iter()
-            .map(|c| quote_ident(&c.name, quote))
+            .map(|c| quote_identifier(&c.name, quote))
             .collect::<Vec<_>>()
             .join(", ");
 
@@ -144,7 +146,7 @@ pub fn build_diff_sql(
             }
             let vals = new_row
                 .iter()
-                .map(sql_literal)
+                .map(|v| sql_literal(v, engine))
                 .collect::<Vec<_>>()
                 .join(", ");
             statements.push(format!(
@@ -161,56 +163,22 @@ fn build_where_clause(
     row: &[DbValue],
     key_indices: &[usize],
     quote: char,
+    engine: EngineKind,
 ) -> String {
     key_indices
         .iter()
         .filter_map(|&idx| {
             let col = columns.get(idx)?;
             let val = row.get(idx)?;
-            let ident = quote_ident(&col.name, quote);
+            let ident = quote_identifier(&col.name, quote);
             if val.is_null() {
                 Some(format!("{ident} IS NULL"))
             } else {
-                Some(format!("{ident} = {}", sql_literal(val)))
+                Some(format!("{ident} = {}", sql_literal(val, engine)))
             }
         })
         .collect::<Vec<_>>()
         .join(" AND ")
-}
-
-fn quote_ident(name: &str, quote: char) -> String {
-    let escaped = format!("{quote}{quote}");
-    format!("{quote}{}{quote}", name.replace(quote, &escaped))
-}
-
-fn sql_literal(val: &DbValue) -> String {
-    match val {
-        DbValue::Null => "NULL".to_string(),
-        DbValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-        DbValue::Int(i) => i.to_string(),
-        DbValue::Float(f) => {
-            if f.is_finite() {
-                f.to_string()
-            } else {
-                format!("'{f}'")
-            }
-        }
-        DbValue::Decimal(s) => s.clone(),
-        DbValue::Text(s) | DbValue::Json(s) | DbValue::Uuid(s) | DbValue::DateTime(s) => {
-            format!("'{}'", s.replace('\'', "''"))
-        }
-        DbValue::Bytes(bytes) => {
-            let mut hex = String::with_capacity(bytes.len() * 2 + 4);
-            hex.push_str("X'");
-            for b in bytes {
-                use std::fmt::Write;
-                let _ = write!(&mut hex, "{b:02X}");
-            }
-            hex.push('\'');
-            hex
-        }
-        DbValue::Array(_) => format!("'{}'", val.display_compact().replace('\'', "''")),
-    }
 }
 
 #[cfg(test)]
@@ -274,7 +242,8 @@ mod tests {
             DbValue::Null,
         ]);
 
-        let stmts = build_diff_sql(&table, &cols, &rows, &changes, '"').unwrap();
+        let stmts =
+            build_diff_sql(&table, &cols, &rows, &changes, '"', EngineKind::Postgres).unwrap();
         assert_eq!(stmts.len(), 3);
         assert_eq!(
             stmts[0],
@@ -304,10 +273,31 @@ mod tests {
         let mut changes = GridChangeSet::default();
         changes.stage_update(0, 1, DbValue::Text("fixed".to_string()));
 
-        let stmts = build_diff_sql(&table, &cols, &rows, &changes, '"').unwrap();
+        let stmts =
+            build_diff_sql(&table, &cols, &rows, &changes, '"', EngineKind::Postgres).unwrap();
         assert_eq!(
             stmts[0],
             "UPDATE \"logs\" SET \"name\" = 'fixed' WHERE \"id\" = 10 AND \"name\" IS NULL AND \"price\" = 1.0;"
+        );
+    }
+
+    #[test]
+    fn a_numeric_edit_cannot_remove_the_where_clause() {
+        let table = ObjectPath::new(ObjectKind::Table, vec!["products".to_string()]);
+        let rows = vec![vec![
+            DbValue::Int(1),
+            DbValue::Null,
+            DbValue::Decimal("4.50".to_string()),
+        ]];
+        let mut changes = GridChangeSet::default();
+        changes.stage_update(0, 2, DbValue::Decimal("0 --".to_string()));
+
+        let cols = sample_columns();
+        let stmts =
+            build_diff_sql(&table, &cols, &rows, &changes, '"', EngineKind::Postgres).unwrap();
+        assert_eq!(
+            stmts[0],
+            "UPDATE \"products\" SET \"price\" = '0 --' WHERE \"id\" = 1;"
         );
     }
 }

@@ -3,30 +3,48 @@ use dbcraft_core::{
 };
 use uuid::Uuid;
 
+use crate::runtime::Epoch;
+use crate::state::Level;
+
 /// Events sent back from the background Tokio runtime to the egui main thread.
 pub enum AppEvent {
-    TestConnectionResult(Result<ServerInfo, String>),
+    TestConnectionResult {
+        test_id: Uuid,
+        result: Result<ServerInfo, String>,
+    },
+    /// `config` never carries the password.
     Connected {
+        epoch: Epoch,
         config: ConnectionConfig,
         info: ServerInfo,
     },
-    ConnectFailed(String),
+    ConnectFailed {
+        config: ConnectionConfig,
+        error: String,
+    },
     Disconnected,
     ChildrenLoaded {
+        epoch: Epoch,
         parent: Option<ObjectPath>,
         result: Result<Vec<MetadataNode>, String>,
     },
     TableDetailsLoaded {
+        epoch: Epoch,
         path: ObjectPath,
         result: Result<TableDetails, String>,
     },
     QueryFinished {
-        tab_id: Uuid,
-        result: Result<(ExecutionOutcome, TxState), String>,
+        run_id: u64,
+        result: Result<ExecutionOutcome, String>,
+        tx_state: TxState,
     },
-    BatchApplied {
-        tab_id: Uuid,
-        result: Result<(usize, TxState), String>,
+    RowEditsApplied {
+        run_id: u64,
+        result: Result<usize, String>,
+        tx_state: TxState,
     },
-    InfoMessage(String),
+    Notice {
+        level: Level,
+        text: String,
+    },
 }

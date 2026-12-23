@@ -11,6 +11,7 @@ pub enum Icon {
     Refresh,
     Search,
     Close,
+    ChevronDown,
     Disconnect,
     Database,
     Schema,
@@ -74,6 +75,17 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 [Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)],
                 stroke,
             );
+        }
+        Icon::ChevronDown => {
+            let (dx, dy) = (s * 0.30, s * 0.15);
+            painter.add(Shape::line(
+                vec![
+                    Pos2::new(c.x - dx, c.y - dy),
+                    Pos2::new(c.x, c.y + dy),
+                    Pos2::new(c.x + dx, c.y - dy),
+                ],
+                stroke,
+            ));
         }
         Icon::Refresh => {
             let r = s * 0.33;
@@ -275,39 +287,36 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
         Icon::Sun => {
-            let r = s * 0.18;
-            painter.circle_stroke(c, r, stroke);
+            // Solid core and detached rays: an outlined core reads as a gear at 15px.
+            painter.circle_filled(c, s * 0.19, color);
+            let ray = Stroke::new(sw * 0.9, color);
             for i in 0..8 {
                 let a = i as f32 * (TAU / 8.0);
-                let p0 = Pos2::new(c.x + a.cos() * s * 0.27, c.y + a.sin() * s * 0.27);
-                let p1 = Pos2::new(c.x + a.cos() * s * 0.38, c.y + a.sin() * s * 0.38);
-                painter.line_segment([p0, p1], stroke);
+                let p0 = Pos2::new(c.x + a.cos() * s * 0.33, c.y + a.sin() * s * 0.33);
+                let p1 = Pos2::new(c.x + a.cos() * s * 0.47, c.y + a.sin() * s * 0.47);
+                painter.line_segment([p0, p1], ray);
             }
         }
         Icon::Moon => {
-            let r = s * 0.33;
-            let steps = 16;
-            let start_ang = -0.55_f32;
-            let end_ang = TAU * 0.72;
-            let mut pts: Vec<Pos2> = (0..=steps)
-                .map(|i| {
-                    let t = i as f32 / steps as f32;
-                    let a = start_ang + (end_ang - start_ang) * t;
-                    Pos2::new(c.x + r * a.cos(), c.y + r * a.sin())
+            // Crescent: a disc minus a second disc shifted up and to the right. Both arcs meet
+            // at the tips, which lie on the perpendicular to that shift.
+            let (r, shift) = (s * 0.38, s * 0.24);
+            let towards = -TAU / 8.0;
+            let half_gap = (shift * 0.5 / r).acos();
+            let arc = |center: Pos2, from: f32, to: f32| {
+                (0..=18).map(move |i| {
+                    let a = from + (to - from) * i as f32 / 18.0;
+                    Pos2::new(center.x + r * a.cos(), center.y + r * a.sin())
                 })
-                .collect();
-            // Inner curve returning back
-            let inner_c = Pos2::new(c.x + s * 0.13, c.y - s * 0.10);
-            let inner_r = s * 0.26;
-            for i in (0..=10).rev() {
-                let t = i as f32 / 10.0;
-                let a = 0.25 + (2.35 - 0.25) * t;
-                pts.push(Pos2::new(
-                    inner_c.x + inner_r * a.cos(),
-                    inner_c.y + inner_r * a.sin(),
-                ));
-            }
-            painter.add(Shape::closed_line(pts, stroke));
+            };
+            let cut = c + Vec2::angled(towards) * shift;
+            let opposite = towards + TAU * 0.5;
+            let outer = arc(c, towards + half_gap, towards + TAU - half_gap);
+            let inner = arc(cut, opposite + half_gap, opposite - half_gap);
+            painter.add(egui::Shape::closed_line(
+                outer.chain(inner).collect(),
+                stroke,
+            ));
         }
     }
 }

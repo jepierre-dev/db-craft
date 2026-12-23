@@ -1,8 +1,9 @@
-use dbcraft_core::ExecutionOutcome;
-use egui::{Margin, RichText, Stroke};
+use dbcraft_core::TxState;
+use egui::{FontId, Margin, RichText, Stroke};
 
 use crate::app::DbCraftApp;
 use crate::theme;
+use crate::views::{database_label, is_exposed};
 
 pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
     let p = app.palette();
@@ -17,96 +18,65 @@ pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                let font = FontId::proportional(11.5);
+                let text_width = (ui.available_width() - 330.0).max(120.0) * 0.5;
 
-                // Left: Connection + Engine/Version + DB + READ-ONLY
-                if let Some((cfg, info)) = &app.active_connection {
-                    ui.label(RichText::new("●").color(p.success).size(9.5));
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · {} ({})",
-                            cfg.name,
-                            cfg.engine.display_name(),
-                            info.version
-                        ))
-                        .color(p.text_secondary)
-                        .small(),
-                    );
-                    if !info.database.is_empty() {
-                        ui.label(RichText::new("·").color(p.text_muted).small());
-                        ui.label(
-                            RichText::new(&info.database)
-                                .color(p.text_primary)
-                                .monospace()
-                                .size(11.0),
+                if let Some(active) = &app.active_connection {
+                    theme::status_dot(ui, p.success, true);
+                    let text = format!("{} · {}", active.config.name, active.info.version);
+                    theme::elided_label(ui, &text, font.clone(), p.text_secondary, text_width);
+                    let database = database_label(active);
+                    if !database.is_empty() {
+                        theme::elided_label(ui, database, font, p.text_primary, text_width * 0.6)
+                            .on_hover_text(&active.info.database);
+                    }
+                    if active.config.read_only {
+                        theme::compact_tag(ui, "SOLO LECTURA", p.warning, p.warning_bg);
+                    }
+                    let supports_tls = app
+                        .registry
+                        .capabilities(active.config.engine)
+                        .is_some_and(|c| c.supports_tls);
+                    if is_exposed(&active.config, supports_tls) {
+                        ui.scope(|ui| {
+                            theme::compact_tag(ui, "SIN CIFRAR", p.warning, p.warning_bg)
+                        })
+                        .response
+                        .on_hover_text(
+                            "Los datos viajan en claro por la red. Usa una VPN o un túnel SSH.",
                         );
                     }
-                    if cfg.read_only {
-                        theme::compact_tag(ui, "READ-ONLY", p.warning, p.warning_bg);
-                    }
-                } else if app.connecting {
-                    ui.label(RichText::new("● Conectando...").color(p.warning).small());
                 } else {
-                    ui.label(RichText::new("○ Sin conexión").color(p.text_muted).small());
+                    let (color, text) = match &app.connecting {
+                        Some(name) => (p.warning, format!("Conectando a {name}...")),
+                        None => (p.text_muted, "Sin conexión".to_string()),
+                    };
+                    theme::status_dot(ui, color, false);
+                    theme::elided_label(ui, &text, font, color, text_width);
                 }
 
-                // Right: Ctrl+K · Ctrl+Enter · UTF-8 · Ln/Col · Execution Status
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-
+                    let Some(tab) = app.active_tab() else {
+                        return;
+                    };
+                    let position = format!("Lín. {}, col. {}", tab.cursor_line, tab.cursor_col);
+                    ui.label(RichText::new(position).color(p.text_secondary).small());
                     ui.label(
-                        RichText::new("Ctrl+K")
+                        RichText::new("Ctrl+K para buscar")
                             .color(p.text_muted)
-                            .monospace()
-                            .size(10.5),
+                            .small(),
                     );
-                    ui.label(RichText::new("·").color(p.border).small());
-                    ui.label(
-                        RichText::new("Ctrl+Enter")
-                            .color(p.text_muted)
-                            .monospace()
-                            .size(10.5),
-                    );
-                    ui.label(RichText::new("·").color(p.border).small());
-                    ui.label(
-                        RichText::new("UTF-8")
-                            .color(p.text_muted)
-                            .monospace()
-                            .size(10.5),
-                    );
-
-                    if let Some(tab) = app.tabs.get(app.active_tab_idx) {
-                        ui.label(RichText::new("·").color(p.border).small());
-                        ui.label(
-                            RichText::new(format!(
-                                "Ln {}, Col {}",
-                                tab.cursor_line, tab.cursor_col
-                            ))
-                            .color(p.text_secondary)
-                            .monospace()
-                            .size(10.5),
-                        );
-
-                        if tab.is_running {
-                            ui.label(RichText::new("·").color(p.border).small());
-                            ui.label(RichText::new("Ejecutando...").color(p.accent).small());
-                            ui.spinner();
-                        } else if tab.last_error.is_some() {
-                            ui.label(RichText::new("·").color(p.border).small());
-                            ui.label(RichText::new("Error").color(p.danger).small());
-                        } else if let Some(outcome) = &tab.last_result {
-                            ui.label(RichText::new("·").color(p.border).small());
-                            let summary = match outcome {
-                                ExecutionOutcome::Rows(rs) => {
-                                    let trunc = if rs.truncated { " (trunc.)" } else { "" };
-                                    format!("{} filas{trunc} · {} ms", rs.rows.len(), rs.elapsed_ms)
-                                }
-                                ExecutionOutcome::Affected {
-                                    rows_affected,
-                                    elapsed_ms,
-                                } => format!("{rows_affected} afectadas · {elapsed_ms} ms"),
-                            };
-                            ui.label(RichText::new(summary).color(p.text_secondary).small());
-                        }
+                    if let Some(run) = &tab.run {
+                        let seconds = run.started.elapsed().as_secs_f32();
+                        let text = format!("Ejecutando {seconds:.1} s");
+                        ui.label(RichText::new(text).color(p.accent_fg).small());
+                    } else {
+                        let (text, color) = match tab.tx_state {
+                            TxState::Idle => return,
+                            TxState::InTransaction => ("En transacción", p.warning),
+                            TxState::FailedTransaction => ("Transacción fallida", p.danger),
+                        };
+                        ui.label(RichText::new(text).color(color).small());
                     }
                 });
             });

@@ -1,309 +1,388 @@
-use dbcraft_core::ConnectionMode;
-use egui::{Color32, CornerRadius, RichText, Sense, Stroke, TextEdit, Vec2};
+use dbcraft_core::{ConnectionMode, EngineKind};
+use egui::{CornerRadius, Key, RichText, Sense, Stroke, TextEdit, Vec2};
+use uuid::Uuid;
 
 use crate::app::DbCraftApp;
 use crate::runtime::UiCommand;
+use crate::state::{ConnectionForm, FormField};
 use crate::theme::{self, Palette};
+use crate::views::is_exposed;
 
-const GROUP_PRESETS: &[&str] = &["Local", "Desarrollo", "Staging", "Producción"];
-
-const COLOR_SWATCHES: &[(&str, Option<&str>)] = &[
-    ("Ninguno", None),
+const FIELD_WIDTH: f32 = 300.0;
+const GROUP_PRESETS: [&str; 4] = ["Local", "Desarrollo", "Staging", "Producción"];
+const COLOR_SWATCHES: [(&str, Option<&str>); 5] = [
+    ("Sin color", None),
     ("Local", Some("local")),
-    ("Dev", Some("dev")),
+    ("Desarrollo", Some("dev")),
     ("Staging", Some("staging")),
-    ("Prod", Some("prod")),
+    ("Producción", Some("prod")),
 ];
+
+#[derive(Clone, Copy)]
+enum Action {
+    Test,
+    Save,
+    SaveAndConnect,
+    Close,
+}
 
 pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
     if !app.conn_form.open {
         return;
     }
-
     let p = app.palette();
-    let is_editing = app.conn_form.editing_id.is_some();
-    let title = if is_editing {
-        "Editar conexión"
-    } else {
-        "Nueva conexión"
-    };
+    let mut action = None;
 
-    let mut open = app.conn_form.open;
-    let mut should_test = false;
-    let mut should_save_only = false;
-    let mut should_save_and_connect = false;
-
-    egui::Window::new(RichText::new(title).color(p.text_primary).strong())
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(470.0)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+    let modal = egui::Modal::new(egui::Id::new("connection_modal"))
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(
-                    "Configura los datos de acceso. Las contraseñas se guardan en el llavero del sistema.",
-                )
-                .color(p.text_secondary)
-                .small(),
-            );
-            ui.add_space(12.0);
-
-            let field_width = 285.0;
-
-            egui::Grid::new("conn_form_grid")
-                .num_columns(2)
-                .spacing([16.0, 10.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Motor").color(p.text_secondary));
-                    egui::ComboBox::from_id_salt("engine_select")
-                        .selected_text(app.conn_form.engine.display_name())
-                        .width(field_width)
-                        .show_ui(ui, |ui| {
-                            for engine in app.registry.registered_engines() {
-                                if ui
-                                    .selectable_value(
-                                        &mut app.conn_form.engine,
-                                        engine,
-                                        engine.display_name(),
-                                    )
-                                    .clicked()
-                                {
-                                    app.conn_form.test_status = None;
-                                    if let Some(cap) = app.registry.capabilities(engine) {
-                                        match cap.connection_mode {
-                                            ConnectionMode::Network { default_port } => {
-                                                app.conn_form.port = default_port.to_string();
-                                                if app.conn_form.database == ":memory:" {
-                                                    app.conn_form.database = "postgres".to_string();
-                                                }
-                                            }
-                                            ConnectionMode::LocalFile { .. } => {
-                                                app.conn_form.database = ":memory:".to_string();
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        });
-                    ui.end_row();
-
-                    ui.label(RichText::new("Nombre").color(p.text_secondary));
-                    ui.add(
-                        TextEdit::singleline(&mut app.conn_form.name)
-                            .desired_width(field_width)
-                            .hint_text("Ej. Producción (Read-Only)"),
-                    );
-                    ui.end_row();
-
-                    // Group / Folder + Quick Preset Chips
-                    ui.label(RichText::new("Grupo / Carpeta").color(p.text_secondary));
-                    ui.vertical(|ui| {
-                        ui.add(
-                            TextEdit::singleline(&mut app.conn_form.group)
-                                .desired_width(field_width)
-                                .hint_text("Sin grupo"),
-                        );
-                        ui.add_space(3.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            for preset in GROUP_PRESETS {
-                                let selected = app.conn_form.group.eq_ignore_ascii_case(preset);
-                                let chip = egui::Button::new(
-                                    RichText::new(*preset)
-                                        .color(if selected {
-                                            Color32::WHITE
-                                        } else {
-                                            p.text_secondary
-                                        })
-                                        .size(10.5),
-                                )
-                                .fill(if selected { p.accent } else { p.bg_elevated })
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(CornerRadius::same(10));
-                                if ui.add(chip).clicked() {
-                                    app.conn_form.group = (*preset).to_string();
-                                }
-                            }
-                        });
-                    });
-                    ui.end_row();
-
-                    // Environment Color Swatches
-                    ui.label(RichText::new("Color entorno").color(p.text_secondary));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        for (label, tag) in COLOR_SWATCHES {
-                            let is_sel = app.conn_form.color_tag.as_deref() == *tag;
-                            let swatch_color =
-                                Palette::env_tag_color(*tag).unwrap_or(p.bg_elevated);
-                            let (rect, resp) =
-                                ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-                            if ui.is_rect_visible(rect) {
-                                ui.painter().circle_filled(rect.center(), 7.0, swatch_color);
-                                if tag.is_none() {
-                                    ui.painter().circle_stroke(
-                                        rect.center(),
-                                        7.0,
-                                        Stroke::new(1.0_f32, p.text_muted),
-                                    );
-                                }
-                                if is_sel {
-                                    ui.painter().circle_stroke(
-                                        rect.center(),
-                                        9.5,
-                                        Stroke::new(1.8_f32, p.text_primary),
-                                    );
-                                }
-                            }
-                            if resp.on_hover_text(*label).clicked() {
-                                app.conn_form.color_tag = tag.map(String::from);
-                            }
-                        }
-                    });
-                    ui.end_row();
-
-                    let mode = app
-                        .registry
-                        .capabilities(app.conn_form.engine)
-                        .map(|c| c.connection_mode);
-
-                    match mode {
-                        Some(ConnectionMode::LocalFile { extensions }) => {
-                            ui.label(RichText::new("Archivo / :memory:").color(p.text_secondary));
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    TextEdit::singleline(&mut app.conn_form.database)
-                                        .desired_width(field_width - 90.0),
-                                );
-                                if ui.add(theme::secondary_button(&p, "Explorar")).clicked() {
-                                    let ext_refs: Vec<&str> =
-                                        extensions.iter().map(String::as_str).collect();
-                                    if let Some(path) = rfd::FileDialog::new()
-                                        .add_filter("SQLite", &ext_refs)
-                                        .pick_file()
-                                    {
-                                        app.conn_form.database =
-                                            path.to_string_lossy().into_owned();
-                                    }
-                                }
-                            });
-                            ui.end_row();
-                        }
-                        _ => {
-                            ui.label(RichText::new("Host").color(p.text_secondary));
-                            ui.add(
-                                TextEdit::singleline(&mut app.conn_form.host)
-                                    .desired_width(field_width),
-                            );
-                            ui.end_row();
-
-                            ui.label(RichText::new("Puerto").color(p.text_secondary));
-                            ui.add(
-                                TextEdit::singleline(&mut app.conn_form.port).desired_width(100.0),
-                            );
-                            ui.end_row();
-
-                            ui.label(RichText::new("Base de datos").color(p.text_secondary));
-                            ui.add(
-                                TextEdit::singleline(&mut app.conn_form.database)
-                                    .desired_width(field_width),
-                            );
-                            ui.end_row();
-
-                            ui.label(RichText::new("Usuario").color(p.text_secondary));
-                            ui.add(
-                                TextEdit::singleline(&mut app.conn_form.username)
-                                    .desired_width(field_width),
-                            );
-                            ui.end_row();
-
-                            ui.label(RichText::new("Contraseña").color(p.text_secondary));
-                            ui.add(
-                                TextEdit::singleline(&mut app.conn_form.password)
-                                    .password(true)
-                                    .desired_width(field_width)
-                                    .hint_text(if is_editing {
-                                        "(dejar vacío para mantener actual)"
-                                    } else {
-                                        ""
-                                    }),
-                            );
-                            ui.end_row();
-
-                            ui.label(RichText::new("URL opcional").color(p.text_secondary));
-                            ui.add(
-                                TextEdit::singleline(&mut app.conn_form.url)
-                                    .desired_width(field_width)
-                                    .hint_text("postgres://user:pass@host:5432/db"),
-                            );
-                            ui.end_row();
-                        }
-                    }
-
-                    ui.label(RichText::new("Solo lectura").color(p.text_secondary));
-                    ui.checkbox(&mut app.conn_form.read_only, "Activar modo Read-Only");
-                    ui.end_row();
-                });
-
-            ui.add_space(12.0);
-            if app.conn_form.testing {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new("Probando conexión...").color(p.text_secondary));
-                });
-            } else if let Some(status) = &app.conn_form.test_status {
-                match status {
-                    Ok(msg) => theme::status_banner(ui, msg, p.success, p.success_bg, p.success),
-                    Err(err) => {
-                        theme::status_banner(ui, err, p.danger, p.danger_bg, p.danger_border)
-                    }
-                }
+            ui.set_width(FIELD_WIDTH + 140.0);
+            let title = if app.conn_form.editing_id.is_some() {
+                "Editar conexión"
+            } else {
+                "Nueva conexión"
+            };
+            if theme::dialog_title(ui, &p, title) {
+                action = Some(Action::Close);
             }
-
-            ui.add_space(12.0);
-            ui.separator();
             ui.add_space(8.0);
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(theme::primary_button(&p, "Guardar y conectar"))
-                    .clicked()
-                {
-                    should_save_and_connect = true;
-                }
-                if is_editing && ui.add(theme::secondary_button(&p, "Guardar")).clicked() {
-                    should_save_only = true;
-                }
-                if ui
-                    .add_enabled(
-                        !app.conn_form.testing,
-                        theme::secondary_button(&p, "Probar conexión"),
-                    )
-                    .clicked()
-                {
-                    should_test = true;
-                }
-            });
+            egui::ScrollArea::vertical()
+                .max_height((ctx.screen_rect().height() - 170.0).max(200.0))
+                .show(ui, |ui| {
+                    egui::Grid::new("conn_form_grid")
+                        .num_columns(2)
+                        .spacing([16.0, 10.0])
+                        .show(ui, |ui| form_fields(app, ui, &p));
+                    security_notes(app, ui, &p);
+                });
+
+            ui.add_space(10.0);
+            test_status(&app.conn_form, ui, &p);
+            ui.separator();
+            ui.add_space(6.0);
+            if let Some(chosen) = buttons(&app.conn_form, ui, &p) {
+                action = Some(chosen);
+            }
         });
 
-    app.conn_form.open = open;
-
-    if should_test {
-        app.conn_form.testing = true;
-        app.conn_form.test_status = None;
-        let cfg = app.conn_form.to_config();
-        app.worker.send(UiCommand::TestConnection { config: cfg });
+    // Clicking outside is ignored on purpose: it would throw away what was typed.
+    let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+    if modal.is_top_modal && !modal.any_popup_open && escape {
+        action = Some(Action::Close);
     }
+    if let Some(action) = action {
+        run(app, action);
+    }
+}
 
-    if should_save_only || should_save_and_connect {
-        let cfg = app.conn_form.to_config();
-        app.save_connection_entry(&cfg);
-        app.conn_form.open = false;
-        if should_save_and_connect {
-            app.connect_to_saved(cfg);
+fn run(app: &mut DbCraftApp, action: Action) {
+    if matches!(action, Action::Close) {
+        app.conn_form.close();
+        return;
+    }
+    app.conn_form.test_status = None;
+    if !app.conn_form.validate() {
+        return;
+    }
+    let config = app.conn_form.to_config();
+    match action {
+        Action::Test => {
+            let test_id = Uuid::new_v4();
+            app.conn_form.test_id = Some(test_id);
+            // While editing, an empty password field means "the one already stored".
+            let config = app.with_stored_password(config);
+            app.worker
+                .send(UiCommand::TestConnection { test_id, config });
         }
+        Action::Save | Action::SaveAndConnect => {
+            app.save_connection_entry(&config);
+            app.conn_form.close();
+            if matches!(action, Action::SaveAndConnect) {
+                app.connect_to_saved(config);
+            }
+        }
+        Action::Close => {}
     }
+}
+
+fn form_fields(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
+    label(ui, p, "Motor");
+    engine_selector(app, ui);
+    ui.end_row();
+
+    let mode = app
+        .registry
+        .capabilities(app.conn_form.engine)
+        .map(|c| c.connection_mode);
+    let form = &mut app.conn_form;
+
+    label(ui, p, "Nombre");
+    let name = text_field(ui, p, &mut form.name, "Ej. Facturación producción");
+    if std::mem::take(&mut form.focus_first_field) {
+        name.request_focus();
+    }
+    ui.end_row();
+
+    match mode {
+        Some(ConnectionMode::LocalFile { extensions }) => file_field(form, ui, p, &extensions),
+        _ => network_fields(form, ui, p),
+    }
+
+    label(ui, p, "Grupo");
+    ui.vertical(|ui| {
+        text_field(ui, p, &mut form.group, "Sin grupo");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for preset in GROUP_PRESETS {
+                let selected = form.group.eq_ignore_ascii_case(preset);
+                let (fg, bg) = if selected {
+                    (p.accent_text, p.accent)
+                } else {
+                    (p.text_secondary, p.bg_elevated)
+                };
+                let chip = egui::Button::new(RichText::new(preset).color(fg).size(11.0))
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(10));
+                if ui.add(chip).clicked() {
+                    form.group = preset.to_string();
+                }
+            }
+        });
+    });
+    ui.end_row();
+
+    label(ui, p, "Color");
+    color_selector(form, ui, p);
+    ui.end_row();
+
+    label(ui, p, "Solo lectura");
+    theme::checkbox(ui, p, &mut form.read_only, "Impedir cambios en los datos");
+    ui.end_row();
+}
+
+fn label(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    ui.label(RichText::new(text).color(p.text_secondary));
+}
+
+fn text_field(ui: &mut egui::Ui, p: &Palette, value: &mut String, hint: &str) -> egui::Response {
+    ui.add(
+        TextEdit::singleline(value)
+            .desired_width(FIELD_WIDTH)
+            .hint_text(theme::placeholder(hint, p)),
+    )
+}
+
+/// Field that shows its validation problem right below it.
+fn checked_field(
+    form: &mut ConnectionForm,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    field: FormField,
+    hint: &str,
+) {
+    let error = form.error.filter(|(f, _)| *f == field).map(|(_, e)| e);
+    ui.vertical(|ui| {
+        let value = match field {
+            FormField::Host => &mut form.host,
+            FormField::Port => &mut form.port,
+            FormField::Database => &mut form.database,
+            FormField::Url => &mut form.url,
+        };
+        if text_field(ui, p, value, hint).changed() {
+            form.error = None;
+        }
+        if let Some(error) = error {
+            ui.label(RichText::new(error).color(p.danger).small());
+        }
+    });
+    ui.end_row();
+}
+
+fn engine_selector(app: &mut DbCraftApp, ui: &mut egui::Ui) {
+    let previous = app.conn_form.engine;
+    egui::ComboBox::from_id_salt("engine_select")
+        .selected_text(previous.display_name())
+        .width(FIELD_WIDTH)
+        .show_ui(ui, |ui| {
+            for engine in app.registry.registered_engines() {
+                ui.selectable_value(&mut app.conn_form.engine, engine, engine.display_name());
+            }
+        });
+    let engine = app.conn_form.engine;
+    if engine == previous {
+        return;
+    }
+    let form = &mut app.conn_form;
+    form.test_status = None;
+    form.error = None;
+    match app.registry.capabilities(engine).map(|c| c.connection_mode) {
+        Some(ConnectionMode::Network { default_port }) => {
+            form.port = default_port.to_string();
+            form.database = "postgres".to_string();
+        }
+        Some(ConnectionMode::LocalFile { .. }) => form.database = ":memory:".to_string(),
+        None => {}
+    }
+}
+
+fn file_field(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette, extensions: &[String]) {
+    label(ui, p, "Archivo");
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            ui.add(TextEdit::singleline(&mut form.database).desired_width(FIELD_WIDTH - 82.0));
+            if ui.add(theme::secondary_button(p, "Explorar")).clicked() {
+                let file = rfd::FileDialog::new()
+                    .add_filter("SQLite", extensions)
+                    .add_filter("Todos los archivos", &["*"])
+                    .pick_file();
+                if let Some(path) = file {
+                    form.database = path.to_string_lossy().into_owned();
+                }
+            }
+        });
+        let hint = ":memory: crea una base temporal que se borra al desconectar";
+        ui.label(RichText::new(hint).color(p.text_muted).small());
+    });
+    ui.end_row();
+}
+
+fn network_fields(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
+    label(ui, p, "Conectar con");
+    ui.horizontal(|ui| {
+        let changed = ui
+            .selectable_value(&mut form.use_url, false, "Servidor")
+            .clicked()
+            | ui.selectable_value(&mut form.use_url, true, "URL")
+                .clicked();
+        if changed {
+            form.error = None;
+        }
+    });
+    ui.end_row();
+
+    if form.use_url {
+        label(ui, p, "URL");
+        checked_field(
+            form,
+            ui,
+            p,
+            FormField::Url,
+            "postgres://usuario@host:5432/base",
+        );
+    } else {
+        label(ui, p, "Servidor");
+        checked_field(form, ui, p, FormField::Host, "localhost");
+        label(ui, p, "Puerto");
+        checked_field(form, ui, p, FormField::Port, "5432");
+        label(ui, p, "Base de datos");
+        checked_field(form, ui, p, FormField::Database, "postgres");
+        label(ui, p, "Usuario");
+        text_field(ui, p, &mut form.username, "postgres");
+        ui.end_row();
+    }
+
+    label(ui, p, "Contraseña");
+    ui.horizontal(|ui| {
+        let hint = if form.editing_id.is_some() {
+            "Vacío: conservar la actual"
+        } else {
+            ""
+        };
+        ui.add(
+            TextEdit::singleline(&mut form.password)
+                .password(!form.show_password)
+                .hint_text(theme::placeholder(hint, p))
+                .desired_width(FIELD_WIDTH - 82.0),
+        );
+        ui.toggle_value(&mut form.show_password, "Mostrar");
+    });
+    ui.end_row();
+}
+
+fn color_selector(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (name, tag) in COLOR_SWATCHES {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+            match Palette::env_tag_color(tag) {
+                Some(color) => {
+                    ui.painter().circle_filled(rect.center(), 7.0, color);
+                }
+                None => {
+                    let stroke = Stroke::new(1.2_f32, p.text_muted);
+                    ui.painter().circle_stroke(rect.center(), 6.5, stroke);
+                }
+            }
+            if form.color_tag.as_deref() == tag {
+                let stroke = Stroke::new(1.8_f32, p.text_primary);
+                ui.painter().circle_stroke(rect.center(), 10.0, stroke);
+            }
+            theme::as_button(ui, p, &resp, true, name);
+            if resp.on_hover_text(name).clicked() {
+                form.color_tag = tag.map(String::from);
+            }
+        }
+    });
+}
+
+fn security_notes(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
+    let form = &app.conn_form;
+    if form.engine == EngineKind::Sqlite {
+        return;
+    }
+    ui.add_space(8.0);
+    let text = "La contraseña se guarda en el llavero del sistema, nunca en un archivo.";
+    ui.label(RichText::new(text).color(p.text_muted).small());
+
+    let supports_tls = app
+        .registry
+        .capabilities(form.engine)
+        .is_some_and(|c| c.supports_tls);
+    if is_exposed(&form.to_config(), supports_tls) {
+        ui.add_space(6.0);
+        let text = "Conexión sin cifrar: alguien en la red podría leer la contraseña y los \
+                    datos. Úsala solo por VPN o túnel SSH.";
+        theme::status_banner(ui, text, p.warning, p.warning_bg, p.warning);
+    }
+}
+
+fn test_status(form: &ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
+    if form.test_id.is_some() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Probando conexión...").color(p.text_secondary));
+        });
+    } else if let Some(status) = &form.test_status {
+        match status {
+            Ok(text) => theme::status_banner(ui, text, p.success, p.success_bg, p.success),
+            Err(text) => theme::status_banner(ui, text, p.danger, p.danger_bg, p.danger_border),
+        }
+    } else {
+        return;
+    }
+    ui.add_space(8.0);
+}
+
+fn buttons(form: &ConnectionForm, ui: &mut egui::Ui, p: &Palette) -> Option<Action> {
+    let mut action = None;
+    theme::button_row(ui, |ui| {
+        if ui
+            .add(theme::primary_button(p, "Guardar y conectar"))
+            .clicked()
+        {
+            action = Some(Action::SaveAndConnect);
+        }
+        if ui.add(theme::secondary_button(p, "Guardar")).clicked() {
+            action = Some(Action::Save);
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let test = theme::secondary_button(p, "Probar conexión");
+            if ui.add_enabled(form.test_id.is_none(), test).clicked() {
+                action = Some(Action::Test);
+            }
+        });
+    });
+    action
 }

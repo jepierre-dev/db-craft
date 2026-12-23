@@ -56,9 +56,10 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 ### UI (`crates/dbcraft-ui/src/`)
 - `main.rs` — *Composition root* (registra drivers en `DriverRegistry` y arranca `eframe`).
 - `app.rs` — Coordinador delgado (`eframe::App`) que procesa eventos y delega el render a `views/`.
+- `app/` — Acciones del coordinador por tema (`connections.rs`, `events.rs`, `queries.rs`, `tabs.rs`, `shortcuts.rs`, `window.rs`).
 - `state/` — Estado puro de UI (`tab.rs`, `connection_form.rs`, etc.).
-- `runtime/` — Puente asíncrono (`commands.rs`, `events.rs`, `worker.rs`).
-- `views/` — Componentes visuales enfocados (`toolbar.rs`, `explorer.rs`, `editor.rs`, `results_grid.rs`, `history.rs`, `messages.rs`, `connection_modal.rs`).
+- `runtime/` — Puente asíncrono (`commands.rs`, `events.rs`, `sessions.rs`, `worker.rs`).
+- `views/` — Componentes visuales enfocados (`toolbar.rs`, `explorer/`, `workspace.rs`, `console_toolbar.rs`, `sql_editor.rs`, `results.rs`, `results_grid.rs`, `cell_inspector.rs`, `history.rs`, `messages.rs`, `connection_modal.rs`, etc.).
 
 ## 4. Convenciones de Código y Pruebas
 

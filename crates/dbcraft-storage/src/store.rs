@@ -2,14 +2,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use dbcraft_core::{ConnectionConfig, EngineKind};
+use dbcraft_core::{redact_sql_secrets, ConnectionConfig, EngineKind};
 use directories::ProjectDirs;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::error::StorageError;
 use crate::models::QueryHistoryEntry;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
+
+/// Older entries are pruned: history is a convenience, not an ever-growing log on disk.
+const MAX_HISTORY_ENTRIES: i64 = 5_000;
+
+/// Bumped when existing local databases need a one-off data migration.
+const SCHEMA_VERSION: i64 = 1;
 
 /// Local application store persisting saved connections and query history in SQLite,
 /// while delegating passwords to the OS credential vault (`SecretStore`).
@@ -28,6 +34,7 @@ impl AppStore {
         let data_dir = dirs.data_local_dir();
         std::fs::create_dir_all(data_dir)?;
         let db_path = data_dir.join("dbcraft.sqlite");
+        restrict_to_current_user(data_dir, &db_path)?;
         Self::open_at_path(&db_path, Arc::new(KeyringSecretStore::new()))
     }
 
@@ -64,6 +71,7 @@ impl AppStore {
             r#"
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
+            PRAGMA secure_delete = ON;
 
             CREATE TABLE IF NOT EXISTS connections (
                 id TEXT PRIMARY KEY,
@@ -97,6 +105,11 @@ impl AppStore {
 
             CREATE INDEX IF NOT EXISTS idx_query_history_executed_at
                 ON query_history(executed_at DESC, id DESC);
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             "#,
         )?;
         // Lightweight forward migrations for existing local databases.
@@ -106,12 +119,75 @@ impl AppStore {
         let _ = self
             .conn
             .execute("ALTER TABLE connections ADD COLUMN color_tag TEXT", []);
+        self.migrate_plaintext_secrets()
+    }
+
+    /// Version 0 databases could hold passwords in plain text, inside connection URLs and in the
+    /// SQL history. Moves the former to the credential vault and masks the latter.
+    fn migrate_plaintext_secrets(&self) -> Result<(), StorageError> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version >= SCHEMA_VERSION {
+            return Ok(());
+        }
+
+        let mut stmt = self.conn.prepare("SELECT id, sql FROM query_history")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<(i64, String)>, _>>()?;
+        for (id, sql) in rows {
+            let redacted = redact_sql_secrets(&sql);
+            if redacted != sql {
+                self.conn.execute(
+                    "UPDATE query_history SET sql = ?1 WHERE id = ?2",
+                    params![redacted, id],
+                )?;
+            }
+        }
+
+        for mut cfg in self.list_connections()? {
+            if cfg.move_url_password_to_secret() && self.save_connection(&cfg).is_err() {
+                // The vault is unavailable: losing the user's password would be worse than
+                // keeping the row as it was, so the migration runs again next time.
+                return Ok(());
+            }
+        }
+
+        // Rewrites the file and empties the WAL so no old page keeps the plain text.
+        self.conn.execute_batch(&format!(
+            "PRAGMA user_version = {SCHEMA_VERSION}; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"
+        ))?;
+        Ok(())
+    }
+
+    /// Reads a UI preference (theme, layout...).
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Stores a UI preference. Never use it for credentials.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
         Ok(())
     }
 
     /// Saves (inserts or updates) a connection. Passwords are NEVER written to SQLite;
     /// they are stored in the OS credential vault via `SecretStore`.
     pub fn save_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
+        let mut config = config.clone();
+        config.move_url_password_to_secret();
         let now = Utc::now().to_rfc3339();
         let has_password = match config.password.as_deref().filter(|p| !p.is_empty()) {
             Some(pwd) => {
@@ -120,7 +196,10 @@ impl AppStore {
             }
             None => {
                 // Keep existing secret only if already stored; if explicitly empty on a new save, nothing to store.
-                self.secrets.get_password(config.id)?.is_some()
+                // Without a vault, connections that need no password can still be saved.
+                self.secrets
+                    .get_password(config.id)
+                    .is_ok_and(|stored| stored.is_some())
             }
         };
 
@@ -243,15 +322,16 @@ impl AppStore {
 
     /// Deletes a saved connection and purges its stored password from the OS keyring.
     pub fn delete_connection(&self, connection_id: Uuid) -> Result<(), StorageError> {
+        // Secret first: if the vault fails, the row survives and the user can retry.
+        self.secrets.delete_password(connection_id)?;
         self.conn.execute(
             "DELETE FROM connections WHERE id = ?1",
             params![connection_id.to_string()],
         )?;
-        self.secrets.delete_password(connection_id)?;
         Ok(())
     }
 
-    /// Records a query execution in the local history table.
+    /// Records a query execution in the local history table, masking any credential in the SQL.
     pub fn record_history(&self, entry: &QueryHistoryEntry) -> Result<i64, StorageError> {
         self.conn.execute(
             r#"
@@ -264,7 +344,7 @@ impl AppStore {
                 entry.connection_id.map(|id| id.to_string()),
                 entry.connection_name,
                 engine_to_str(entry.engine),
-                entry.sql,
+                redact_sql_secrets(&entry.sql),
                 entry.executed_at.to_rfc3339(),
                 entry.elapsed_ms as i64,
                 entry.row_count.map(|n| n as i64),
@@ -272,7 +352,12 @@ impl AppStore {
                 entry.error_message,
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "DELETE FROM query_history WHERE id <= ?1",
+            params![id - MAX_HISTORY_ENTRIES],
+        )?;
+        Ok(id)
     }
 
     /// Lists recent query history entries, optionally filtered by a case-insensitive substring.
@@ -384,6 +469,23 @@ impl AppStore {
     }
 }
 
+/// Local data holds hostnames, users and SQL history: other accounts must not read it.
+/// On Windows the per-user profile already enforces this through its ACL.
+#[cfg(unix)]
+fn restrict_to_current_user(dir: &Path, db_path: &Path) -> std::io::Result<()> {
+    use std::fs::{set_permissions, OpenOptions, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    set_permissions(dir, Permissions::from_mode(0o700))?;
+    OpenOptions::new().append(true).create(true).open(db_path)?;
+    set_permissions(db_path, Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_to_current_user(_dir: &Path, _db_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn engine_to_str(engine: EngineKind) -> &'static str {
     match engine {
         EngineKind::Postgres => "postgres",
@@ -483,5 +585,108 @@ mod tests {
 
         store.clear_history().unwrap();
         assert!(store.list_history(None, 50).unwrap().is_empty());
+    }
+
+    fn history_entry(sql: &str) -> QueryHistoryEntry {
+        QueryHistoryEntry {
+            id: 0,
+            connection_id: None,
+            connection_name: "PG".to_string(),
+            engine: EngineKind::Postgres,
+            sql: sql.to_string(),
+            executed_at: Utc::now(),
+            elapsed_ms: 1,
+            row_count: None,
+            success: true,
+            error_message: None,
+        }
+    }
+
+    #[test]
+    fn url_passwords_go_to_the_vault_and_never_to_sqlite() {
+        let store = AppStore::open_in_memory().unwrap();
+        let mut cfg = ConnectionConfig::postgres("PG", "", 5432, "", "", None);
+        cfg.url = Some("postgres://ana:url-secret@db/app".to_string());
+        store.save_connection(&cfg).unwrap();
+
+        let loaded = store.list_connections().unwrap().remove(0);
+        assert_eq!(loaded.url.as_deref(), Some("postgres://ana@db/app"));
+        let resolved = store.resolve_with_secret(&loaded).unwrap();
+        assert_eq!(resolved.password.as_deref(), Some("url-secret"));
+    }
+
+    #[test]
+    fn migrates_plaintext_secrets_left_by_older_versions() {
+        let dir = std::env::temp_dir().join(format!("dbcraft-store-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.sqlite");
+        let secrets = Arc::new(MemorySecretStore::new());
+        let id = Uuid::new_v4();
+        {
+            let store = AppStore::open_at_path(&path, secrets.clone()).unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO connections (id, name, engine, database_name, url, created_at, updated_at)
+                     VALUES (?1, 'old', 'postgres', 'app', 'postgres://ana:old-secret@db/app', '', '')",
+                    params![id.to_string()],
+                )
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO query_history (connection_name, engine, sql, executed_at, elapsed_ms, success)
+                     VALUES ('old', 'postgres', ?1, '', 1, 1)",
+                    params!["CREATE ROLE x PASSWORD 'old-secret'"],
+                )
+                .unwrap();
+            store
+                .conn
+                .execute_batch("PRAGMA user_version = 0;")
+                .unwrap();
+        }
+
+        let store = AppStore::open_at_path(&path, secrets.clone()).unwrap();
+        assert_eq!(
+            secrets.get_password(id).unwrap().as_deref(),
+            Some("old-secret")
+        );
+        drop(store);
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            assert!(!bytes.windows(10).any(|w| w == b"old-secret"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn history_masks_credentials_and_is_bounded() {
+        let store = AppStore::open_in_memory().unwrap();
+        store
+            .record_history(&history_entry("ALTER ROLE x PASSWORD 'abc'"))
+            .unwrap();
+        assert_eq!(
+            store.list_history(None, 1).unwrap()[0].sql,
+            "ALTER ROLE x PASSWORD '***'"
+        );
+
+        store
+            .conn
+            .execute("UPDATE sqlite_sequence SET seq = 10000", [])
+            .unwrap();
+        store.record_history(&history_entry("SELECT 1")).unwrap();
+        assert_eq!(store.list_history(None, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let store = AppStore::open_in_memory().unwrap();
+        assert_eq!(store.get_setting("theme").unwrap(), None);
+        store.set_setting("theme", "dark").unwrap();
+        store.set_setting("theme", "light").unwrap();
+        assert_eq!(
+            store.get_setting("theme").unwrap().as_deref(),
+            Some("light")
+        );
     }
 }

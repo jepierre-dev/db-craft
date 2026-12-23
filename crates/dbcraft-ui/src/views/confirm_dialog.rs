@@ -1,0 +1,69 @@
+use egui::{FontId, Key, RichText, TextEdit};
+
+use crate::app::DbCraftApp;
+use crate::theme::{self, sql_highlight};
+
+/// Asks before something that cannot be undone. Escape always means "no".
+pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
+    let Some(confirmation) = &app.confirmation else {
+        return;
+    };
+    let p = app.palette();
+    let (mut accepted, mut cancelled) = (false, false);
+
+    let modal = egui::Modal::new(egui::Id::new("confirm_dialog"))
+        .frame(theme::modal_frame(&p, app.theme_mode))
+        .show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(
+                RichText::new(&confirmation.title)
+                    .color(p.text_primary)
+                    .size(15.0)
+                    .strong(),
+            );
+            ui.add_space(8.0);
+            for reason in &confirmation.reasons {
+                ui.label(RichText::new(reason).color(p.text_secondary));
+            }
+
+            if let Some(sql) = &confirmation.sql {
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("confirm_sql_scroll")
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        let font = FontId::monospace(12.5);
+                        let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
+                            let job = sql_highlight::highlight_sql(text, font.clone(), &p, wrap);
+                            ui.fonts(|f| f.layout_job(job))
+                        };
+                        ui.add(
+                            TextEdit::multiline(&mut sql.as_str())
+                                .desired_width(ui.available_width())
+                                .desired_rows(1)
+                                .layouter(&mut layouter),
+                        );
+                    });
+            }
+
+            ui.add_space(16.0);
+            theme::button_row(ui, |ui| {
+                let accept = theme::danger_button(&p, confirmation.accept_label, true);
+                accepted = ui.add(accept).clicked();
+                let cancel = ui.add(theme::secondary_button(&p, "Cancelar"));
+                // The safe answer holds the focus: a reflex Enter destroys nothing.
+                if ui.memory(|m| m.focused().is_none()) {
+                    cancel.request_focus();
+                }
+                cancelled = cancel.clicked();
+            });
+        });
+
+    if cancelled || modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        app.confirmation = None;
+    } else if accepted {
+        if let Some(confirmation) = app.confirmation.take() {
+            app.run_confirmed(confirmation.action, ctx);
+        }
+    }
+}

@@ -21,10 +21,16 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - **SQLite (`rusqlite` bundled)**: dedicated thread per session, `InterruptHandle` cancellation, and zero-setup `:memory:` mode.
 - **Safe & Productive Daily Workflow**:
   - Bounded streaming (`max_rows + 1`) so accidental unbounded `SELECT` queries never blow up RAM.
-  - Dedicated session per SQL tab with live transaction state (`Auto-commit` / `In TX` / `Failed TX`).
+  - Dedicated session per SQL tab with live transaction state and `COMMIT`/`ROLLBACK` one click away.
+  - `Ctrl+Enter` runs the statement under the cursor (or the selection); `Ctrl+Shift+Enter` runs the whole script. Statements that can destroy data ask first.
   - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
-  - Export to **CSV**, **JSON**, and **SQL `INSERT`**, per-cell/row clipboard copy, Table Structure/DDL inspector, `EXPLAIN`, and inline grid editing with SQL diff preview (`UPDATE`/`INSERT`/`DELETE`).
+  - Keyboard first: `Ctrl+K` search everywhere, `Ctrl+T`/`Ctrl+W`/`Ctrl+Tab` consoles, `Ctrl+B` explorer, `F5` refresh, arrow keys and `Ctrl+C` in the grid.
+  - Export to **CSV** (plain or spreadsheet-safe), **JSON**, and **SQL `INSERT`**, per-cell/row clipboard copy, Table Structure/DDL inspector, `EXPLAIN`, and inline grid editing with SQL diff preview, applied all or nothing.
+
+## Known Limitations
+
+- **PostgreSQL connections are not encrypted yet.** For servers outside your own computer, use a VPN or an SSH tunnel. The app warns about it in the connection dialog and in the status bar.
 
 ## Quick Start
 

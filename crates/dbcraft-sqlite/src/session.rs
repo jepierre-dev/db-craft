@@ -225,17 +225,26 @@ fn handle_execute(
     let col_count = stmt.column_count();
 
     if col_count == 0 {
-        let affected = stmt.execute([]).map_err(map_sqlite_err)? as u64;
+        // `changes()` keeps the count of the previous DML after BEGIN, DDL, etc.
+        let total_before = conn.total_changes();
+        let changes = stmt.execute([]).map_err(map_sqlite_err)? as u64;
+        let affected = if conn.total_changes() == total_before {
+            0
+        } else {
+            changes
+        };
         return Ok(ExecutionOutcome::Affected {
             rows_affected: affected,
             elapsed_ms: start.elapsed().as_millis(),
         });
     }
 
-    let columns: Vec<ColumnMeta> = (0..col_count)
-        .map(|idx| ColumnMeta {
-            name: stmt.column_name(idx).unwrap_or("?").to_string(),
-            data_type: "SQLITE".to_string(),
+    let columns: Vec<ColumnMeta> = stmt
+        .columns()
+        .iter()
+        .map(|col| ColumnMeta {
+            name: col.name().to_string(),
+            data_type: col.decl_type().unwrap_or_default().to_string(),
             nullable: true,
             is_primary_key: false,
             default_value: None,
@@ -292,7 +301,7 @@ fn u8_to_tx_state(v: u8) -> TxState {
 
 #[cfg(test)]
 mod tests {
-    use dbcraft_core::{DatabaseDriver, EngineKind, ObjectKind};
+    use dbcraft_core::{apply_row_edits, DatabaseDriver, EngineKind, ObjectKind};
 
     use super::*;
     use crate::SqliteDriver;
@@ -395,5 +404,120 @@ mod tests {
         assert!(details.ddl.is_some());
 
         session.close().await.unwrap();
+    }
+
+    async fn session_with(sql: &[&str]) -> Box<dyn DatabaseSession> {
+        let cfg = ConnectionConfig::sqlite_memory("test-mem");
+        let mut session = SqliteDriver::new().open_session(&cfg).await.unwrap();
+        for stmt in sql {
+            session
+                .execute(stmt, QueryOptions::default())
+                .await
+                .unwrap();
+        }
+        session
+    }
+
+    async fn count(session: &mut dyn DatabaseSession, sql: &str) -> DbValue {
+        match session.execute(sql, QueryOptions::default()).await.unwrap() {
+            ExecutionOutcome::Rows(rs) => rs.rows[0][0].clone(),
+            _ => panic!("Expected Rows"),
+        }
+    }
+
+    fn owned(sql: &[&str]) -> Vec<String> {
+        sql.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn row_edits_are_all_or_nothing() {
+        let mut session = session_with(&[
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL)",
+            "INSERT INTO t VALUES (1, 'a'), (2, 'b')",
+        ])
+        .await;
+        let edits = owned(&[
+            "UPDATE t SET v = 'x' WHERE id = 1;",
+            "UPDATE t SET v = NULL WHERE id = 2;",
+        ]);
+        let err = apply_row_edits(session.as_mut(), &edits).await.unwrap_err();
+        assert!(err.to_string().contains("No se aplicó ningún cambio"));
+        assert_eq!(session.tx_state(), TxState::Idle);
+        assert_eq!(
+            count(session.as_mut(), "SELECT count(*) FROM t WHERE v = 'x'").await,
+            DbValue::Int(0)
+        );
+    }
+
+    #[tokio::test]
+    async fn row_edits_refuse_to_touch_duplicates_or_missing_rows() {
+        let mut session = session_with(&[
+            "CREATE TABLE t (a TEXT)",
+            "INSERT INTO t VALUES ('dup'), ('dup')",
+        ])
+        .await;
+        for (sql, reason) in [
+            ("DELETE FROM t WHERE a = 'dup';", "2 filas idénticas"),
+            ("DELETE FROM t WHERE a = 'nope';", "ya no existe"),
+        ] {
+            let err = apply_row_edits(session.as_mut(), &owned(&[sql])).await;
+            assert!(err.unwrap_err().to_string().contains(reason));
+        }
+        assert_eq!(
+            count(session.as_mut(), "SELECT count(*) FROM t").await,
+            DbValue::Int(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn row_edits_inside_a_user_transaction_leave_the_commit_to_the_user() {
+        let mut session = session_with(&[
+            "CREATE TABLE t (id INTEGER PRIMARY KEY)",
+            "BEGIN",
+            "INSERT INTO t VALUES (1)",
+        ])
+        .await;
+        let missing = owned(&["DELETE FROM t WHERE id = 9;"]);
+        assert!(apply_row_edits(session.as_mut(), &missing).await.is_err());
+        let insert = owned(&["INSERT INTO t VALUES (2);"]);
+        assert_eq!(apply_row_edits(session.as_mut(), &insert).await.unwrap(), 1);
+        assert_eq!(session.tx_state(), TxState::InTransaction);
+        assert_eq!(
+            count(session.as_mut(), "SELECT count(*) FROM t").await,
+            DbValue::Int(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_declared_types_and_real_affected_rows() {
+        let mut session = session_with(&[
+            "CREATE TABLE t (id INTEGER, price DECIMAL(10,2))",
+            "INSERT INTO t VALUES (1, 2), (2, 3)",
+        ])
+        .await;
+        match session
+            .execute("BEGIN", QueryOptions::default())
+            .await
+            .unwrap()
+        {
+            ExecutionOutcome::Affected { rows_affected, .. } => assert_eq!(rows_affected, 0),
+            _ => panic!("Expected Affected"),
+        }
+        let sql = "SELECT id, price, id + 1 FROM t";
+        match session.execute(sql, QueryOptions::default()).await.unwrap() {
+            ExecutionOutcome::Rows(rs) => {
+                let types: Vec<_> = rs.columns.iter().map(|c| c.data_type.as_str()).collect();
+                assert_eq!(types, ["INTEGER", "DECIMAL(10,2)", ""]);
+            }
+            _ => panic!("Expected Rows"),
+        }
+    }
+
+    #[tokio::test]
+    async fn testing_a_connection_never_creates_the_file() {
+        let path = std::env::temp_dir().join(format!("dbcraft-{}.sqlite", std::process::id()));
+        let cfg = ConnectionConfig::sqlite_file("typo", path.to_string_lossy());
+        assert!(SqliteDriver::new().test_connection(&cfg).await.is_err());
+        assert!(!path.exists());
     }
 }

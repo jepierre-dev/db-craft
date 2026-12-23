@@ -45,7 +45,10 @@ pub struct Palette {
     pub accent: Color32,
     pub accent_hover: Color32,
     pub accent_bg: Color32,
+    /// Text over `accent`.
     pub accent_text: Color32,
+    /// Accent used as text (links, tags): `accent` itself is too dark or too light to read.
+    pub accent_fg: Color32,
 
     pub success: Color32,
     pub success_bg: Color32,
@@ -110,21 +113,22 @@ impl Palette {
             border_subtle: Color32::from_rgb(49, 51, 56), // #313338
 
             text_primary: Color32::from_rgb(223, 225, 229), // #DFE1E5
-            text_secondary: Color32::from_rgb(157, 160, 168), // #9DA0A8
-            text_muted: Color32::from_rgb(111, 115, 122),   // #6F737A
+            text_secondary: Color32::from_rgb(181, 184, 191), // #B5B8BF
+            text_muted: Color32::from_rgb(146, 150, 158),   // #92969E
 
-            accent: Color32::from_rgb(53, 116, 240), // #3574F0
+            accent: Color32::from_rgb(48, 111, 235), // #306FEB
             accent_hover: Color32::from_rgb(70, 130, 250), // #4682FA
             accent_bg: Color32::from_rgb(46, 67, 110), // #2E436E
             accent_text: Color32::WHITE,
+            accent_fg: Color32::from_rgb(120, 180, 255), // #78B4FF
 
-            success: Color32::from_rgb(87, 150, 92), // #57965C (JetBrains Run green)
+            success: Color32::from_rgb(106, 169, 111), // #6AA96F
             success_bg: Color32::from_rgb(37, 54, 39), // #253627
 
             warning: Color32::from_rgb(224, 165, 70), // #E0A546
             warning_bg: Color32::from_rgb(61, 50, 32), // #3D3220
 
-            danger: Color32::from_rgb(219, 88, 96), // #DB5860
+            danger: Color32::from_rgb(240, 109, 117), // #F06D75
             danger_bg: Color32::from_rgb(64, 41, 41), // #402929
             danger_border: Color32::from_rgb(122, 54, 59), // #7A363B
 
@@ -133,11 +137,11 @@ impl Palette {
             sqlite_fg: Color32::from_rgb(42, 172, 184), // #2AACB8
             sqlite_bg: Color32::from_rgb(31, 54, 58), // #1F363A
 
-            null_fg: Color32::from_rgb(122, 126, 133), // #7A7E85
+            null_fg: Color32::from_rgb(136, 140, 147), // #888C93
 
             sql_keyword: Color32::from_rgb(207, 142, 109), // #CF8E6D (Darcula orange)
             sql_string: Color32::from_rgb(106, 171, 115),  // #6AAB73 (Darcula green)
-            sql_comment: Color32::from_rgb(122, 126, 133), // #7A7E85 (Darcula gray)
+            sql_comment: Color32::from_rgb(131, 135, 142), // #83878E
             sql_number: Color32::from_rgb(42, 172, 184),   // #2AACB8 (Darcula cyan)
             sql_operator: Color32::from_rgb(188, 190, 196), // #BCBEC4
             sql_identifier: Color32::from_rgb(86, 168, 245), // #56A8F5
@@ -161,20 +165,21 @@ impl Palette {
 
             text_primary: Color32::from_rgb(30, 31, 34), // #1E1F22
             text_secondary: Color32::from_rgb(90, 93, 107), // #5A5D6B
-            text_muted: Color32::from_rgb(140, 140, 140), // #8C8C8C
+            text_muted: Color32::from_rgb(110, 112, 118), // #6E7076
 
-            accent: Color32::from_rgb(53, 116, 240), // #3574F0
+            accent: Color32::from_rgb(48, 111, 235), // #306FEB
             accent_hover: Color32::from_rgb(46, 101, 212), // #2E65D4
             accent_bg: Color32::from_rgb(212, 226, 255), // #D4E2FF
             accent_text: Color32::WHITE,
+            accent_fg: Color32::from_rgb(38, 93, 204), // #265DCC
 
-            success: Color32::from_rgb(32, 138, 60), // #208A3C
+            success: Color32::from_rgb(18, 124, 46), // #127C2E
             success_bg: Color32::from_rgb(220, 245, 226), // #DCF5E2
 
-            warning: Color32::from_rgb(194, 125, 14), // #C27D0E
+            warning: Color32::from_rgb(150, 84, 0), // #965400
             warning_bg: Color32::from_rgb(254, 243, 199), // #FEF3C7
 
-            danger: Color32::from_rgb(219, 88, 96), // #DB5860
+            danger: Color32::from_rgb(190, 59, 67), // #BE3B43
             danger_bg: Color32::from_rgb(253, 231, 233), // #FDE7E9
             danger_border: Color32::from_rgb(241, 169, 174), // #F1A9AE
 
@@ -183,14 +188,74 @@ impl Palette {
             sqlite_fg: Color32::from_rgb(0, 98, 122), // #00627A
             sqlite_bg: Color32::from_rgb(214, 242, 245), // #D6F2F5
 
-            null_fg: Color32::from_rgb(140, 140, 140), // #8C8C8C
+            null_fg: Color32::from_rgb(110, 112, 118), // #6E7076
 
             sql_keyword: Color32::from_rgb(0, 51, 179), // #0033B3
             sql_string: Color32::from_rgb(6, 125, 23),  // #067D17
-            sql_comment: Color32::from_rgb(140, 140, 140), // #8C8C8C
+            sql_comment: Color32::from_rgb(114, 114, 114), // #727272
             sql_number: Color32::from_rgb(23, 80, 235), // #1750EB
             sql_operator: Color32::from_rgb(8, 8, 8),   // #080808
             sql_identifier: Color32::from_rgb(0, 98, 122), // #00627A
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(c: Color32) -> f32 {
+        let channel = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn every_text_color_is_readable_on_the_surfaces_it_is_used_on() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let p = Palette::for_mode(mode);
+            let pairs = [
+                ("primary/hover", p.text_primary, p.bg_hover),
+                ("primary/selected", p.text_primary, p.bg_selected),
+                ("secondary/panel", p.text_secondary, p.bg_panel),
+                ("secondary/elevated", p.text_secondary, p.bg_elevated),
+                ("secondary/selected", p.text_secondary, p.bg_selected),
+                ("muted/panel", p.text_muted, p.bg_panel),
+                ("muted/canvas", p.text_muted, p.bg_canvas),
+                ("muted/stripe", p.text_muted, p.row_stripe),
+                ("on accent", p.accent_text, p.accent),
+                ("accent_fg/panel", p.accent_fg, p.bg_panel),
+                ("accent_fg/elevated", p.accent_fg, p.bg_elevated),
+                ("accent_fg/accent_bg", p.accent_fg, p.accent_bg),
+                ("success", p.success, p.success_bg),
+                ("success/panel", p.success, p.bg_panel),
+                ("warning", p.warning, p.warning_bg),
+                ("warning/elevated", p.warning, p.bg_elevated),
+                ("danger", p.danger, p.danger_bg),
+                ("danger/panel", p.danger, p.bg_panel),
+                ("postgres", p.pg_fg, p.pg_bg),
+                ("sqlite", p.sqlite_fg, p.sqlite_bg),
+                ("null", p.null_fg, p.bg_canvas),
+                ("null/stripe", p.null_fg, p.row_stripe),
+                ("comment", p.sql_comment, p.bg_canvas),
+                ("string", p.sql_string, p.bg_canvas),
+                ("keyword", p.sql_keyword, p.bg_canvas),
+            ];
+            for (name, fg, bg) in pairs {
+                let ratio = contrast(fg, bg);
+                assert!(ratio >= 4.5, "{mode:?} {name}: {ratio:.2}");
+            }
         }
     }
 }
