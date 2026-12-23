@@ -32,11 +32,7 @@ fn save(app: &DbCraftApp, extension: &str, filter: &str, content: String) {
     else {
         return;
     };
-    app.worker.send(UiCommand::SaveTextFile {
-        path,
-        content,
-        note: None,
-    });
+    app.worker.send(UiCommand::SaveDiagram { path, content });
 }
 
 /// Titles come from database names, which may have characters a file name does not admit.

@@ -23,6 +23,19 @@ impl SecretStore for Vault {
     fn delete_password(&self, _: Uuid) -> Result<(), StorageError> {
         Ok(())
     }
+
+    // The server has nothing to do with any other secret.
+    fn set_secret(&self, _: &str, _: &str) -> Result<(), StorageError> {
+        unreachable!()
+    }
+
+    fn get_secret(&self, _: &str) -> Result<Option<String>, StorageError> {
+        unreachable!()
+    }
+
+    fn delete_secret(&self, _: &str) -> Result<(), StorageError> {
+        unreachable!()
+    }
 }
 
 fn main() {

@@ -79,7 +79,7 @@ impl Fixture {
 
     async fn count(&mut self, sql: &str) -> DbValue {
         match self.run(sql).await {
-            ExecutionOutcome::Rows(rs) => rs.rows[0][0].clone(),
+            ExecutionOutcome::Rows(rs) => rs.rows.value(0, 0).unwrap(),
             _ => panic!("expected rows"),
         }
     }

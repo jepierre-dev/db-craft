@@ -5,7 +5,7 @@ use dbcraft_core::domain::schema::{MigrationError, MigrationReport, MigrationReq
 use dbcraft_core::{
     CancelHandle, ConnectionConfig, DatabaseDriver, DatabaseSession, DriverRegistry,
     EngineCapabilities, EngineKind, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions,
-    ServerInfo, TableDetails, TxState,
+    RowPage, ServerInfo, TableDetails, TxState,
 };
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -125,6 +125,10 @@ impl DatabaseSession for Engine {
         Ok(SchemaModel::empty(EngineKind::Sqlite))
     }
 
+    async fn execute(&mut self, _: &str, _: QueryOptions) -> Result<ExecutionOutcome, DbError> {
+        unimplemented!()
+    }
+
     async fn apply_migration(
         &mut self,
         _: &MigrationRequest,
@@ -132,8 +136,12 @@ impl DatabaseSession for Engine {
         unimplemented!()
     }
 
-    async fn execute(&mut self, _: &str, _: QueryOptions) -> Result<ExecutionOutcome, DbError> {
+    async fn fetch_more(&mut self, _: u64, _: usize) -> Result<RowPage, DbError> {
         unimplemented!()
+    }
+
+    async fn end_read(&mut self) -> Result<(), DbError> {
+        Ok(())
     }
 
     async fn close(self: Box<Self>) -> Result<(), DbError> {

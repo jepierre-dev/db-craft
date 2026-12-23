@@ -23,6 +23,9 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - Bounded streaming (`max_rows + 1`) so accidental unbounded `SELECT` queries never blow up RAM.
   - Dedicated session per SQL tab with live transaction state and `COMMIT`/`ROLLBACK` one click away.
   - `Ctrl+Enter` runs the statement under the cursor (or the selection); `Ctrl+Shift+Enter` runs the whole script. Statements that can destroy data ask first.
+  - Large results read by pages as you scroll, sorted and filtered by the server.
+  - Diagrams of your real tables and relations, exportable to SVG and Mermaid.
+  - Consoles come back the next time, encrypted, even after a crash.
   - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
   - Keyboard first: `Ctrl+K` search everywhere, `Ctrl+T`/`Ctrl+W`/`Ctrl+Tab` consoles, `Ctrl+B` explorer, `F5` refresh, arrow keys and `Ctrl+C` in the grid.
@@ -38,12 +41,15 @@ DB Craft is in early development. Version 0.1.0 is a pre-release and `main` is w
 | Encrypted PostgreSQL connections | ❌ | ✅ | No client certificates or `sslrootcert`. **Do not use v0.1.0 with remote servers** |
 | Passwords in the OS credential store | ✅ | ✅ | In v0.1.0, a password written inside a URL is saved to disk |
 | SQL consoles with their own transaction, and cancellation in the server | ✅ | ✅ | |
+| Consoles that come back after closing, `.sql` files and `:name` parameters | ❌ | ✅ | Encrypted if the OS credential store works. The app warns if it does not |
+| Large results by pages, with sorting and filtering | ❌ | ✅ | Sorting and filtering only when the result comes from a table or view |
+| Database diagrams | ❌ | ✅ | Read-only. Tables and relations; views and other objects are listed but not drawn |
 | Confirmation before statements that can destroy data | ❌ | ✅ | It prevents mistakes, not attacks |
 | Read-only connections | Partial | ✅ | In v0.1.0 a console can switch it off |
 | Table explorer and structure | ✅ | ✅ | DDL only for SQLite. Indexes on expressions (PostgreSQL) and generated columns (SQLite) are missing |
 | PostgreSQL types | Partial | Partial | Intervals, network addresses and several arrays are not readable. Infinite dates look like `NULL`, and long numbers inside JSON lose digits |
 | Editing cells with SQL preview | ✅ | ✅ | Rows cannot be added or deleted from the grid. All or nothing only in `main` |
-| Export to CSV, JSON and `INSERT` | ✅ | ✅ | Only the loaded rows. CSV and JSON cut binary values over 16 bytes; JSON drops repeated column names |
+| Export to CSV, JSON and `INSERT` | ✅ | ✅ | Only the rows already read: "Leer todo" reads the rest. CSV and JSON cut binary values over 16 bytes; JSON drops repeated column names |
 | Execution plan (`EXPLAIN`) | ✅ | ✅ | Text only |
 | Query history | ✅ | ✅ | Stored unencrypted. Passwords are redacted only in `main` |
 | Search everywhere (`Ctrl+K`) | ❌ | ✅ | |
@@ -55,6 +61,10 @@ Tests run on Windows, Linux and macOS. Performance has only been measured on Win
 ### From Releases
 
 Download the file for your system from [GitHub Releases](https://github.com/jepierre-dev/db-craft/releases): Windows (x86-64), Linux (x86-64) or macOS (Apple silicon).
+
+On Windows, v0.1.0 may need the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) (x64). Install it if the app does not open or reports that `VCRUNTIME140.dll` is missing.
+
+On Linux, the app needs D-Bus, OpenGL and the usual X11 or Wayland libraries, which desktop systems already include.
 
 **The executables are not signed.** Windows SmartScreen and macOS Gatekeeper may warn or block them, because they cannot tell who published them. Verify the download first, or build from source if you prefer.
 
@@ -96,6 +106,8 @@ cargo run -p dbcraft-ui
 ```text
 crates/
 ├── dbcraft-core/       # Domain entities, ports (DatabaseDriver/Session), registry, SQL splitter, exporter, diff builder
+├── dbcraft-schema/     # Schema comparison, DDL generation and migration planning (not in the interface yet)
+├── dbcraft-diagram/    # Diagram layout, routing and export to SVG and Mermaid
 ├── dbcraft-sqlite/     # SQLite adapter (rusqlite bundled)
 ├── dbcraft-postgres/   # PostgreSQL adapter (tokio-postgres)
 ├── dbcraft-storage/    # Local SQLite persistence + OS keyring SecretStore

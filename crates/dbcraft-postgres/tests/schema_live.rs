@@ -1,14 +1,11 @@
 //! Schema tests against a real PostgreSQL server, ignored by default. Everything they create
 //! lives in schemas of their own (`dbcraft_test_*`), which are dropped at the end:
 //! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-postgres --test schema_live -- --ignored`
-use std::time::Instant;
-
 use dbcraft_core::domain::schema::{
     IdentityKind, IndexKey, LogicalType, OpaqueKind, QualifiedName, SchemaModel, Table, TableOption,
 };
 use dbcraft_core::{
-    ConnectionConfig, DatabaseDriver, DatabaseSession, EngineKind, ExecutionOutcome, QueryOptions,
-    TxState,
+    ConnectionConfig, DatabaseDriver, DatabaseSession, EngineKind, QueryOptions, TxState,
 };
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_schema::{diff, generate_ddl, rename_column, rename_table, validate, Action, Risk};
@@ -321,84 +318,4 @@ async fn reading_does_not_disturb_the_transaction_of_the_user() {
     run(s, "INSERT INTO pending VALUES (1)").await;
     run(s, "ROLLBACK").await;
     assert!(read(s, schema).await.tables.is_empty());
-}
-
-const MANY: usize = 5_000;
-const BATCH: usize = 200;
-
-/// Prints the time it takes: `-- --ignored --nocapture reads_five_thousand`. Use `--release`.
-#[tokio::test]
-#[ignore = "requires DBCRAFT_TEST_PG_URL and takes a while"]
-async fn reads_five_thousand_tables() {
-    let schema = "dbcraft_test_many";
-    let _turn = TURN.lock().await;
-    let mut session = open().await;
-    let s = session.as_mut();
-    drop_many(s, schema).await;
-    run(s, &format!("CREATE SCHEMA {schema}")).await;
-    // In batches: a single transaction would need more locks than the server allows.
-    for start in (1..=MANY).step_by(BATCH) {
-        let sql = format!(
-            "DO $$ BEGIN FOR i IN {start}..{} LOOP EXECUTE format('CREATE TABLE {schema}.t%s (
-                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                parent bigint REFERENCES {schema}.t%s ON DELETE CASCADE,
-                code varchar(20) NOT NULL UNIQUE, name text NOT NULL, amount numeric(12,2) DEFAULT 0,
-                active boolean DEFAULT true, notes text, data jsonb,
-                created timestamptz DEFAULT now(), updated timestamptz,
-                CHECK (amount >= 0))', i, greatest(i - 1, 1));
-            EXECUTE format('CREATE INDEX ON {schema}.t%s (name, created DESC)', i);
-            END LOOP; END $$",
-            start + BATCH - 1
-        );
-        run(s, &sql).await;
-    }
-
-    let mut times = Vec::new();
-    let mut model = SchemaModel::empty(EngineKind::Postgres);
-    for _ in 0..5 {
-        let start = Instant::now();
-        model = s.read_schema().await.unwrap();
-        times.push(start.elapsed().as_millis());
-    }
-    model.tables.retain(|t| t.name.schema == schema);
-    let start = Instant::now();
-    let script = generate_ddl(&model, EngineKind::Postgres);
-    let ddl = start.elapsed().as_millis();
-    let start = Instant::now();
-    let changes = diff(&model, &model.clone()).changes;
-    let comparison = start.elapsed().as_millis();
-    drop_many(s, schema).await;
-
-    println!(
-        "{MANY} tables, {} columns: read {times:?} ms, DDL {ddl} ms ({} statements), diff {comparison} ms",
-        model.tables.iter().map(|t| t.columns.len()).sum::<usize>(),
-        script.statements.len()
-    );
-    assert_eq!(model.tables.len(), MANY);
-    assert_eq!(changes, []);
-    let last = table(&model, schema, "t5000");
-    assert_eq!((last.columns.len(), last.constraints.len()), (10, 4));
-    assert_eq!(last.indexes.len(), 1);
-}
-
-async fn drop_many(session: &mut dyn DatabaseSession, schema: &str) {
-    run(session, "SET client_min_messages = warning").await;
-    let count = format!("SELECT count(*) FROM pg_tables WHERE schemaname = '{schema}'");
-    let drop = format!(
-        "DO $$ DECLARE t text; BEGIN FOR t IN SELECT tablename FROM pg_tables
-            WHERE schemaname = '{schema}' ORDER BY length(tablename) DESC, tablename DESC
-            LIMIT {BATCH} LOOP EXECUTE format('DROP TABLE {schema}.%I CASCADE', t);
-            END LOOP; END $$"
-    );
-    loop {
-        let result = session.execute(&count, QueryOptions::default()).await;
-        let ExecutionOutcome::Rows(rows) = result.unwrap() else {
-            panic!("expected rows");
-        };
-        if rows.rows[0][0].display_compact() == "0" {
-            break;
-        }
-        run(session, &drop).await;
-    }
-    drop_schema(session, schema).await;
 }

@@ -1,10 +1,11 @@
 use dbcraft_core::{
-    ConnectionConfig, ExecutionOutcome, MetadataNode, ObjectPath, ServerInfo, TableDetails, TxState,
+    ConnectionConfig, DbError, ExecutionOutcome, MetadataNode, ObjectPath, RowPage,
+    SelectionSummary, ServerInfo, TableDetails, TxState,
 };
 use uuid::Uuid;
 
-use crate::runtime::Epoch;
-use crate::state::{DiagramSource, Level};
+use crate::runtime::{Epoch, FileEvent};
+use crate::state::{DiagramSource, Level, SummaryKey};
 
 /// Events sent back from the background Tokio runtime to the egui main thread.
 pub enum AppEvent {
@@ -47,6 +48,23 @@ pub enum AppEvent {
         run_id: u64,
         result: Result<usize, String>,
         tx_state: TxState,
+    },
+    SqlFile(FileEvent),
+    PageRead {
+        tab_id: Uuid,
+        request: u64,
+        result: Result<RowPage, DbError>,
+        tx_state: TxState,
+    },
+    SummaryReady {
+        tab_id: Uuid,
+        key: SummaryKey,
+        result: Result<SelectionSummary, String>,
+    },
+    /// Text for the clipboard, which only the UI thread can reach.
+    TextReady {
+        text: String,
+        rows: usize,
     },
     Notice {
         level: Level,

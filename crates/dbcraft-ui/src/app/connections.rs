@@ -265,6 +265,7 @@ impl DbCraftApp {
             epoch: active.epoch,
             path,
         });
+        self.show_consoles();
     }
 
     fn unsaved_work(&self) -> Vec<String> {

@@ -20,6 +20,10 @@ pub struct GridChangeSet {
     pub deleted_rows: Vec<usize>,
     /// Newly added rows (each matching `columns.len()`).
     pub inserted_rows: Vec<Vec<DbValue>>,
+    /// Rows as they were read, for those with changes. Kept apart because the result may have
+    /// moved them to disk by the time the SQL is generated.
+    originals: BTreeMap<usize, Vec<DbValue>>,
+    revision: u64,
 }
 
 impl GridChangeSet {
@@ -29,6 +33,27 @@ impl GridChangeSet {
 
     pub fn stage_update(&mut self, row_index: usize, col_index: usize, new_value: DbValue) {
         self.updates.insert((row_index, col_index), new_value);
+        self.revision += 1;
+    }
+
+    /// Leaves a cell as it is in the database.
+    pub fn unstage_update(&mut self, row_index: usize, col_index: usize) {
+        self.updates.remove(&(row_index, col_index));
+        self.revision += 1;
+    }
+
+    /// Must be called before changing or deleting a row.
+    pub fn keep_original(&mut self, row_index: usize, values: Vec<DbValue>) {
+        self.originals.entry(row_index).or_insert(values);
+    }
+
+    pub fn original(&self, row_index: usize) -> Option<&Vec<DbValue>> {
+        self.originals.get(&row_index)
+    }
+
+    /// Changes every time the draft does.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn toggle_delete_row(&mut self, row_index: usize) {
@@ -48,6 +73,8 @@ impl GridChangeSet {
         self.updates.clear();
         self.deleted_rows.clear();
         self.inserted_rows.clear();
+        self.originals.clear();
+        self.revision += 1;
     }
 }
 
@@ -56,10 +83,11 @@ impl GridChangeSet {
 ///
 /// Primary key columns are preferred for `WHERE` clauses; if no primary key columns are flagged,
 /// all non-null/null original column values are used to avoid unintended mass updates.
+/// `original_row` returns a row as it was read.
 pub fn build_diff_sql(
     table: &ObjectPath,
     columns: &[ColumnMeta],
-    original_rows: &[Vec<DbValue>],
+    original_row: impl Fn(usize) -> Option<Vec<DbValue>>,
     changes: &GridChangeSet,
     quote: char,
     engine: EngineKind,
@@ -87,10 +115,10 @@ pub fn build_diff_sql(
 
     // 1. DELETE statements
     for &row_idx in &changes.deleted_rows {
-        let orig_row = original_rows.get(row_idx).ok_or_else(|| {
+        let orig_row = original_row(row_idx).ok_or_else(|| {
             DbError::InvalidConfig(format!("Fila {row_idx} fuera de rango para DELETE"))
         })?;
-        let where_clause = build_where_clause(columns, orig_row, &key_indices, quote, engine);
+        let where_clause = build_where_clause(columns, &orig_row, &key_indices, quote, engine);
         statements.push(format!("DELETE FROM {quoted_table} WHERE {where_clause};"));
     }
 
@@ -107,7 +135,7 @@ pub fn build_diff_sql(
     }
 
     for (row_idx, col_edits) in edits_by_row {
-        let orig_row = original_rows.get(row_idx).ok_or_else(|| {
+        let orig_row = original_row(row_idx).ok_or_else(|| {
             DbError::InvalidConfig(format!("Fila {row_idx} fuera de rango para UPDATE"))
         })?;
         let mut assignments = Vec::with_capacity(col_edits.len());
@@ -121,7 +149,7 @@ pub fn build_diff_sql(
                 sql_literal(new_val, engine)
             ));
         }
-        let where_clause = build_where_clause(columns, orig_row, &key_indices, quote, engine);
+        let where_clause = build_where_clause(columns, &orig_row, &key_indices, quote, engine);
         statements.push(format!(
             "UPDATE {quoted_table} SET {} WHERE {where_clause};",
             assignments.join(", ")
@@ -219,7 +247,7 @@ mod tests {
             vec!["public".to_string(), "products".to_string()],
         );
         let cols = sample_columns();
-        let rows = vec![
+        let rows = [
             vec![
                 DbValue::Int(1),
                 DbValue::Text("Coffee".to_string()),
@@ -242,8 +270,15 @@ mod tests {
             DbValue::Null,
         ]);
 
-        let stmts =
-            build_diff_sql(&table, &cols, &rows, &changes, '"', EngineKind::Postgres).unwrap();
+        let stmts = build_diff_sql(
+            &table,
+            &cols,
+            |r| rows.get(r).cloned(),
+            &changes,
+            '"',
+            EngineKind::Postgres,
+        )
+        .unwrap();
         assert_eq!(stmts.len(), 3);
         assert_eq!(
             stmts[0],
@@ -264,7 +299,7 @@ mod tests {
         let table = ObjectPath::new(ObjectKind::Table, vec!["logs".to_string()]);
         let mut cols = sample_columns();
         cols[0].is_primary_key = false;
-        let rows = vec![vec![
+        let rows = [vec![
             DbValue::Int(10),
             DbValue::Null,
             DbValue::Decimal("1.0".to_string()),
@@ -273,8 +308,15 @@ mod tests {
         let mut changes = GridChangeSet::default();
         changes.stage_update(0, 1, DbValue::Text("fixed".to_string()));
 
-        let stmts =
-            build_diff_sql(&table, &cols, &rows, &changes, '"', EngineKind::Postgres).unwrap();
+        let stmts = build_diff_sql(
+            &table,
+            &cols,
+            |r| rows.get(r).cloned(),
+            &changes,
+            '"',
+            EngineKind::Postgres,
+        )
+        .unwrap();
         assert_eq!(
             stmts[0],
             "UPDATE \"logs\" SET \"name\" = 'fixed' WHERE \"id\" = 10 AND \"name\" IS NULL AND \"price\" = 1.0;"
@@ -284,7 +326,7 @@ mod tests {
     #[test]
     fn a_numeric_edit_cannot_remove_the_where_clause() {
         let table = ObjectPath::new(ObjectKind::Table, vec!["products".to_string()]);
-        let rows = vec![vec![
+        let rows = [vec![
             DbValue::Int(1),
             DbValue::Null,
             DbValue::Decimal("4.50".to_string()),
@@ -293,8 +335,15 @@ mod tests {
         changes.stage_update(0, 2, DbValue::Decimal("0 --".to_string()));
 
         let cols = sample_columns();
-        let stmts =
-            build_diff_sql(&table, &cols, &rows, &changes, '"', EngineKind::Postgres).unwrap();
+        let stmts = build_diff_sql(
+            &table,
+            &cols,
+            |r| rows.get(r).cloned(),
+            &changes,
+            '"',
+            EngineKind::Postgres,
+        )
+        .unwrap();
         assert_eq!(
             stmts[0],
             "UPDATE \"products\" SET \"price\" = '0 --' WHERE \"id\" = 1;"

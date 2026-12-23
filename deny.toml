@@ -49,9 +49,10 @@ exceptions = [
 [bans]
 # Duplicated versions come from egui and the Linux desktop stack. They are not an error.
 multiple-versions = "allow"
-# Path dependencies between workspace crates have no version, and cargo-deny only accepts that in
-# crates marked `publish = false`. Change this to "deny" once they are.
-wildcards = "allow"
+# Workspace crates depend on each other by path, without a version. That is only accepted in
+# crates marked `publish = false`, so every new crate needs it.
+wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

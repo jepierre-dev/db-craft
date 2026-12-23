@@ -15,6 +15,9 @@ const CORNER: f32 = 6.0;
 /// Below this zoom no name fits and a table is just a block.
 const MIN_NAMED_ZOOM: f32 = 0.15;
 
+/// Letters of this height, in pixels of the screen, have room for a thicker stroke.
+const MIN_BOLD_PIXELS: f32 = 20.0;
+
 pub fn paint_all(
     ui: &Ui,
     painter: &Painter,
@@ -166,8 +169,12 @@ fn paint_header(
     let font = FontId::proportional(look.font_size(TITLE_FONT));
     let galley = theme::elided(ui, &table.name, font, color, room);
     let pos = Pos2::new(inner.left(), inner.center().y - galley.size().y * 0.5);
-    // Inter comes in a single weight: drawing it twice, slightly apart, makes it stand out.
-    painter.galley(pos + Vec2::new(look.size(0.35), 0.0), galley.clone(), color);
+    // Inter comes in a single weight. Drawn twice it looks bolder, but text is placed on whole
+    // pixels: with small letters, one more pixel looks like the name written twice.
+    let pixel = 1.0 / ui.ctx().pixels_per_point();
+    if look.font_size(TITLE_FONT) >= MIN_BOLD_PIXELS * pixel {
+        painter.galley(pos + Vec2::new(pixel, 0.0), galley.clone(), color);
+    }
     painter.galley(pos, galley, color);
 }
 

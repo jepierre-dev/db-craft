@@ -1,7 +1,9 @@
 use dbcraft_core::domain::schema::{MigrationError, MigrationReport, MigrationRequest, StepPhase};
+use dbcraft_core::services::MigrationGuard;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Error, IsolationLevel, Transaction};
 
+use crate::catalog_race::{changing, ReadError};
 use crate::driver::map_pg_err;
 use crate::schema_reader::read_inside;
 
@@ -13,6 +15,7 @@ const INPUT_CHECK: &str = "pg_input_is_valid(";
 /// Dropping the future halfway undoes the transaction.
 pub(crate) async fn apply(
     client: &mut Client,
+    guard: &MigrationGuard,
     request: &MigrationRequest,
 ) -> Result<MigrationReport, MigrationError> {
     let mut run = Run {
@@ -42,6 +45,8 @@ pub(crate) async fn apply(
             let result = tx.batch_execute(&step.sql).await;
             result.map_err(|e| run.failed(Some(i), e))?;
         }
+        let still_allowed = guard.allow_changes();
+        still_allowed.map_err(|reason| run.failure(None, reason))?;
         tx.commit().await.map_err(|e| run.commit_failed(e))?;
         let steps = request.plan.steps_in(StepPhase::Transaction);
         run.done_outside
@@ -90,9 +95,15 @@ impl Run<'_> {
     /// With the tables already locked, confirms that the database is the expected one and that
     /// its rows allow the change.
     async fn verify(&mut self, tx: &Transaction<'_>) -> Result<(), MigrationError> {
-        let mut current = read_inside(tx.client())
-            .await
-            .map_err(|e| self.failed(None, e))?;
+        let current = read_inside(tx.client()).await;
+        let mut current = current.map_err(|error| match error {
+            // As far as anyone can tell, it is no longer the schema of the plan.
+            ReadError::Changing(detail) if self.done_outside.is_empty() => {
+                MigrationError::Conflict(vec![changing(&detail)])
+            }
+            ReadError::Changing(detail) => self.failure(None, changing(&detail)),
+            ReadError::Other(error) => self.failed(None, error),
+        })?;
         if !self.done_outside.is_empty() {
             // The values added before the transaction are already there.
             current.enums.clone_from(&self.request.expected.enums);

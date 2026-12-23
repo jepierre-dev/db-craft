@@ -17,22 +17,36 @@ impl MigrationPolicy {
         }
     }
 
-    pub fn authorize(
-        &self,
-        request: &MigrationRequest,
-        tx_state: TxState,
-    ) -> Result<(), MigrationError> {
-        let reject = |reason: String| Err(MigrationError::Rejected(reason));
+    /// Forbids whatever any of the two forbids.
+    pub(crate) fn stricter(self, other: Self) -> Self {
+        Self {
+            is_production: self.is_production || other.is_production,
+            is_read_only: self.is_read_only || other.is_read_only,
+        }
+    }
+
+    /// Fails with the reason if this connection cannot change its schema at all.
+    pub(crate) fn allow_changes(&self) -> Result<(), String> {
         if self.is_production {
-            return reject(
+            return Err(
                 "la conexión está marcada como producción; copia el SQL y aplícalo por el \
                  procedimiento de esa base"
                     .to_string(),
             );
         }
         if self.is_read_only {
-            return reject("la conexión es de solo lectura".to_string());
+            return Err("la conexión es de solo lectura".to_string());
         }
+        Ok(())
+    }
+
+    pub fn authorize(
+        &self,
+        request: &MigrationRequest,
+        tx_state: TxState,
+    ) -> Result<(), MigrationError> {
+        let reject = |reason: String| Err(MigrationError::Rejected(reason));
+        self.allow_changes().map_err(MigrationError::Rejected)?;
         if tx_state != TxState::Idle {
             return reject(
                 "la sesión tiene una transacción abierta; confírmala o deshazla antes".to_string(),

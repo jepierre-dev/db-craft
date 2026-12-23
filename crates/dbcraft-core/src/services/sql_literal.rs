@@ -83,7 +83,7 @@ fn pg_array_text(items: &[DbValue]) -> String {
 }
 
 /// Accepts `[+-]digits[.digits][e[+-]digits]` and nothing else.
-fn is_plain_number(s: &str) -> bool {
+pub(crate) fn is_plain_number(s: &str) -> bool {
     let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
     let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
         Some((m, e)) => (m, Some(e.strip_prefix(['+', '-']).unwrap_or(e))),
