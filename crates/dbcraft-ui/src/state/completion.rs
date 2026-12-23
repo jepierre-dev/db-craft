@@ -1,3 +1,6 @@
+mod keys;
+mod words;
+
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -5,10 +8,10 @@ use dbcraft_complete::{Completions, Proposal};
 use egui::Rect;
 use uuid::Uuid;
 
+use words::{is_before_a_name, opens_a_string, word_start};
+
 /// Pause that tells typing a word from having something to look at.
 const PAUSE: Duration = Duration::from_millis(50);
-/// After these, a space is followed by a name.
-const BEFORE_A_NAME: [&str; 6] = ["FROM", "JOIN", "ON", "UPDATE", "INTO", "SET"];
 pub const VISIBLE_ROWS: usize = 10;
 
 /// Text box that completes what is written in it, by the tab it belongs to.
@@ -145,6 +148,13 @@ impl CompletionState {
 
     pub fn is_open(&self) -> bool {
         self.list.is_some()
+    }
+
+    /// The list on screen is that of the text as it is now.
+    #[cfg(test)]
+    pub fn is_up_to_date(&self) -> bool {
+        let list = self.list.as_ref();
+        list.is_some_and(|l| self.current == Some(l.place))
     }
 
     pub fn place(&self) -> Option<Place> {
@@ -300,94 +310,6 @@ impl CompletionState {
         });
         !was_open
     }
-
-    /// `after_text` if something else was typed before it in the same frame.
-    pub fn press(&mut self, key: ListKey, after_text: bool) -> Outcome {
-        let Some(list) = &mut self.list else {
-            return Outcome::Pass;
-        };
-        match key {
-            ListKey::Move(by) => {
-                let last = list.found.items.len() - 1;
-                list.selected = Some(match list.selected {
-                    Some(at) => at.saturating_add_signed(by).min(last),
-                    None if by > 0 => 0,
-                    None => last,
-                });
-                list.chosen = true;
-                list.reveal = true;
-                Outcome::Taken
-            }
-            ListKey::Escape => {
-                self.close();
-                self.muted = self.current.map(|p| (p.field, self.word));
-                Outcome::Taken
-            }
-            ListKey::Enter if list.selected.is_none() => Outcome::Pass,
-            ListKey::Tab | ListKey::Enter => {
-                if !after_text && self.current == Some(list.place) {
-                    return self.accept(key);
-                }
-                let seen = list.selected_insert().map(str::to_string);
-                self.held = Some(Held { key, seen });
-                Outcome::Taken
-            }
-        }
-    }
-
-    fn accept(&mut self, key: ListKey) -> Outcome {
-        let Some(list) = self.list.take() else {
-            return Outcome::Pass;
-        };
-        self.close();
-        let at = list.selected.unwrap_or(0);
-        // The word was already complete, so `Enter` means a new line.
-        let is_written = list.found.items[at].insert == list.written;
-        if key == ListKey::Enter && is_written {
-            return Outcome::Pass;
-        }
-        self.accepted_at(&list, at)
-            .map_or(Outcome::Taken, Outcome::Accept)
-    }
-
-    fn accepted_at(&mut self, list: &List, at: usize) -> Option<Accepted> {
-        let proposal = list.found.items.get(at)?.clone();
-        self.accepted = Some(proposal.insert.ends_with('.'));
-        Some(Accepted {
-            replace: list.found.replace.clone(),
-            proposal,
-        })
-    }
-
-    /// The user has clicked on a row. Nothing if the list is of another text.
-    pub fn click(&mut self, row: usize) -> Option<Accepted> {
-        let list = self.list.take_if(|l| self.current == Some(l.place))?;
-        self.close();
-        self.accepted_at(&list, row)
-    }
-
-    /// Whether a key is waiting and there is no answer on its way any more.
-    pub fn release(&mut self) -> Option<(ListKey, Outcome)> {
-        if self.wanted.is_some() || self.sent.is_some() {
-            return None;
-        }
-        let held = self.held.take()?;
-        let list = self.list.as_ref();
-        // `Enter` only accepts what the user was looking at when pressing it.
-        let is_the_same = list.is_some_and(|l| l.selected_insert() == held.seen.as_deref());
-        if list.is_none() || (held.key == ListKey::Enter && !is_the_same) {
-            self.close();
-            return Some((held.key, Outcome::Pass));
-        }
-        Some((held.key, self.accept(held.key)))
-    }
-
-    /// Something else was typed while a key was waiting, so its turn has passed.
-    pub fn give_up_waiting(&mut self) -> Option<ListKey> {
-        let held = self.held.take()?;
-        self.close();
-        Some(held.key)
-    }
 }
 
 impl List {
@@ -397,28 +319,5 @@ impl List {
     }
 }
 
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-fn word_start(before: &str) -> usize {
-    before.trim_end_matches(is_word).len()
-}
-
-fn is_before_a_name(before: &str) -> bool {
-    let before = before.trim_end();
-    let word = &before[word_start(before)..];
-    BEFORE_A_NAME.iter().any(|k| word.eq_ignore_ascii_case(k))
-}
-
-/// The quote just typed opens a string: the pair that comes with it is ahead, or what is behind
-/// cannot be the content of one.
-fn opens_a_string(before: &str, after: &str) -> bool {
-    let behind = before.strip_suffix('\'').unwrap_or(before);
-    let behind = behind.chars().next_back();
-    after.starts_with('\'') || behind.is_none_or(|c| !is_word(c) && c != '\'')
-}
-
 #[cfg(test)]
-#[path = "completion_tests.rs"]
 mod tests;

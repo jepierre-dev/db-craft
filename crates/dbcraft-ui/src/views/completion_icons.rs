@@ -70,9 +70,14 @@ fn paint_own(painter: &Painter, rect: Rect, kind: ProposalKind, color: Color32) 
             line(&[at(-0.28, -0.28), at(0.28, -0.28)]);
             line(&[at(0.0, -0.28), at(0.0, 0.32)]);
         }
+        // Two brackets that open and close: a word of the language.
         _ => {
-            for (y, width) in [(-0.2, 0.3), (0.2, 0.12)] {
-                line(&[at(-0.3, y), at(width, y)]);
+            for side in [-1.0, 1.0] {
+                line(&[
+                    at(0.12 * side, -0.24),
+                    at(0.36 * side, 0.0),
+                    at(0.12 * side, 0.24),
+                ]);
             }
         }
     }

@@ -154,25 +154,24 @@ fn render_row(
     let icon = Rect::from_center_size(Pos2::new(rect.left() + 12.0, center), Vec2::splat(13.0));
     paint_kind(ui.painter(), icon, item.kind, p);
 
+    // The name goes first: the detail takes what it leaves, and at least a third.
     let left = rect.left() + INDENT - 4.0;
-    let mut right = rect.right() - 8.0;
-    if !item.detail.is_empty() {
-        let room = rect.width() * 0.5;
-        let detail = theme::elided(ui, &item.detail, DETAIL, p.text_secondary, room);
-        right -= detail.size().x;
-        let at = Pos2::new(right, center - detail.size().y * 0.5);
-        ui.painter().galley(at, detail, p.text_secondary);
-        right -= 12.0;
-    }
-    let label = theme::elided(
-        ui,
-        &item.label,
-        LABEL,
-        p.text_primary,
-        (right - left).max(20.0),
-    );
+    let right = rect.right() - 8.0;
+    let total = right - left - 12.0;
+    let room = if item.detail.is_empty() {
+        total
+    } else {
+        total * 2.0 / 3.0
+    };
+    let label = theme::elided(ui, &item.label, LABEL, p.text_primary, room);
+    let room = total - label.size().x;
     let at = Pos2::new(left, center - label.size().y * 0.5);
     ui.painter().galley(at, label, p.text_primary);
+    if !item.detail.is_empty() {
+        let detail = theme::elided(ui, &item.detail, DETAIL, p.text_secondary, room);
+        let at = Pos2::new(right - detail.size().x, center - detail.size().y * 0.5);
+        ui.painter().galley(at, detail, p.text_secondary);
+    }
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
@@ -221,6 +220,9 @@ fn render_notice(ui: &mut egui::Ui, p: &Palette, notice: &SchemaNotice, connecte
     let Some(retry) = retry.filter(|_| connected) else {
         return false;
     };
+    // As tall as the text next to it, or it hangs lower.
+    ui.spacing_mut().interact_size.y = 0.0;
+    ui.spacing_mut().button_padding = Vec2::ZERO;
     let link = egui::Button::new(RichText::new(retry).size(11.5).color(p.accent_fg)).frame(false);
     ui.add(link).clicked()
 }

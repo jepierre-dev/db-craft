@@ -1,8 +1,8 @@
 //! The completion as the user meets it: real frames and keys, background work and SQLite.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use dbcraft_core::{ObjectKind, ObjectPath};
+use dbcraft_core::{ConnectionConfig, ObjectKind, ObjectPath};
 use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Pos2};
 
 use super::tests::Harness;
@@ -344,4 +344,113 @@ fn it_goes_on_with_the_last_schema_after_disconnecting() {
     let id = h.app.schema_watch.as_ref().unwrap().connection;
     h.app.delete_connection_now(id);
     assert!(h.app.schema_watch.is_none());
+}
+
+#[test]
+#[ignore = "needs DBCRAFT_TEST_PG_URL"]
+fn postgres_proposes_from_the_search_path_of_each_console() {
+    let mut h = Harness::in_memory();
+    let mut config = ConnectionConfig::postgres("live", "", 0, "", "", None);
+    config.url = Some(std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL"));
+    config.move_url_password_to_secret();
+    h.app.connect_to_saved(config);
+    h.wait_for("conexión", |app| app.active_connection.is_some());
+    let run = |h: &mut Harness, sql: &str| {
+        h.write(sql);
+        let id = h.app.active_tab().unwrap().id;
+        h.app.start_statements(id, vec![sql.to_string()], None);
+        h.wait_for(sql, |app| !app.active_tab().unwrap().is_running());
+        assert_eq!(h.app.active_tab().unwrap().last_error, None, "{sql}");
+    };
+    let what_it_inserts = |h: &mut Harness| {
+        h.settle();
+        h.write("SELECT * FROM dbcraft_ui_th");
+        h.key(CTRL, Key::Space);
+        h.wait_for_list();
+        let items = &h.app.completion.list.as_ref().unwrap().found.items;
+        items[0].insert.clone()
+    };
+    run(&mut h, "DROP SCHEMA IF EXISTS dbcraft_test_ui CASCADE");
+    run(&mut h, "CREATE SCHEMA dbcraft_test_ui");
+    run(
+        &mut h,
+        "CREATE TABLE dbcraft_test_ui.dbcraft_ui_things (id int)",
+    );
+    h.wait_for("esquema", |app| {
+        let index = app.schema_watch.as_ref().unwrap().schema.slot.get();
+        let mut tables = index.model().tables.iter();
+        tables.any(|t| t.name.name == "dbcraft_ui_things")
+    });
+    let qualified = "dbcraft_test_ui.dbcraft_ui_things";
+    assert_eq!(what_it_inserts(&mut h), qualified);
+    run(&mut h, "BEGIN");
+    run(&mut h, "SET LOCAL search_path = dbcraft_test_ui");
+    assert_eq!(what_it_inserts(&mut h), "dbcraft_ui_things");
+    h.app.open_new_tab();
+    assert_eq!(what_it_inserts(&mut h), qualified, "another session");
+    h.app.activate_tab(0);
+    run(&mut h, "ROLLBACK");
+    assert_eq!(what_it_inserts(&mut h), qualified);
+    run(&mut h, "DROP SCHEMA dbcraft_test_ui CASCADE");
+}
+
+/// Time that writing takes from the interface with the suggestions off and on, for decisions and
+/// not for CI: `cargo test --release -p dbcraft-ui cost_per_letter -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement"]
+fn cost_per_letter() {
+    let letters = 16;
+    let ms = |times: &mut Vec<Duration>| {
+        times.sort();
+        let at = |p: usize| times[(times.len() - 1) * p / 100].as_secs_f64() * 1000.0;
+        format!("{:.2} / {:.2}", at(50), at(95))
+    };
+    println!("p50 / p95 en ms, {letters} letras a ritmo de persona");
+    println!(
+        "| KB | Sugerencias | Cuadro de la letra | Peor cuadro siguiente | Hasta ver la lista |"
+    );
+    println!("|---|---|---|---|---|");
+    for kb in [2, 28, 90, 284, 1_400] {
+        let mut h = shop();
+        let line = "SELECT id, total FROM orders WHERE total > 10 -- importe\nORDER BY id;\n";
+        let filler = line.repeat(kb * 1024 / 2 / line.len());
+        for automatic in [false, true] {
+            h.app.completion.automatic = automatic;
+            let (mut typing, mut after, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+            for i in 0..letters {
+                if i % 4 == 0 {
+                    h.write(&format!("{filler}SELECT * FROM ;\n{filler}"));
+                    let at = filler.len() + "SELECT * FROM ".len();
+                    h.app.select_in_active_tab(at..at);
+                    h.frame(Vec::new(), NONE);
+                }
+                let letter = ["o", "r", "d", "e"][i % 4];
+                let start = Instant::now();
+                h.frame(vec![Event::Text(letter.into())], NONE);
+                typing.push(start.elapsed());
+                let (mut worst, mut shown) = (Duration::ZERO, None);
+                assert!(start.elapsed().as_secs() < 20);
+                let typed = Instant::now();
+                while typed.elapsed() < Duration::from_millis(130) || shown.is_none() == automatic {
+                    let frame = Instant::now();
+                    h.frame(Vec::new(), NONE);
+                    worst = worst.max(frame.elapsed());
+                    if shown.is_none() && h.app.completion.is_up_to_date() {
+                        shown = Some(start.elapsed());
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                after.push(worst);
+                seen.extend(shown);
+            }
+            let name = if automatic { "sí" } else { "no" };
+            let seen = if automatic {
+                ms(&mut seen)
+            } else {
+                "—".into()
+            };
+            let (typing, after) = (ms(&mut typing), ms(&mut after));
+            println!("| {kb} | {name} | {typing} | {after} | {seen} |");
+        }
+    }
 }

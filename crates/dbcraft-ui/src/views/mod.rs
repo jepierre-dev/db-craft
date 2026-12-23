@@ -1,5 +1,6 @@
 pub mod cell_inspector;
 pub mod command_palette;
+mod completion_events;
 pub mod completion_field;
 mod completion_icons;
 pub mod completion_popup;
