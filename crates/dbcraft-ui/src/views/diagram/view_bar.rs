@@ -53,12 +53,6 @@ fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) 
         if theme::ghost_button(ui, p, "Cancelar", None, true).clicked() {
             request = Some(Request::CancelRead);
         }
-        let text = match diagram.read_at {
-            Some(at) => format!("Leído {}, comprobando...", ago(at.elapsed())),
-            None => "Leyendo...".to_string(),
-        };
-        ui.label(RichText::new(text).color(p.text_muted).size(12.0));
-        ui.add(egui::Spinner::new().size(14.0));
     } else if diagram.connection.is_some() {
         let ready = can_refresh && diagram.reading.is_none();
         let icon = Some((Icon::Refresh, p.text_secondary));
@@ -70,14 +64,6 @@ fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) 
         let refresh = theme::ghost_button(ui, p, "Actualizar", icon, ready).on_hover_text(tip);
         if refresh.clicked() {
             request = Some(Request::Refresh);
-        }
-        if diagram.has_late_read() {
-            let text = "La base cambió: se actualizará cuando termines";
-            ui.label(RichText::new(text).color(p.warning).size(12.0));
-        } else if let Some(at) = diagram.read_at {
-            let text = format!("Leído {}", ago(at.elapsed()));
-            ui.label(RichText::new(text).color(p.text_muted).size(12.0));
-            ui.ctx().request_repaint_after(MINUTE);
         }
     }
     if diagram.editing.is_none() && diagram.connection.is_some() {
@@ -103,7 +89,34 @@ fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) 
             request = Some(Request::ToggleMinimap);
         }
     }
+    age(diagram, ui, p);
     request
+}
+
+/// How fresh the drawing is. It goes after the buttons, so that they stay where they are when
+/// the text changes.
+fn age(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
+    if diagram.source.is_none() || diagram.connection.is_none() {
+        return;
+    }
+    let read = diagram.read_at.map(|at| ago(at.elapsed()));
+    let is_checking = diagram.reading.is_some();
+    let (text, color) = match read {
+        _ if diagram.has_late_read() => (
+            "La base cambió: se actualizará cuando termines".to_string(),
+            p.warning,
+        ),
+        Some(age) if is_checking => (format!("Leído {age}, comprobando..."), p.text_muted),
+        Some(age) => (format!("Leído {age}"), p.text_muted),
+        None if is_checking => ("Leyendo...".to_string(), p.text_muted),
+        None => return,
+    };
+    ui.add_space(4.0);
+    ui.label(RichText::new(text).color(color).size(12.0));
+    if is_checking {
+        ui.add(egui::Spinner::new().size(14.0));
+    }
+    ui.ctx().request_repaint_after(MINUTE);
 }
 
 fn view_menu(diagram: &DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request> {
