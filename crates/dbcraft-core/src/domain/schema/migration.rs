@@ -219,6 +219,19 @@ pub enum MigrationError {
     },
 }
 
+impl MigrationError {
+    /// Whether it failed because somebody else holds the database, or the session itself has a
+    /// transaction open. Drivers give the reason as text, and their tests check that it is
+    /// recognized here.
+    pub fn is_in_use(&self) -> bool {
+        match self {
+            Self::Failed { reason, .. } => reason.contains("no la soltó"),
+            Self::Rejected(reason) => reason.contains("transacción abierta"),
+            Self::Conflict(_) | Self::Data(_) => false,
+        }
+    }
+}
+
 fn problem_list(problems: &[DataProblem]) -> String {
     let messages: Vec<&str> = problems.iter().map(|p| p.message.as_str()).collect();
     messages.join("; ")
