@@ -3,7 +3,7 @@ use dbcraft_core::EngineKind;
 use dbcraft_design::{free_name, Edit, Status};
 use egui::{Margin, RichText, TextEdit, Ui};
 
-use super::field::{Changes, TextField};
+use super::field::{take_ending_key, Changes, TextField};
 use super::table::problem_text;
 use super::{disclosure, mark, muted, section};
 use crate::state::{Draft, Editing, Field, LeftOut};
@@ -23,6 +23,9 @@ pub fn render(
     let hint = "Selecciona una tabla para cambiarla. Nada llega a la base de datos hasta que \
                 revises el plan y lo apliques.";
     ui.label(muted(p, hint));
+    let keys = "Con el teclado: flechas para elegir una tabla, Intro para editarla, Insert para \
+                añadir, Supr para eliminar, Alt y flechas para moverla y Ctrl+Intro para revisar.";
+    ui.label(muted(p, keys));
 
     section(ui, p, "Tablas con cambios");
     let design = &editing.design;
@@ -151,9 +154,9 @@ fn values(
             .desired_width(f32::INFINITY),
     );
     changes.draft_seen |= had_draft;
+    let cancelled = response.lost_focus() && take_ending_key(ui);
     if response.lost_focus() && had_draft {
         editing.draft = None;
-        let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if !cancelled && text != current {
             changes.edits.push(Draft { field, text }.into_edit());
         }

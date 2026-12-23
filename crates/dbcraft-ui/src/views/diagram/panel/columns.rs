@@ -9,8 +9,16 @@ use super::{disclosure, mark, muted, section};
 use crate::state::{Editing, Field};
 use crate::theme::{self, icons, Icon, Palette};
 
-const NAME: f32 = 112.0;
-const TYPE: f32 = 106.0;
+/// Everything in a row but the name and the type.
+const FIXED: f32 = 108.0;
+
+/// Room for the name and for the type. The type gets more of what is left over: names are cut
+/// less often.
+fn widths(available: f32) -> (f32, f32) {
+    let both = (available - FIXED).max(200.0);
+    let name = both.min(218.0) * 0.51 + (both - 218.0).max(0.0) * 0.4;
+    (name, both - name)
+}
 
 /// Returns whether the user wants another column.
 pub fn render(
@@ -21,8 +29,9 @@ pub fn render(
     changes: &mut Changes,
 ) -> bool {
     section(ui, p, "Columnas");
+    let (name, kind) = widths(ui.available_width());
     ui.horizontal(|ui| {
-        for (text, width) in [("", 10.0), ("PK", 22.0), ("Nombre", NAME), ("Tipo", TYPE)] {
+        for (text, width) in [("", 10.0), ("PK", 22.0), ("Nombre", name), ("Tipo", kind)] {
             let size = Vec2::new(width, 14.0);
             ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
                 ui.set_width(width);
@@ -64,6 +73,7 @@ fn row(
     changes: &mut Changes,
 ) {
     let is_open = editing.column.as_ref() == Some(&column.id);
+    let (name, kind) = widths(ui.available_width());
     ui.horizontal(|ui| {
         mark(ui, p, editing.design.status(&column.id));
         key_toggle(ui, p, table, column, changes);
@@ -71,7 +81,7 @@ fn row(
             field: Field::ColumnName(column.id.clone()),
             current: &column.name,
             hint: "nombre",
-            width: NAME,
+            width: name,
             monospace: false,
             enabled: true,
         }
@@ -80,12 +90,11 @@ fn row(
             field: Field::ColumnType(column.id.clone()),
             current: &column.column_type.native,
             hint: "sin tipo",
-            width: TYPE,
+            width: kind,
             monospace: true,
             enabled: column.generated.is_none(),
         }
-        .show(ui, p, editing, changes)
-        .on_hover_text(&column.column_type.native);
+        .show(ui, p, editing, changes);
         let mut nullable = column.nullable;
         let check = theme::checkbox(ui, p, &mut nullable, "")
             .on_hover_text(format!("«{}» admite NULL", column.name));

@@ -1,4 +1,3 @@
-use dbcraft_diagram::Point;
 use egui::{Margin, RichText, Ui};
 
 use super::Request;
@@ -36,9 +35,7 @@ fn tools(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) {
     let new = theme::ghost_button(ui, p, "Nueva tabla", plus, can_create)
         .on_hover_text("También con el botón derecho en el punto del diagrama donde la quieras");
     if new.clicked() {
-        let middle = Point::new(diagram.canvas.x * 0.4, diagram.canvas.y * 0.3);
-        let corner = diagram.camera.to_world(middle);
-        diagram.create_table(corner);
+        super::keyboard::create_table(diagram);
     }
     let labels = diagram.editing.as_ref().map(|e| {
         let design = &e.design;
@@ -81,7 +78,7 @@ fn actions(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Reque
     } else {
         let review = ui
             .add_enabled(has_changes, theme::primary_button(p, "Revisar cambios"))
-            .on_hover_text("Muestra el SQL y sus riesgos. No aplica nada todavía.");
+            .on_hover_text("Muestra el SQL y sus riesgos. No aplica nada todavía. (Ctrl+Intro)");
         if review.clicked() {
             diagram.start_review();
         }

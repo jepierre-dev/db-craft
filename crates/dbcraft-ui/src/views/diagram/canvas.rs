@@ -6,6 +6,7 @@ use super::look::{Detail, Look};
 use super::{cards, input, linking, links, minimap, Request};
 use crate::state::{Camera, DiagramState, DiagramView, Field};
 use crate::theme::Palette;
+use crate::views::count;
 
 /// What stands out because of the selected table.
 #[derive(Default)]
@@ -62,7 +63,7 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
     let size = Point::new(rect.width(), rect.height());
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Diagrama de tablas")
+        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, description(diagram))
     });
 
     if std::mem::take(&mut diagram.fit_pending) {
@@ -120,6 +121,20 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
         show_tooltip(diagram, response, rect);
     }
     request
+}
+
+/// What a screen reader says about the canvas.
+fn description(diagram: &DiagramState) -> String {
+    let scene = diagram.scene.as_ref();
+    let table = scene.and_then(|s| s.graph().tables.get(diagram.selected?));
+    match table {
+        Some(table) => format!(
+            "Diagrama de tablas. Seleccionada: {}, con {}",
+            table.name,
+            count(table.columns.len(), "columna")
+        ),
+        None => "Diagrama de tablas. Las flechas eligen una tabla".to_string(),
+    }
 }
 
 fn context_menu(diagram: &mut DiagramState, response: &egui::Response) -> Option<Request> {

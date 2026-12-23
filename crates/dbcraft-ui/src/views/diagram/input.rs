@@ -1,11 +1,9 @@
-use dbcraft_design::Edit;
 use dbcraft_diagram::Point;
-use egui::{CursorIcon, Key, Modifiers, PointerButton, Rect, Response, Ui};
+use egui::{CursorIcon, PointerButton, Rect, Response, Ui};
 
+use super::keyboard;
 use super::linking::{handle_at, row_at};
 use crate::state::{Camera, DiagramState, Drag, Field};
-
-const KEY_ZOOM: f32 = 1.25;
 
 /// Wheel moves, `Ctrl` + wheel or a pinch zooms, dragging moves a table or the canvas. Returns
 /// the table that was just dropped in another place.
@@ -97,6 +95,9 @@ pub fn handle(
         }
         diagram.drag = None;
         dropped = diagram.moved.take();
+        if let (Some(table), Some(scene)) = (dropped, &mut diagram.scene) {
+            scene.settle(table);
+        }
     }
 
     if response.clicked() || response.double_clicked() {
@@ -124,7 +125,7 @@ pub fn handle(
         diagram.menu_row = diagram.scene.as_ref().and_then(|s| row_at(s, at));
     }
 
-    handle_keys(diagram, ui, response, size);
+    dropped = keyboard::handle(diagram, ui, response, size).or(dropped);
     set_cursor(diagram, ui, response, table_at);
     dropped
 }
@@ -144,54 +145,6 @@ fn select_part(diagram: &mut DiagramState, point: Option<Point>, rename: bool) {
         editing.column = column.or(editing.column.take());
         if rename {
             editing.focus = field;
-        }
-    }
-}
-
-fn handle_keys(diagram: &mut DiagramState, ui: &Ui, response: &Response, size: Point) {
-    // With nothing focused the keyboard belongs to the diagram, unless a dialog is open.
-    let focused = ui.memory(|m| m.focused());
-    let on_top = ui.memory(|m| m.top_modal_layer().is_none());
-    if !on_top || focused.is_some_and(|id| id != response.id) {
-        return;
-    }
-    let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-    let center = Point::new(size.x * 0.5, size.y * 0.5);
-    let zoom_in = pressed(Key::Plus) || pressed(Key::Equals);
-    if zoom_in {
-        diagram.camera.zoom_at(center, KEY_ZOOM);
-    }
-    if pressed(Key::Minus) {
-        diagram.camera.zoom_at(center, 1.0 / KEY_ZOOM);
-    }
-    if pressed(Key::Num0) {
-        fit(diagram, size, ui.input(|i| i.time));
-    }
-    if pressed(Key::Escape) {
-        diagram.selected = None;
-    }
-    if diagram.editing.is_some() {
-        editing_keys(diagram, ui);
-    }
-}
-
-fn editing_keys(diagram: &mut DiagramState, ui: &Ui) {
-    let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
-    let shifted = Modifiers::COMMAND | Modifiers::SHIFT;
-    if pressed(shifted, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
-        diagram.redo();
-    } else if pressed(Modifiers::COMMAND, Key::Z) {
-        diagram.undo();
-    }
-    let selected = diagram.selected.filter(|&t| !diagram.is_removed(t));
-    let table = selected.and_then(|t| diagram.drawn_table(t));
-    if let Some(table) = table.map(|t| t.id.clone()) {
-        if pressed(Modifiers::NONE, Key::F2) {
-            diagram.focus_field(Field::TableName(table));
-        } else if pressed(Modifiers::NONE, Key::Delete) {
-            diagram.edit(&Edit::DropTable(table));
-        } else if pressed(Modifiers::NONE, Key::Insert) {
-            diagram.add_column(&table);
         }
     }
 }

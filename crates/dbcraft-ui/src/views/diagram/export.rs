@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use dbcraft_diagram::{to_mermaid, to_svg, SvgTheme};
+use dbcraft_diagram::{to_mermaid, to_svg, DiagramScene, SvgTheme};
 use egui::Color32;
 
 use crate::app::DbCraftApp;
@@ -8,21 +8,31 @@ use crate::runtime::UiCommand;
 use crate::theme::Palette;
 
 pub fn save_svg(app: &DbCraftApp, p: &Palette) {
-    if let Some(scene) = app.diagram.as_ref().and_then(|d| d.scene.as_ref()) {
-        save(app, "svg", "SVG", to_svg(scene, &svg_theme(p)));
+    if let Some(scene) = drawing(app) {
+        save(app, "svg", "SVG", to_svg(&scene, &svg_theme(p)));
     }
 }
 
 pub fn save_mermaid(app: &DbCraftApp) {
-    if let Some(scene) = app.diagram.as_ref().and_then(|d| d.scene.as_ref()) {
+    if let Some(scene) = drawing(app) {
         save(app, "mmd", "Mermaid", to_mermaid(scene.graph()));
     }
 }
 
 pub fn copy_mermaid(app: &DbCraftApp, ctx: &egui::Context) {
-    if let Some(scene) = app.diagram.as_ref().and_then(|d| d.scene.as_ref()) {
+    if let Some(scene) = drawing(app) {
         ctx.copy_text(to_mermaid(scene.graph()));
     }
+}
+
+/// While editing, the database as it would be: what goes away is not part of it.
+fn drawing(app: &DbCraftApp) -> Option<DiagramScene> {
+    let diagram = app.diagram.as_ref()?;
+    let scene = diagram.scene.as_ref()?;
+    Some(match diagram.has_unapplied_changes() {
+        true => scene.without_removed(),
+        false => scene.clone(),
+    })
 }
 
 pub fn save_script(app: &DbCraftApp) {

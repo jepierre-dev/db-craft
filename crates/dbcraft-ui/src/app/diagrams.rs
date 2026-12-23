@@ -9,6 +9,7 @@ use crate::state::{DiagramSource, DiagramState, DiagramView, Level, RefreshPromp
 use crate::views::database_label;
 
 const MINIMAP: &str = "diagram_minimap";
+const PANEL: &str = "diagram_panel_width";
 
 impl DbCraftApp {
     /// Reads the active connection and shows part of it, in place of the previous diagram.
@@ -39,6 +40,11 @@ impl DbCraftApp {
         let remembered = self.store.as_ref().map(|s| s.get_setting(MINIMAP));
         let hidden = matches!(remembered, Some(Ok(Some(value))) if value == "false");
         diagram.minimap = !hidden;
+        let width = self.store.as_ref().map(|s| s.get_setting(PANEL));
+        if let Some(Ok(Some(width))) = width {
+            let width = width.parse().ok().filter(|w: &f32| w.is_finite());
+            diagram.panel_width = width.unwrap_or(diagram.panel_width);
+        }
         diagram
     }
 
@@ -218,6 +224,12 @@ impl DbCraftApp {
             diagram.minimap = !diagram.minimap;
             let shown = diagram.minimap.to_string();
             self.remember(MINIMAP, &shown);
+        }
+    }
+
+    pub(crate) fn remember_diagram_panel(&mut self) {
+        if let Some(diagram) = &self.diagram {
+            self.remember(PANEL, &diagram.panel_width.round().to_string());
         }
     }
 

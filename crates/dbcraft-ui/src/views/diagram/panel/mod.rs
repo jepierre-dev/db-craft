@@ -5,8 +5,10 @@ mod columns;
 mod field;
 mod keys;
 mod overview;
+mod resize;
 mod table;
 
+pub use resize::{resize, width};
 pub use table::problem_text;
 
 use egui::{Margin, Rect, RichText, Ui, UiBuilder};
@@ -15,14 +17,11 @@ use crate::state::DiagramState;
 use crate::theme::{self, Palette};
 use field::Changes;
 
-pub const WIDTH: f32 = 350.0;
 const MARGIN: i8 = 12;
 
 pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) {
     let mut changes = Changes::default();
     ui.painter().rect_filled(rect, 0.0, p.bg_panel);
-    let line = egui::Stroke::new(1.0_f32, p.border_subtle);
-    ui.painter().vline(rect.left(), rect.y_range(), line);
 
     let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("design_panel"));
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -45,7 +44,7 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
             egui::Frame::new()
                 .inner_margin(Margin::same(MARGIN))
                 .show(ui, |ui| {
-                    ui.set_width(WIDTH - 2.0 * f32::from(MARGIN));
+                    ui.set_width(rect.width() - 2.0 * f32::from(MARGIN));
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
                     notice(editing, ui, p);
                     match &table {

@@ -9,16 +9,20 @@ use crate::state::{Camera, DiagramSource};
 use crate::theme::ThemeMode;
 
 /// The view in a window without a screen.
-struct Window {
-    ctx: egui::Context,
-    diagram: DiagramState,
-    size: Vec2,
-    time: f64,
-    requests: Vec<Request>,
+pub struct Window {
+    pub ctx: egui::Context,
+    pub diagram: DiagramState,
+    pub size: Vec2,
+    pub time: f64,
+    pub requests: Vec<Request>,
 }
 
 impl Window {
     fn new(graph: DiagramGraph, size: Vec2) -> Self {
+        Self::showing(DiagramSource::from_graph(graph), size)
+    }
+
+    pub fn showing(source: DiagramSource, size: Vec2) -> Self {
         let ctx = egui::Context::default();
         theme::fonts::install_fonts(&ctx);
         theme::apply_theme(&ctx, ThemeMode::Dark);
@@ -27,7 +31,7 @@ impl Window {
             let _ = sender.send(());
         });
         let mut diagram = DiagramState::new("Prueba", DiagramView::All, wake);
-        diagram.receive(DiagramSource::from_graph(graph));
+        diagram.receive(source);
         diagram.draw(Vec::new(), true);
         receiver.recv().unwrap();
         let mut window = Self {
@@ -43,7 +47,7 @@ impl Window {
         window
     }
 
-    fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+    pub fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
         let input = RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -67,7 +71,7 @@ impl Window {
         })
     }
 
-    fn drag(&mut self, from: Pos2, to: Pos2) {
+    pub fn drag(&mut self, from: Pos2, to: Pos2) {
         self.drag_with(PointerButton::Primary, from, to);
     }
 
@@ -85,7 +89,7 @@ impl Window {
         self.frame(vec![button(to, false)]);
     }
 
-    fn table(&self, index: usize) -> dbcraft_diagram::Rect {
+    pub fn table(&self, index: usize) -> dbcraft_diagram::Rect {
         self.diagram.scene.as_ref().unwrap().table_rects()[index]
     }
 
@@ -175,7 +179,7 @@ fn the_search_never_covers_the_buttons() {
 }
 
 /// Texts on the screen.
-fn texts(window: &mut Window) -> Vec<String> {
+pub fn texts(window: &mut Window) -> Vec<String> {
     let output = window.frame(Vec::new());
     let texts = output.shapes.iter().filter_map(|s| match &s.shape {
         egui::Shape::Text(t) => Some(t.galley.text().to_string()),

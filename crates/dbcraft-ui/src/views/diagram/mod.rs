@@ -5,6 +5,7 @@ mod cards;
 mod edit_bar;
 mod export;
 mod input;
+mod keyboard;
 mod linking;
 mod links;
 mod look;
@@ -37,6 +38,8 @@ enum Request {
     Refresh,
     CancelRead,
     ToggleMinimap,
+    /// The panel has the width that the user wants.
+    PanelResized,
     /// A table was dropped in another place.
     Moved(usize),
     StartEditing,
@@ -68,6 +71,8 @@ pub fn handle_shortcuts(app: &mut DbCraftApp, ctx: &egui::Context) {
     } else if pressed(egui::Key::Tab) {
         diagram.visible = false;
         app.focus_editor = true;
+    } else {
+        keyboard::handle_page(diagram, ctx);
     }
 }
 
@@ -87,6 +92,7 @@ pub fn render_diagram_view(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette)
         Some(Request::Rearrange) => app.rearrange_diagram(),
         Some(Request::Refresh) => app.refresh_diagram(),
         Some(Request::CancelRead) => app.abandon_diagram_read(),
+        Some(Request::PanelResized) => app.remember_diagram_panel(),
         Some(Request::ToggleMinimap) => app.toggle_minimap(),
         Some(Request::Moved(table)) => app.save_diagram_position(table),
         Some(Request::SaveSvg) => export::save_svg(app, p),
@@ -123,10 +129,14 @@ fn render(
         return review::render(editing, ui, p, rect, target).or(request);
     }
     if diagram.editing.is_some() && diagram.scene.is_some() {
-        let mut side = rect;
-        side.min.x = (rect.right() - panel::WIDTH).max(rect.left());
+        let (whole, mut side) = (rect, rect);
+        let width = panel::width(diagram, rect);
+        side.min.x = (rect.right() - width).max(rect.left());
         rect.max.x = side.left();
         panel::render(diagram, ui, p, side);
+        if panel::resize(diagram, ui, p, whole) {
+            request = Some(Request::PanelResized);
+        }
         ui.set_max_width(rect.width());
     }
     diagram.canvas = dbcraft_diagram::Point::new(rect.width(), rect.height());
@@ -136,5 +146,7 @@ fn render(
     request
 }
 
+#[cfg(test)]
+mod editing_tests;
 #[cfg(test)]
 mod tests;

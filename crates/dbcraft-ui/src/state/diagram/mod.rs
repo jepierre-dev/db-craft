@@ -106,6 +106,8 @@ pub struct DiagramState {
     /// Table moved by the current drag.
     pub moved: Option<usize>,
     pub minimap: bool,
+    /// Width of the panel to edit.
+    pub panel_width: f32,
     pub search: String,
     pub search_open: bool,
     pub search_index: usize,
@@ -150,6 +152,7 @@ impl DiagramState {
             canvas: Point::default(),
             moved: None,
             minimap: true,
+            panel_width: PANEL_WIDTH,
             search: String::new(),
             search_open: false,
             search_index: 0,
@@ -326,6 +329,38 @@ impl DiagramState {
         self.flight.is_some()
     }
 
+    /// Selects the table next to the selected one towards a side, or the one in the middle.
+    pub fn select_next(&mut self, side: (f32, f32), size: Point, now: f64) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        let rects = scene.table_rects();
+        let next = match self.selected {
+            Some(table) => scene.next_table(table, side),
+            None => {
+                let middle = self.camera.visible(size).center();
+                let far = |r: &dbcraft_diagram::Rect| {
+                    let center = r.center();
+                    (center.x - middle.x).hypot(center.y - middle.y)
+                };
+                let closest = |a: &usize, b: &usize| far(&rects[*a]).total_cmp(&far(&rects[*b]));
+                (0..rects.len()).min_by(closest)
+            }
+        };
+        let Some(next) = next else {
+            return;
+        };
+        self.selected = Some(next);
+        // Only as much as needed, or every step would be a jump.
+        let (rect, view) = (rects[next], self.camera.visible(size));
+        let is_in_view = view.contains(rect.min) && view.contains(rect.max);
+        if !is_in_view {
+            let half = (size.y * 0.5 - camera::FIT_MARGIN).max(0.0) / self.camera.zoom;
+            let center = Point::new(rect.center().x, rect.center().y.min(rect.min.y + half));
+            self.fly_to(Camera::centered(center, self.camera.zoom, size), now);
+        }
+    }
+
     /// Selects a table and brings it to the middle, close enough to read it.
     pub fn go_to(&mut self, table: usize, size: Point, now: f64) {
         let scene = self.scene.as_ref();
@@ -340,6 +375,9 @@ impl DiagramState {
         self.fly_to(Camera::centered(center, zoom, size), now);
     }
 }
+
+/// Width of the panel to edit until the user chooses another.
+pub const PANEL_WIDTH: f32 = 350.0;
 
 fn covered_text(arranged: &Arranged) -> Option<String> {
     let name = |table: usize| &arranged.keys[table].name;

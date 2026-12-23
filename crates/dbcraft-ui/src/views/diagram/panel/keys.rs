@@ -10,8 +10,6 @@ use super::{disclosure, mark, muted, section};
 use crate::state::{Editing, Field};
 use crate::theme::{self, Icon, Palette};
 
-const LABEL: f32 = 232.0;
-
 /// Foreign keys, unique keys and indexes.
 pub fn render(
     editing: &mut Editing,
@@ -83,9 +81,11 @@ fn entry(editing: &mut Editing, ui: &mut Ui, p: &Palette, id: &ObjectId, label: 
     ui.horizontal(|ui| {
         mark(ui, p, editing.design.status(id));
         let font = FontId::proportional(12.5);
-        ui.allocate_ui(egui::vec2(LABEL + 40.0, 22.0), |ui| {
-            ui.set_width(LABEL + 40.0);
-            theme::elided_label(ui, label, font, p.text_primary, LABEL + 40.0);
+        // The rest is for the button that opens it.
+        let width = ui.available_width() - 28.0;
+        ui.allocate_ui(egui::vec2(width, 22.0), |ui| {
+            ui.set_width(width);
+            theme::elided_label(ui, label, font, p.text_primary, width);
         });
         if disclosure(ui, p, is_open, label) {
             editing.column = (!is_open).then(|| id.clone());
