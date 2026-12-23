@@ -2,6 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(test)]
+#[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
+mod full_speed;
 mod runtime;
 mod state;
 mod theme;

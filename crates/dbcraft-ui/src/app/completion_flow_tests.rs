@@ -442,6 +442,7 @@ fn postgres_proposes_from_the_search_path_of_each_console() {
 #[test]
 #[ignore = "measurement"]
 fn cost_per_letter() {
+    crate::full_speed::ask_for_full_speed();
     let letters = 16;
     let ms = |times: &mut Vec<Duration>| {
         times.sort();

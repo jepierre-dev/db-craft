@@ -1,3 +1,6 @@
+#[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
+mod full_speed;
+
 use std::time::Instant;
 
 use dbcraft_diagram::{
@@ -180,6 +183,7 @@ fn a_very_long_chain_does_not_overflow_the_stack() {
 #[test]
 #[ignore = "a measurement, only meaningful in release"]
 fn measure_layout() {
+    full_speed::ask_for_full_speed();
     let mut times = Vec::new();
     for _ in 0..30 {
         let graph = sample::synthetic(500, 700);

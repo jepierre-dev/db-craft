@@ -1,3 +1,6 @@
+#[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
+mod full_speed;
+
 use dbcraft_diagram::{sample, DiagramScene, Point, Rect};
 
 #[test]
@@ -133,6 +136,7 @@ fn the_arrows_lead_to_the_table_on_that_side() {
 #[test]
 #[ignore = "measurement"]
 fn measure_going_around() {
+    full_speed::ask_for_full_speed();
     for (tables, relations) in [(100, 150), (500, 700)] {
         let mut scene = DiagramScene::build(sample::synthetic(tables, relations));
         let mut worst = std::time::Duration::ZERO;

@@ -412,6 +412,7 @@ fn unreadable_consoles_are_only_discarded_after_asking() {
 #[test]
 #[ignore = "measurement"]
 fn frame_times_with_long_scripts() {
+    crate::full_speed::ask_for_full_speed();
     println!("| Líneas | KB | Cuadro en reposo | Cuadro al escribir | Triangular | Resaltar | Sentencia actual |");
     println!("|---|---|---|---|---|---|---|");
     for lines in [1_000, 2_000, 3_000, 5_000, 10_000, 50_000] {

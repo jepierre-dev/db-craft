@@ -72,6 +72,7 @@ fn time(name: &str, times: usize, mut work: impl FnMut(usize)) {
 #[test]
 #[ignore = "a measurement, only meaningful in release"]
 fn measure_editing() {
+    crate::full_speed::ask_for_full_speed();
     use dbcraft_core::domain::schema::MigrationOptions;
     use dbcraft_design::Design;
     use dbcraft_schema::{reconcile, Migration};

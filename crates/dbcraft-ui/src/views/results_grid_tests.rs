@@ -256,6 +256,7 @@ fn an_empty_result_is_harmless() {
 #[test]
 #[ignore = "measurement"]
 fn scroll_cost() {
+    crate::full_speed::ask_for_full_speed();
     for rows in [1_000, 1_000_000] {
         let mut w = Window::new(rows);
         let mut samples = Vec::new();

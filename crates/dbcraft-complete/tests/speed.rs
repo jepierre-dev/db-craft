@@ -1,6 +1,8 @@
 //! Prints how long it takes to complete with 5,000 tables and 50,000 columns:
 //! `cargo test --release -p dbcraft-complete --test speed -- --ignored --nocapture`
 mod common;
+#[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
+mod full_speed;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -214,6 +216,7 @@ fn measure(
 #[test]
 #[ignore = "only measures"]
 fn five_thousand_tables_and_a_long_file() {
+    full_speed::ask_for_full_speed();
     for engine in [EngineKind::Sqlite, EngineKind::Postgres] {
         let model = Arc::new(model(engine));
         let columns: usize = model.tables.iter().map(|t| t.columns.len()).sum();

@@ -389,6 +389,7 @@ fn postgres_names_the_console_in_the_way_whether_it_reads_or_has_a_transaction()
 #[test]
 #[ignore = "a measurement, only meaningful in release"]
 fn measure_opening_500_tables() {
+    crate::full_speed::ask_for_full_speed();
     use std::time::Instant;
     let dir = TempDir::new();
     let mut h = Harness::in_memory();

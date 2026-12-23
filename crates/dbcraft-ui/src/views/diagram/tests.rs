@@ -258,6 +258,7 @@ fn what_is_not_drawn_is_said_on_the_screen() {
 #[test]
 #[ignore = "a measurement, only meaningful in release"]
 fn measure_frame() {
+    crate::full_speed::ask_for_full_speed();
     let size = vec2(1_920.0, 1_080.0);
     let mut window = Window::new(sample::synthetic(500, 700), size);
     let bounds = window.diagram.scene.as_ref().unwrap().bounds();

@@ -5,6 +5,8 @@ use std::time::Instant;
 use dbcraft_core::{ConnectionConfig, DatabaseDriver};
 use dbcraft_sqlite::SqliteDriver;
 
+#[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
+mod full_speed;
 #[path = "../../dbcraft-schema/tests/common/speed.rs"]
 mod speed;
 
@@ -13,6 +15,7 @@ const MANY: usize = 5_000;
 #[tokio::test]
 #[ignore = "only measures"]
 async fn reads_five_thousand_tables() {
+    full_speed::ask_for_full_speed();
     let path = std::env::temp_dir().join(format!("dbcraft-speed-{}.db", std::process::id()));
     let mut config = ConnectionConfig::sqlite_memory("speed");
     config.database = path.to_string_lossy().into_owned();
