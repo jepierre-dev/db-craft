@@ -1,5 +1,6 @@
 mod connections;
 mod consoles;
+mod discard;
 pub(crate) mod editing;
 mod events;
 mod files;
@@ -9,6 +10,7 @@ mod shortcuts;
 mod tabs;
 #[cfg(test)]
 mod tests;
+pub(crate) mod undo_memory;
 mod window;
 
 use std::collections::{HashMap, HashSet};
@@ -20,8 +22,8 @@ use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
 use crate::app::consoles::Autosave;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::{
-    BottomTab, Confirmation, ConnectionForm, FindBar, Level, MessageLog, ParameterEntry,
-    ParameterPrompt, QueryTab, DEFAULT_SQL,
+    BottomTab, Confirmation, ConnectionForm, DiscardPrompt, FindBar, Level, MessageLog,
+    ParameterEntry, ParameterPrompt, QueryTab, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -79,6 +81,7 @@ pub struct DbCraftApp {
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
     pub(crate) confirmation: Option<Confirmation>,
+    pub(crate) discard_prompt: Option<DiscardPrompt>,
     pub(crate) parameter_prompt: Option<ParameterPrompt>,
     /// Last value given to each parameter. Never written to disk.
     pub(crate) parameter_memory: HashMap<String, ParameterEntry>,
@@ -205,6 +208,7 @@ impl DbCraftApp {
             structure_error: None,
             conn_form: ConnectionForm::default(),
             confirmation: None,
+            discard_prompt: None,
             parameter_prompt: None,
             parameter_memory: HashMap::new(),
             command_palette_open: false,
@@ -254,6 +258,7 @@ impl DbCraftApp {
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
         self.confirmation.is_some()
+            || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
             || self.command_palette_open
@@ -301,6 +306,7 @@ impl eframe::App for DbCraftApp {
         views::diff_modal::render_diff_modal(self, ctx);
         views::command_palette::render_command_palette(self, ctx);
         views::parameter_dialog::render_parameter_dialog(self, ctx);
+        views::discard_dialog::render_discard_dialog(self, ctx);
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         views::toasts::render_toasts(self, ctx);
         self.autosave_consoles();

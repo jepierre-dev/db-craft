@@ -5,6 +5,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use uuid::Uuid;
 
+use crate::app::undo_memory::forget_limit;
 use crate::app::DbCraftApp;
 use crate::state::line_ops::{duplicate, move_lines, toggle_comment, Direction};
 use crate::state::text_edit::{char_range, Edited};
@@ -59,6 +60,7 @@ pub fn place_cursor(ctx: &egui::Context, tab: &QueryTab) {
 /// Drops the cursor and the undo steps of an editor whose text is no longer the same.
 pub fn forget_editor(ctx: &egui::Context, tab: Uuid) {
     ctx.data_mut(|d| d.remove::<TextEditState>(editor_id(tab)));
+    forget_limit(ctx, tab);
 }
 
 fn cursor_range(sql: &str, selection: Range<usize>) -> CCursorRange {

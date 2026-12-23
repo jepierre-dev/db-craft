@@ -1,7 +1,9 @@
 pub mod autosave;
 pub mod confirm;
 pub mod connection_form;
+pub mod discard_prompt;
 pub mod find;
+pub mod large_text;
 pub mod line_ops;
 pub mod message;
 pub mod pairing;
@@ -12,6 +14,7 @@ pub mod text_edit;
 
 pub use confirm::{Confirmation, ConfirmedAction};
 pub use connection_form::{ConnectionForm, FormField};
+pub use discard_prompt::{CopyState, DiscardPrompt};
 pub use find::FindBar;
 pub use message::{Level, MessageLog};
 pub use parameter_prompt::{ParameterEntry, ParameterKind, ParameterPrompt};

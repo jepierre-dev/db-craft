@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 use super::DbCraftApp;
 use crate::app::editing::editor_id;
+use crate::state::large_text::LARGE_TEXT_BYTES;
+use crate::state::text_edit::Edited;
 use crate::state::{ParameterKind, RunScope};
 use crate::theme::sql_highlight::highlight_sql;
 
@@ -272,14 +274,102 @@ fn a_closed_console_can_be_reopened() {
     assert_eq!(h.sql(), "SELECT 'no me pierdas'");
 }
 
+#[test]
+fn a_large_text_goes_plain_but_runs_the_statement_of_the_cursor() {
+    let mut h = Harness::in_memory();
+    h.connect();
+    let filler = "SELECT 'relleno';\n".repeat(LARGE_TEXT_BYTES / 18 + 1);
+    let sql = format!("{filler}SELECT 'la del cursor';\n{filler}");
+    h.write(&sql);
+    assert!(h.app.tabs[0].large);
+    let at = filler.len() + 10;
+    h.app.select_in_active_tab(at..at);
+    h.key(Modifiers::COMMAND, Key::Enter);
+    h.wait_for("resultado", |app| app.tabs[0].last_result.is_some());
+    let expected = DbValue::Text("la del cursor".to_string());
+    assert_eq!(h.first_cell(), Some(&expected));
+
+    // Going back to a short text brings the colors back, and can be undone.
+    let edited = Edited::splice(&sql, 0..sql.len(), "SELECT 1");
+    h.app.edit_active_tab(Some(edited));
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(!h.app.tabs[0].large);
+    h.key(Modifiers::COMMAND, Key::Z);
+    assert!(h.sql() == sql && h.app.tabs[0].large);
+}
+
+#[test]
+fn undoing_across_a_change_of_limit_can_be_redone() {
+    let mut h = Harness::in_memory();
+    h.write("SELECT 1");
+    let big = "-- 0123456789\n".repeat(80_000);
+    h.app
+        .edit_active_tab(Some(Edited::splice("SELECT 1", 0..8, &big)));
+    // Several frames: each one may change the limit.
+    for _ in 0..2 {
+        h.frame(Vec::new(), Modifiers::NONE);
+    }
+    h.key(Modifiers::COMMAND, Key::Z);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert_eq!(h.sql(), "SELECT 1");
+    h.key(Modifiers::COMMAND, Key::Y);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(h.sql() == big, "redone");
+    h.key(Modifiers::COMMAND, Key::Z);
+    assert_eq!(h.sql(), "SELECT 1");
+}
+
+#[test]
+fn unreadable_consoles_are_only_discarded_after_asking() {
+    let dir = TempDir::new();
+    let vault = Arc::new(MemorySecretStore::new());
+    let open = |vault: Arc<MemorySecretStore>| {
+        Harness::new(AppStore::open_at_path(&dir.0.join("db.sqlite"), vault).unwrap())
+    };
+    let mut h = open(vault);
+    h.wait_for("restauración", |app| app.autosave.restored);
+    h.app.ask_to_discard_consoles();
+    assert!(h.app.discard_prompt.is_none(), "nothing to discard");
+    h.write("SELECT 'perdida'");
+    h.app.save_consoles_and_finish();
+
+    // An empty vault that answers: the key is lost.
+    let vault = Arc::new(MemorySecretStore::new());
+    let mut h = open(vault.clone());
+    h.wait_for("restauración", |app| app.autosave.restored);
+    assert_eq!(h.app.discardable_consoles(), 1);
+    // Without a key, what has a password cannot be saved.
+    h.write("ALTER ROLE app PASSWORD 'hunter2-hunter2'");
+    h.wait_for("aviso", |app| !app.text_lost_on_exit().is_empty());
+
+    h.app.ask_to_discard_consoles();
+    h.frame(Vec::new(), Modifiers::NONE);
+    h.key(Modifiers::NONE, Key::Escape);
+    assert!(h.app.discard_prompt.is_none());
+    assert_eq!(h.app.discardable_consoles(), 1, "Escape means no");
+
+    h.app.ask_to_discard_consoles();
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert_eq!(h.app.discard_prompt.as_ref().unwrap().consoles, 1);
+    h.app.discard_consoles();
+    h.wait_for("descarte", |app| app.discardable_consoles() == 0);
+    h.wait_for("guardado", |app| app.text_lost_on_exit().is_empty());
+    h.app.save_consoles_and_finish();
+
+    let mut h = open(vault);
+    h.wait_for("restauración", |app| app.autosave.restored);
+    assert_eq!(h.sql(), "ALTER ROLE app PASSWORD 'hunter2-hunter2'");
+    assert_eq!((h.app.tabs.len(), h.app.discardable_consoles()), (1, 0));
+}
+
 /// Frame times of the editor with long scripts, for docs and decisions, not for CI:
 /// `cargo test --release -p dbcraft-ui frame_times -- --ignored --nocapture`
 #[test]
 #[ignore = "measurement"]
 fn frame_times_with_long_scripts() {
-    println!("| Líneas | Cuadro en reposo | Cuadro al escribir | Triangular | Resaltar | Sentencia actual |");
-    println!("|---|---|---|---|---|---|");
-    for lines in [1_000, 10_000, 50_000] {
+    println!("| Líneas | KB | Cuadro en reposo | Cuadro al escribir | Triangular | Resaltar | Sentencia actual |");
+    println!("|---|---|---|---|---|---|---|");
+    for lines in [1_000, 2_000, 3_000, 5_000, 10_000, 50_000] {
         let mut h = Harness::in_memory();
         let sql: String = (0..lines)
             .map(|i| match i % 5 {
@@ -330,7 +420,8 @@ fn frame_times_with_long_scripts() {
             statement.push(start.elapsed());
         }
         println!(
-            "| {lines} | {:.1} ms | {:.1} ms | {:.1} ms | {:.1} ms | {:.1} ms |",
+            "| {lines} | {} | {:.1} ms | {:.1} ms | {:.1} ms | {:.1} ms | {:.1} ms |",
+            sql.len() / 1024,
             median(&mut idle),
             median(&mut typing),
             median(&mut tessellation),

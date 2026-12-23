@@ -20,6 +20,7 @@ enum Action {
     SaveFile { choose_path: bool },
     Edit(EditorCommand),
     Find,
+    DiscardConsoles,
 }
 
 /// Controls of the active console: run, target database, row limit and transaction.
@@ -63,7 +64,9 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
 
                 // The rest of the row needs a fixed width, so the selector takes what is left.
                 let compact = ui.available_width() < 505.0;
+                let large = app.active_tab().is_some_and(|t| t.large);
                 let others = if compact { 265.0 } else { 325.0 };
+                let others = if large { others + 92.0 } else { others };
                 let selector_width = (ui.available_width() - others).clamp(90.0, 230.0);
                 target_selector(app, ui, p, selector_width, &mut action);
 
@@ -78,7 +81,15 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
                     action = Some(Action::Explain);
                 }
 
-                console_menu(ui, p, &mut action);
+                console_menu(ui, p, app.discardable_consoles(), &mut action);
+                if large {
+                    ui.scope(|ui| theme::compact_tag(ui, "TEXTO GRANDE", p.warning, p.warning_bg))
+                        .response
+                        .on_hover_text(
+                            "Para que escribir siga siendo ágil, no se colorea ni se marca la \
+                             sentencia actual.\nCtrl+Enter sigue ejecutando la del cursor.",
+                        );
+                }
 
                 ui.separator();
                 let previous_limit = app.max_rows;
@@ -129,11 +140,12 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
             app.focus_editor = true;
         }
         Some(Action::Find) => app.find.show(true, ""),
+        Some(Action::DiscardConsoles) => app.ask_to_discard_consoles(),
         None => {}
     }
 }
 
-fn console_menu(ui: &mut egui::Ui, p: &Palette, action: &mut Option<Action>) {
+fn console_menu(ui: &mut egui::Ui, p: &Palette, discardable: usize, action: &mut Option<Action>) {
     theme::chevron_menu(ui, p, "SQL", |ui| {
         let mut entry = |ui: &mut egui::Ui, label: &str, chosen: Action| {
             if ui.button(label).clicked() {
@@ -149,6 +161,11 @@ fn console_menu(ui: &mut egui::Ui, p: &Palette, action: &mut Option<Action>) {
         let format = Action::Edit(EditorCommand::Format);
         entry(ui, "Formatear (Ctrl+Alt+L)", format);
         entry(ui, "Buscar y reemplazar (Ctrl+R)", Action::Find);
+        if discardable > 0 {
+            ui.separator();
+            let label = format!("Descartar consolas ilegibles ({discardable})...");
+            entry(ui, &label, Action::DiscardConsoles);
+        }
     });
 }
 

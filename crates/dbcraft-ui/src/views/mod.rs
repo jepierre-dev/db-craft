@@ -4,6 +4,7 @@ pub mod confirm_dialog;
 pub mod connection_modal;
 pub mod console_toolbar;
 pub mod diff_modal;
+pub mod discard_dialog;
 pub mod editor_input;
 pub mod explorer;
 pub mod find_bar;

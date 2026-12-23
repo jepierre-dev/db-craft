@@ -10,6 +10,7 @@ use dbcraft_core::{
 use dbcraft_storage::{ConsoleFile, SavedConsole};
 use uuid::Uuid;
 
+use crate::state::large_text::is_large;
 use crate::state::sql_file;
 use crate::state::text_edit::floor_boundary;
 
@@ -81,6 +82,8 @@ pub struct QueryTab {
     pub sql: String,
     /// Changes with every edit of `sql`. Whoever changes the text must call `touch`.
     pub revision: u64,
+    /// Too long for colors and marks: the editor shows it plain.
+    pub large: bool,
     /// Connection this console was last used with. Restoring it never connects.
     pub connection_id: Option<Uuid>,
 
@@ -118,10 +121,12 @@ pub struct QueryTab {
 
 impl QueryTab {
     pub fn new(title: impl Into<String>, sql: impl Into<String>) -> Self {
+        let sql = sql.into();
         Self {
             id: Uuid::new_v4(),
             title: title.into(),
-            sql: sql.into(),
+            large: is_large(sql.len(), false),
+            sql,
             revision: next_revision(),
             connection_id: None,
             file: None,
@@ -183,6 +188,7 @@ impl QueryTab {
     /// Records that the text has changed.
     pub fn touch(&mut self) {
         self.revision = next_revision();
+        self.large = is_large(self.sql.len(), self.large);
         self.modified = self
             .file
             .as_ref()
