@@ -1,8 +1,9 @@
-use dbcraft_diagram::DiagramScene;
+use dbcraft_diagram::{DiagramScene, Mark};
 use egui::{Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 use super::canvas::Highlight;
 use super::look::Look;
+use super::marks;
 
 const CORNER: f32 = 8.0;
 /// Below this zoom corners and end marks are smaller than a pixel or two.
@@ -30,7 +31,12 @@ pub fn paint(
         return;
     }
     for &relation in relations {
-        paint_one(painter, look, scene, relation, stroke);
+        let mark = scene.graph().relations[relation].mark;
+        let stroke = match mark {
+            Mark::Same => stroke,
+            _ => Stroke::new(stroke.width, look.faded(marks::color(look.p, mark), faded)),
+        };
+        paint_one(painter, look, scene, relation, stroke, mark);
     }
 }
 
@@ -64,13 +70,20 @@ fn paint_one(
     scene: &DiagramScene,
     relation: usize,
     stroke: Stroke,
+    mark: Mark,
 ) {
     let corners: Vec<Pos2> = scene.route(relation).iter().map(|&p| look.pos(p)).collect();
     let [first, second, ..] = corners[..] else {
         return;
     };
     let (last, previous) = (corners[corners.len() - 1], corners[corners.len() - 2]);
-    painter.add(Shape::line(rounded(&corners, look.size(CORNER)), stroke));
+    let line = rounded(&corners, look.size(CORNER));
+    if mark == Mark::Removed {
+        painter.extend(Shape::dashed_line(&line, stroke, 5.0, 4.0));
+    } else {
+        painter.add(Shape::line(line, stroke));
+    }
+    paint_mark(painter, look, &corners, mark);
 
     // Crow's foot on the side that repeats, a bar on the side that does not.
     let graph = scene.graph();
@@ -90,6 +103,19 @@ fn paint_one(
         for side in [-half, half] {
             painter.line_segment([tip, first + Vec2::new(0.0, side)], stroke);
         }
+    }
+}
+
+/// In the middle of the longest stretch, where there is room.
+fn paint_mark(painter: &Painter, look: &Look<'_>, corners: &[Pos2], mark: Mark) {
+    let longest = corners
+        .windows(2)
+        .max_by(|a, b| a[0].distance(a[1]).total_cmp(&b[0].distance(b[1])));
+    if let (Some(ends), true) = (longest, mark != Mark::Same) {
+        let center = ends[0].lerp(ends[1], 0.5);
+        let size = look.size(9.0).max(7.0);
+        painter.circle_filled(center, size * 0.85, look.p.bg_canvas);
+        marks::paint(painter, look.p, center, size, mark);
     }
 }
 

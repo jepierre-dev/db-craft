@@ -1,4 +1,6 @@
-use dbcraft_diagram::{sample, Column, DiagramGraph, DiagramScene, Point, Rect, Relation, Table};
+use dbcraft_diagram::{
+    sample, Column, DiagramGraph, DiagramScene, Mark, Point, Rect, Relation, Table,
+};
 
 fn same_tables(graph: &DiagramGraph) -> Vec<Option<usize>> {
     (0..graph.tables.len()).map(Some).collect()
@@ -18,6 +20,7 @@ fn table(name: &str) -> Table {
 
 fn relation(source: usize, target: usize) -> Relation {
     Relation {
+        mark: Mark::Same,
         name: format!("{source}-{target}"),
         source,
         source_columns: vec![0],
@@ -78,7 +81,7 @@ fn updating_without_changes_leaves_everything_as_it_was() {
     scene.move_table(4, Point::new(5_000.0, -700.0));
     let graph = scene.graph().clone();
     let updated = scene
-        .updated(graph.clone(), &same_tables(&graph), &[])
+        .updated(graph.clone(), &same_tables(&graph), &[], &[])
         .scene;
     assert_eq!(updated.table_rects(), scene.table_rects());
     for i in 0..graph.relations.len() {
@@ -101,7 +104,7 @@ fn new_tables_take_free_room_and_nothing_else_moves() {
                 .push(relation(graph.tables.len() - 1, target));
         }
     }
-    let updated = scene.updated(graph, &previous, &[]).scene;
+    let updated = scene.updated(graph, &previous, &[], &[]).scene;
     let rects = updated.table_rects();
     assert_eq!(&rects[..60], scene.table_rects());
     for new in 60..63 {
@@ -128,7 +131,7 @@ fn removed_and_reordered_tables_do_not_disturb_the_others() {
         relation.target = last - relation.target;
     }
     let previous: Vec<_> = (0..=last).map(|i| Some(last - i + 1)).collect();
-    let updated = scene.updated(graph, &previous, &[]).scene;
+    let updated = scene.updated(graph, &previous, &[], &[]).scene;
     for (i, old) in previous.iter().enumerate() {
         assert_eq!(updated.table_rects()[i], scene.table_rects()[old.unwrap()]);
     }
@@ -155,7 +158,7 @@ fn a_table_with_more_columns_keeps_its_corner_and_its_lines() {
         }
     }
     let previous = same_tables(&graph);
-    let updated = scene.updated(graph, &previous, &[]).scene;
+    let updated = scene.updated(graph, &previous, &[], &[]).scene;
     let (new, old) = (updated.table_rects()[0], scene.table_rects()[0]);
     assert_eq!(new.min, old.min);
     assert!(new.height() > old.height());
@@ -167,7 +170,7 @@ fn updating_from_an_empty_diagram_places_everything() {
     let empty = DiagramScene::build(DiagramGraph::default());
     let graph = sample::workshop();
     let updated = empty
-        .updated(graph.clone(), &vec![None; graph.tables.len()], &[])
+        .updated(graph.clone(), &vec![None; graph.tables.len()], &[], &[])
         .scene;
     let auto = DiagramScene::build(graph);
     assert_eq!(updated.table_rects(), auto.table_rects());
@@ -182,7 +185,7 @@ fn many_new_tables_without_relations_do_not_make_a_column() {
         graph.tables.push(table(&format!("suelta_{i}")));
         previous.push(None);
     }
-    let updated = scene.updated(graph, &previous, &[]).scene;
+    let updated = scene.updated(graph, &previous, &[], &[]).scene;
     let grown = updated.bounds().height() - scene.bounds().height();
     assert!(grown < 3_000.0, "{grown}");
     let rects = updated.table_rects();
@@ -199,7 +202,7 @@ fn a_new_table_known_only_by_another_new_one_goes_next_to_it() {
     graph.tables.extend([table("seguros"), table("polizas")]);
     previous.extend([None, None]);
     graph.relations.extend([relation(61, 60), relation(61, 7)]);
-    let updated = scene.updated(graph, &previous, &[]).scene;
+    let updated = scene.updated(graph, &previous, &[], &[]).scene;
     let rects = updated.table_rects();
     let distance = (rects[60].center().y - rects[61].center().y).abs();
     assert!(distance < 1_500.0, "{distance}");
@@ -240,7 +243,7 @@ fn column_of_tables(gap: f32) -> DiagramScene {
 fn a_table_that_grows_over_another_pushes_it_the_minimum() {
     let scene = column_of_tables(200.0);
     let graph = grown(&scene, 0, 12);
-    let updated = scene.updated(graph.clone(), &same_tables(&graph), &[]);
+    let updated = scene.updated(graph.clone(), &same_tables(&graph), &[], &[]);
     let (rects, old) = (updated.scene.table_rects(), scene.table_rects());
     assert!(updated.covered.is_empty());
     assert!(overlapping(rects).is_empty());
@@ -259,7 +262,7 @@ fn what_was_placed_by_hand_stays_and_the_other_one_makes_room() {
     let scene = column_of_tables(40.0);
     let graph = grown(&scene, 0, 8);
     for by_hand in [[true, false, false], [false, true, true]] {
-        let updated = scene.updated(graph.clone(), &same_tables(&graph), &by_hand);
+        let updated = scene.updated(graph.clone(), &same_tables(&graph), &by_hand, &[]);
         assert!(updated.covered.is_empty());
         let rects = updated.scene.table_rects();
         assert!(overlapping(rects).is_empty());
@@ -273,7 +276,7 @@ fn what_was_placed_by_hand_stays_and_the_other_one_makes_room() {
 fn if_all_were_placed_by_hand_nothing_moves_and_it_is_told() {
     let scene = column_of_tables(40.0);
     let graph = grown(&scene, 0, 3);
-    let updated = scene.updated(graph.clone(), &same_tables(&graph), &[true; 3]);
+    let updated = scene.updated(graph.clone(), &same_tables(&graph), &[true; 3], &[]);
     for (new, old) in updated.scene.table_rects().iter().zip(scene.table_rects()) {
         assert_eq!(new.min, old.min);
     }
@@ -285,7 +288,7 @@ fn tables_that_somebody_left_one_over_the_other_stay_like_that() {
     let mut scene = column_of_tables(40.0);
     scene.move_table(1, Point::new(10.0, 10.0));
     let graph = grown(&scene, 2, 1);
-    let updated = scene.updated(graph.clone(), &same_tables(&graph), &[]);
+    let updated = scene.updated(graph.clone(), &same_tables(&graph), &[], &[]);
     assert!(updated.covered.is_empty());
     assert_eq!(updated.scene.table_rects()[1], scene.table_rects()[1]);
 }
@@ -298,8 +301,28 @@ fn in_a_dense_diagram_everything_that_grows_finds_room() {
         let columns = graph.tables[table].columns.clone();
         graph.tables[table].columns.extend(columns);
     }
-    let updated = scene.updated(graph.clone(), &same_tables(&graph), &[]);
+    let updated = scene.updated(graph.clone(), &same_tables(&graph), &[], &[]);
     assert!(updated.covered.is_empty());
     assert_eq!(overlapping(updated.scene.table_rects()), []);
     assert_attached(&updated.scene);
+}
+
+#[test]
+fn a_new_table_goes_where_it_is_wanted_or_as_close_as_it_fits() {
+    let scene = DiagramScene::build(sample::workshop());
+    let mut graph = scene.graph().clone();
+    let mut previous = same_tables(&graph);
+    graph.tables.extend([table("libre"), table("encima")]);
+    previous.extend([None, None]);
+    let mut wanted = vec![None; graph.tables.len()];
+    let taken = scene.table_rects()[2];
+    let empty = Point::new(taken.min.x, scene.bounds().max.y + 900.0);
+    let last = wanted.len() - 1;
+    (wanted[last - 1], wanted[last]) = (Some(empty), Some(taken.min));
+    let updated = scene.updated(graph, &previous, &[], &wanted).scene;
+    let rects = updated.table_rects();
+    assert_eq!(rects[last - 1].min, empty);
+    assert_eq!(overlapping(rects), []);
+    let far = (rects[last].min.x - taken.min.x).abs() + (rects[last].min.y - taken.min.y).abs();
+    assert!(far < 1_200.0, "{far}");
 }

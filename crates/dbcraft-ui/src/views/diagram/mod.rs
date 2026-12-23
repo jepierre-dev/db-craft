@@ -1,22 +1,26 @@
-//! Entity-relationship diagram. It only shows: nothing here writes to a database.
+//! Entity-relationship diagram. It shows a database, and prepares changes to it.
 
 mod canvas;
 mod cards;
+mod edit_bar;
 mod export;
 mod input;
+mod linking;
 mod links;
 mod look;
+mod marks;
 mod minimap;
 mod notice;
+mod panel;
+mod review;
 mod toolbar;
 mod view_bar;
+
+pub use review::Target;
 
 use crate::app::DbCraftApp;
 use crate::state::{DiagramState, DiagramView, Level};
 use crate::theme::{self, Palette};
-
-/// Height of the two bars over the canvas.
-const BARS_HEIGHT: f32 = 34.0 + 30.0 + 1.0;
 
 /// What the user asked for and the diagram cannot do on its own.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +36,11 @@ enum Request {
     ToggleMinimap,
     /// A table was dropped in another place.
     Moved(usize),
+    StartEditing,
+    StopEditing,
+    CloseReview,
+    SaveScript,
+    ApplyDesign,
 }
 
 /// `None` if there is no diagram or a console is in front of it.
@@ -58,10 +67,11 @@ pub fn handle_shortcuts(app: &mut DbCraftApp, ctx: &egui::Context) {
 
 pub fn render_diagram_view(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
     let can_refresh = app.can_refresh_diagram();
+    let target = app.migration_target();
     let Some(diagram) = visible_diagram(app) else {
         return;
     };
-    let request = render(diagram, ui, p, can_refresh);
+    let request = render(diagram, ui, p, can_refresh, &target);
     if let Some(warning) = diagram.warning.take() {
         app.messages.notify(Level::Warning, warning);
     }
@@ -76,6 +86,11 @@ pub fn render_diagram_view(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette)
         Some(Request::SaveSvg) => export::save_svg(app, p),
         Some(Request::SaveMermaid) => export::save_mermaid(app),
         Some(Request::CopyMermaid) => export::copy_mermaid(app, ui.ctx()),
+        Some(Request::StartEditing) => app.start_design(),
+        Some(Request::StopEditing) => app.stop_design(),
+        Some(Request::CloseReview) => app.close_review(),
+        Some(Request::SaveScript) => export::save_script(app),
+        Some(Request::ApplyDesign) => app.apply_design(),
         None => {}
     }
 }
@@ -86,13 +101,26 @@ fn render(
     ui: &mut egui::Ui,
     p: &Palette,
     can_refresh: bool,
+    target: &Target,
 ) -> Option<Request> {
     diagram.poll();
     let mut request = toolbar::render(diagram, ui, p);
     request = view_bar::render(diagram, ui, p, can_refresh).or(request);
+    request = edit_bar::render(diagram, ui, p).or(request);
     theme::hairline(ui, p.border_subtle);
 
-    let rect = ui.available_rect_before_wrap();
+    let mut rect = ui.available_rect_before_wrap();
+    if let Some(editing) = diagram.editing.as_mut().filter(|e| e.review.is_some()) {
+        return review::render(editing, ui, p, rect, target).or(request);
+    }
+    if diagram.editing.is_some() && diagram.scene.is_some() {
+        let mut side = rect;
+        side.min.x = (rect.right() - panel::WIDTH).max(rect.left());
+        rect.max.x = side.left();
+        panel::render(diagram, ui, p, side);
+        ui.set_max_width(rect.width());
+    }
+    diagram.canvas = dbcraft_diagram::Point::new(rect.width(), rect.height());
     if !notice::render(diagram, ui, p, rect, can_refresh, &mut request) {
         request = canvas::render(diagram, ui, p, rect).or(request);
     }

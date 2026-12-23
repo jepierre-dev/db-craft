@@ -17,7 +17,7 @@ mod update;
 
 pub use export::{to_mermaid, to_svg, SvgTheme};
 pub use geometry::{Point, Rect};
-pub use graph::{Column, DiagramGraph, Relation, Table};
+pub use graph::{Column, DiagramGraph, Mark, Relation, Table};
 pub use layout::{layout, Layout};
 pub use scene::DiagramScene;
 pub use spatial::GridIndex;

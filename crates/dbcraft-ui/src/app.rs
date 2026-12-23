@@ -1,4 +1,5 @@
 mod connections;
+mod design;
 mod diagrams;
 mod events;
 mod queries;

@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
+use dbcraft_core::domain::schema::{MigrationError, MigrationReport, MigrationRequest};
 use dbcraft_core::{
     CancelHandle, ConnectionConfig, DatabaseDriver, DatabaseSession, DriverRegistry,
     EngineCapabilities, EngineKind, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions,
@@ -122,6 +123,13 @@ impl DatabaseSession for Engine {
     async fn read_schema(&mut self) -> Result<SchemaModel, DbError> {
         self.work().await?;
         Ok(SchemaModel::empty(EngineKind::Sqlite))
+    }
+
+    async fn apply_migration(
+        &mut self,
+        _: &MigrationRequest,
+    ) -> Result<MigrationReport, MigrationError> {
+        unimplemented!()
     }
 
     async fn execute(&mut self, _: &str, _: QueryOptions) -> Result<ExecutionOutcome, DbError> {

@@ -1,9 +1,10 @@
+use dbcraft_design::Edit;
 use dbcraft_diagram::{metrics, DiagramScene, Point};
 use egui::{Color32, Mesh, Rect, Sense, Shape, Ui, Vec2};
 
 use super::look::{Detail, Look};
-use super::{cards, input, links, minimap, Request};
-use crate::state::{Camera, DiagramState, DiagramView};
+use super::{cards, input, linking, links, minimap, Request};
+use crate::state::{Camera, DiagramState, DiagramView, Field};
 use crate::theme::Palette;
 
 /// What stands out because of the selected table.
@@ -102,6 +103,10 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
         links::paint(&painter, &look, scene, &highlight, &relations, faded);
         cards::paint_all(ui, &painter, &look, scene, &highlight, &tables);
     }
+    if diagram.editing.is_some() {
+        let pointer = response.hover_pos().or(response.interact_pointer_pos());
+        linking::paint(&painter, &look, diagram, pointer);
+    }
 
     if diagram.minimap {
         minimap::render(diagram, ui, p, rect);
@@ -114,6 +119,10 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
 }
 
 fn context_menu(diagram: &mut DiagramState, response: &egui::Response) -> Option<Request> {
+    if diagram.editing.is_some() {
+        editing_menu(diagram, response);
+        return None;
+    }
     let mut request = None;
     let key = diagram.menu_table.and_then(|table| diagram.key(table))?;
     response.context_menu(|ui| {
@@ -130,6 +139,49 @@ fn context_menu(diagram: &mut DiagramState, response: &egui::Response) -> Option
         }
     });
     request
+}
+
+fn editing_menu(diagram: &mut DiagramState, response: &egui::Response) {
+    let at = diagram.menu_at;
+    let menu = diagram.menu_table.filter(|&t| !diagram.is_removed(t));
+    let table = menu.and_then(|t| diagram.drawn_table(t)).cloned();
+    let row = menu.and(diagram.menu_row);
+    let column = row
+        .and_then(|(t, row)| diagram.drawn_column(t, row))
+        .cloned();
+    response.context_menu(|ui| {
+        let item = |ui: &mut Ui, text: String| {
+            let clicked = ui.button(text).clicked();
+            if clicked {
+                ui.close_menu();
+            }
+            clicked
+        };
+        if let Some(column) = &column {
+            if item(ui, format!("Editar la columna «{}»", column.name)) {
+                diagram.focus_field(Field::ColumnName(column.id.clone()));
+            }
+            if item(ui, format!("Eliminar la columna «{}»", column.name)) {
+                diagram.edit(&Edit::DropColumn(column.id.clone()));
+            }
+            ui.separator();
+        }
+        if let Some(table) = &table {
+            if item(ui, "Añadir columna".to_string()) {
+                diagram.add_column(&table.id);
+            }
+            if item(ui, format!("Renombrar «{}»", table.name.name)) {
+                diagram.focus_field(Field::TableName(table.id.clone()));
+            }
+            if item(ui, format!("Eliminar «{}»", table.name.name)) {
+                diagram.edit(&Edit::DropTable(table.id.clone()));
+            }
+            ui.separator();
+        }
+        if item(ui, "Nueva tabla aquí".to_string()) {
+            diagram.create_table(at);
+        }
+    });
 }
 
 /// Faint grid of dots that moves with the diagram, so panning over an empty area is noticeable.

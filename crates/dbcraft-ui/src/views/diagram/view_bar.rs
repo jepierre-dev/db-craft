@@ -65,6 +65,15 @@ fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) 
             request = Some(Request::Refresh);
         }
     }
+    if diagram.editing.is_none() && diagram.connection.is_some() {
+        let ready = diagram.can_edit() && !diagram.is_arranging();
+        let edit = theme::ghost_button(ui, p, "Editar", None, ready).on_hover_text(
+            "Prepara cambios en la base de datos. No se aplican hasta que lo digas.",
+        );
+        if edit.clicked() {
+            request = Some(Request::StartEditing);
+        }
+    }
     if diagram.scene.is_some() {
         let (label, tip) = if diagram.minimap {
             ("Ocultar minimapa", "Quita el plano de la esquina")

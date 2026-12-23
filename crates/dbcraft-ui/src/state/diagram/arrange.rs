@@ -28,6 +28,8 @@ pub enum Start {
         keys: Vec<TableKey>,
         /// Tables that stay where they are no matter what.
         by_hand: Vec<TableKey>,
+        /// Where to put a new table.
+        wanted: Vec<(TableKey, Point)>,
     },
 }
 
@@ -69,10 +71,15 @@ fn arrange(source: &DiagramSource, tables: &[usize], start: Start) -> Arranged {
             scene,
             keys: old,
             by_hand,
+            wanted,
         } => {
             let by_hand = match_tables(&by_hand, &keys);
             let by_hand: Vec<bool> = by_hand.iter().map(Option::is_some).collect();
-            let updated = scene.updated(graph, &match_tables(&old, &keys), &by_hand);
+            let (known, corners): (Vec<_>, Vec<_>) = wanted.into_iter().unzip();
+            let wanted = match_tables(&known, &keys);
+            let wanted: Vec<_> = wanted.into_iter().map(|i| Some(corners[i?])).collect();
+            let previous = match_tables(&old, &keys);
+            let updated = scene.updated(graph, &previous, &by_hand, &wanted);
             (updated.scene, updated.covered)
         }
     };
@@ -84,7 +91,8 @@ fn arrange(source: &DiagramSource, tables: &[usize], start: Start) -> Arranged {
     }
 }
 
-struct WakeOnDrop(Wake);
+/// Wakes up the UI at the end of a thread, even if it panics.
+pub struct WakeOnDrop(pub Wake);
 
 impl Drop for WakeOnDrop {
     fn drop(&mut self) {

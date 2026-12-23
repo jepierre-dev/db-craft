@@ -52,12 +52,16 @@ impl Window {
             ..RawInput::default()
         };
         let p = Palette::dark();
+        let target = review::Target {
+            name: "prueba".into(),
+            refusal: None,
+        };
         self.ctx.run(input, |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new())
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let request = render(&mut self.diagram, ui, &p, true);
+                    let request = render(&mut self.diagram, ui, &p, true, &target);
                     self.requests.extend(request);
                 });
         })
@@ -96,7 +100,7 @@ impl Window {
     }
 
     fn canvas_height(&self) -> f32 {
-        self.size.y - BARS_HEIGHT
+        self.diagram.canvas.y
     }
 }
 
@@ -232,7 +236,7 @@ fn what_is_not_drawn_is_said_on_the_screen() {
     // Even with nothing at all to draw.
     let mut window = Window::new(DiagramGraph::default(), vec2(1_200.0, 800.0));
     assert!(!texts(&mut window).iter().any(|t| t.contains("sin dibujar")));
-    window.diagram.receive(DiagramSource::from_model(&model));
+    window.diagram.receive(DiagramSource::from_model(model));
     window.diagram.draw(Vec::new(), false);
     while window.diagram.is_arranging() {
         window.frame(Vec::new());

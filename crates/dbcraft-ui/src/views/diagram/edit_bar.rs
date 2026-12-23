@@ -1,0 +1,112 @@
+use dbcraft_diagram::Point;
+use egui::{Margin, RichText, Ui};
+
+use super::Request;
+use crate::state::DiagramState;
+use crate::theme::{self, Icon, Palette};
+use crate::views::count;
+
+/// Bar that is only there while editing, so that nobody wonders whether they are.
+pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request> {
+    diagram.editing.as_ref()?;
+    let mut request = None;
+    egui::Frame::new()
+        .fill(p.accent_bg)
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    request = actions(diagram, ui, p);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        tools(diagram, ui, p);
+                    });
+                });
+            });
+        });
+    request
+}
+
+fn tools(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) {
+    let plus = Some((Icon::Plus, p.success));
+    let new = theme::ghost_button(ui, p, "Nueva tabla", plus, true)
+        .on_hover_text("También con el botón derecho en el punto del diagrama donde la quieras");
+    if new.clicked() {
+        let middle = Point::new(diagram.canvas.x * 0.4, diagram.canvas.y * 0.3);
+        let corner = diagram.camera.to_world(middle);
+        diagram.create_table(corner);
+    }
+    let labels = diagram.editing.as_ref().map(|e| {
+        let design = &e.design;
+        (design.undo_label(), design.redo_label())
+    });
+    let (undo, redo) = labels.unwrap_or_default();
+    let tip = |verb: &str, what: Option<&str>, keys: &str| match what {
+        Some(what) => format!("{verb} {what} ({keys})"),
+        None => format!("Nada que {} ({keys})", verb.to_lowercase()),
+    };
+    let button = theme::ghost_button(ui, p, "Deshacer", None, undo.is_some())
+        .on_hover_text(tip("Deshacer", undo, "Ctrl+Z"));
+    if button.clicked() {
+        diagram.finish_draft();
+        diagram.undo();
+    }
+    let button = theme::ghost_button(ui, p, "Rehacer", None, redo.is_some())
+        .on_hover_text(tip("Rehacer", redo, "Ctrl+Y"));
+    if button.clicked() {
+        diagram.redo();
+    }
+}
+
+fn actions(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request> {
+    let editing = diagram.editing.as_ref()?;
+    let has_changes = editing.design.has_changes();
+    let (errors, problems) = (editing.errors(), editing.problems.len());
+    let is_reviewing = editing.review.is_some();
+    let mut request = None;
+    if is_reviewing {
+        if ui
+            .add(theme::secondary_button(p, "Volver al diagrama"))
+            .clicked()
+        {
+            request = Some(Request::CloseReview);
+        }
+    } else {
+        let review = ui
+            .add_enabled(has_changes, theme::primary_button(p, "Revisar cambios"))
+            .on_hover_text("Muestra el SQL y sus riesgos. No aplica nada todavía.");
+        if review.clicked() {
+            diagram.start_review();
+        }
+    }
+    let (label, tip) = if has_changes {
+        (
+            "Descartar y salir",
+            "Deja de editar y olvida los cambios sin aplicar",
+        )
+    } else {
+        ("Dejar de editar", "Vuelve al diagrama de solo lectura")
+    };
+    if theme::ghost_button(ui, p, label, None, true)
+        .on_hover_text(tip)
+        .clicked()
+    {
+        request = Some(Request::StopEditing);
+    }
+    if problems > 0 {
+        let (text, color) = match errors {
+            0 => (count(problems, "aviso"), p.warning),
+            1 => ("1 error".to_string(), p.danger),
+            n => (format!("{n} errores"), p.danger),
+        };
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("⚠ {text}")).color(color).size(12.0))
+            .on_hover_text("Se ven en el panel si no hay ninguna tabla seleccionada");
+    } else if has_changes {
+        ui.add_space(6.0);
+        let text = "Cambios sin aplicar";
+        ui.label(RichText::new(text).color(p.text_secondary).size(12.0));
+    }
+    request
+}

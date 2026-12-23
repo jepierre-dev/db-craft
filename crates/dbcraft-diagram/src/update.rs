@@ -66,12 +66,13 @@ impl DiagramScene {
     /// The same diagram with another version of its graph. `previous` says which table of this
     /// scene each new one was, if any: those stay where they are, and the others go to free room
     /// next to what they are related to. If one has grown over another, whichever is not in
-    /// `by_hand` makes room.
+    /// `by_hand` makes room. A new table with a `wanted` corner goes as close to it as it fits.
     pub fn updated(
         &self,
         graph: DiagramGraph,
         previous: &[Option<usize>],
         by_hand: &[bool],
+        wanted: &[Option<Point>],
     ) -> Updated {
         if previous.iter().all(Option::is_none) {
             return Updated {
@@ -106,7 +107,10 @@ impl DiagramScene {
             let before = new.len();
             // The ones related to something in place first, since each may bring others along.
             new.retain(|&(table, rect)| {
-                let near = neighbour(&graph, table, &tables);
+                let corner = wanted.get(table).copied().flatten();
+                let near = corner
+                    .map(|c| Side::Here(rect.translated(c.x - rect.min.x, c.y - rect.min.y)))
+                    .or_else(|| neighbour(&graph, table, &tables));
                 if near.is_some() {
                     tables[table] = Some(room.place(rect, near));
                 }

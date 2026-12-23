@@ -1,5 +1,9 @@
 mod arrange;
 mod camera;
+mod design;
+mod draft;
+mod editing;
+mod review;
 mod search;
 mod source;
 mod view;
@@ -7,7 +11,8 @@ mod view;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
-use dbcraft_diagram::{DiagramScene, Point};
+use dbcraft_core::domain::schema::ObjectId;
+use dbcraft_diagram::{DiagramScene, Mark, Point};
 use uuid::Uuid;
 
 use arrange::{Arranged, Start};
@@ -15,6 +20,9 @@ use camera::Flight;
 
 pub use arrange::Wake;
 pub use camera::Camera;
+pub use draft::{Draft, Field};
+pub use editing::{key_targets, Editing, NewKey};
+pub use review::Review;
 pub use source::{DiagramSource, TableKey};
 pub use view::{DiagramView, LeftOut, MAX_LEVELS};
 
@@ -28,6 +36,11 @@ pub enum Drag {
     Table {
         table: usize,
         grab: Point,
+    },
+    /// A foreign key from this column to wherever it is dropped.
+    Link {
+        table: usize,
+        column: usize,
     },
 }
 
@@ -66,11 +79,20 @@ pub struct DiagramState {
     /// Fits the diagram to the window as soon as its size is known.
     pub fit_pending: bool,
     pub selected: Option<usize>,
+    /// A table that is not in the drawing yet, to select it as soon as it is.
+    select_when_drawn: Option<ObjectId>,
     /// Table that the view is about.
     pub focus: Option<usize>,
     /// Table under the context menu.
     pub menu_table: Option<usize>,
+    /// Column under it, by its row, and the point of the diagram where it was opened.
+    pub menu_row: Option<(usize, usize)>,
+    pub menu_at: Point,
     pub drag: Option<Drag>,
+    /// The changes to the database that the user is preparing, if any.
+    pub editing: Option<Box<Editing>>,
+    /// Size of the canvas in the last frame.
+    pub canvas: Point,
     /// Table moved by the current drag.
     pub moved: Option<usize>,
     pub minimap: bool,
@@ -104,9 +126,14 @@ impl DiagramState {
             flight: None,
             fit_pending: true,
             selected: None,
+            select_when_drawn: None,
             focus: None,
             menu_table: None,
+            menu_row: None,
+            menu_at: Point::default(),
             drag: None,
+            editing: None,
+            canvas: Point::default(),
             moved: None,
             minimap: true,
             search: String::new(),
@@ -175,11 +202,17 @@ impl DiagramState {
     /// Brings the drawing up to date. What was already there only moves if something has grown
     /// over it.
     pub fn draw_in_place(&mut self) {
+        self.draw_with_new(Vec::new());
+    }
+
+    /// The same, with places for some of the new tables.
+    fn draw_with_new(&mut self, wanted: Vec<(TableKey, Point)>) {
         if let Some(scene) = &self.scene {
             let start = Start::InPlace {
                 scene: Box::new(scene.clone()),
                 keys: self.keys.clone(),
                 by_hand: self.by_hand.clone(),
+                wanted,
             };
             self.arrange(start);
         }
@@ -187,7 +220,14 @@ impl DiagramState {
 
     fn view_tables(&self) -> Vec<usize> {
         let source = self.source.as_ref();
-        source.and_then(|s| self.view.tables(s)).unwrap_or_default()
+        let mut tables = source.and_then(|s| self.view.tables(s)).unwrap_or_default();
+        // What has just been created would be lost in a view that is about something else.
+        let created = source.map_or(&[][..], |s| &s.graph.tables);
+        let created = (0..created.len()).filter(|&i| created[i].mark == Mark::New);
+        tables.extend(created);
+        tables.sort_unstable();
+        tables.dedup();
+        tables
     }
 
     fn arrange(&mut self, start: Start) {
@@ -227,12 +267,17 @@ impl DiagramState {
             found.iter().position(Option::is_some)
         };
         let selected = self.selected.and_then(|i| self.keys.get(i)).cloned();
-        self.selected = selected.and_then(find);
+        let created = self.select_when_drawn.take().map(|id| TableKey {
+            id: id.as_str().to_string(),
+            ..TableKey::default()
+        });
+        self.selected = created.or(selected).and_then(find);
         self.focus = match &self.view {
             DiagramView::Around { table, .. } => find(table.clone()),
             _ => None,
         };
         self.menu_table = None;
+        self.menu_row = None;
         self.warning = covered_text(&arranged);
         self.keys = arranged.keys;
         self.scene = Some(arranged.scene);

@@ -112,7 +112,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
                 epoch,
                 read_id,
                 result: result
-                    .map(|model| DiagramSource::from_model(&model))
+                    .map(DiagramSource::from_model)
                     .map_err(|e| e.to_string()),
             });
         }

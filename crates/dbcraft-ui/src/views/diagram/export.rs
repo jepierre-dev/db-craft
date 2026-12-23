@@ -23,6 +23,14 @@ pub fn copy_mermaid(app: &DbCraftApp, ctx: &egui::Context) {
     }
 }
 
+pub fn save_script(app: &DbCraftApp) {
+    let editing = app.diagram.as_ref().and_then(|d| d.editing.as_ref());
+    let plan = editing.and_then(|e| e.review.as_ref()?.plan());
+    if let Some(plan) = plan {
+        save(app, "sql", "SQL", plan.to_sql());
+    }
+}
+
 fn save(app: &DbCraftApp, extension: &str, filter: &str, content: String) {
     let title = app.diagram.as_ref().map(|d| d.title()).unwrap_or_default();
     let Some(path) = rfd::FileDialog::new()
