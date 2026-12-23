@@ -1,4 +1,4 @@
-use dbcraft_core::ConnectionConfig;
+use dbcraft_core::{AgentAccess, ConnectionConfig};
 use uuid::Uuid;
 
 use crate::state::TableListing;
@@ -20,8 +20,12 @@ pub enum ConfirmedAction {
     Disconnect,
     DeleteConnection(Uuid),
     ClearHistory,
-    /// Lets agents read rows of a production connection. Declining leaves it in «Solo esquema».
-    AllowAgentRead(Uuid),
+    /// Lets agents read rows of a production connection. Declining leaves what it had.
+    AllowAgentRead {
+        id: Uuid,
+        /// What agents can do with it now.
+        current: AgentAccess,
+    },
     ClearAgentActivity,
     /// Writes in the file of an application the change that was shown.
     ChangeAgentApp {
@@ -34,7 +38,10 @@ impl ConfirmedAction {
     /// Name of the safe answer.
     pub fn cancel_label(&self) -> &'static str {
         match self {
-            Self::AllowAgentRead(_) => "Mantener solo el esquema",
+            Self::AllowAgentRead { current, .. } => match current {
+                AgentAccess::None => "Mantener sin acceso",
+                AgentAccess::Schema | AgentAccess::Read => "Mantener solo el esquema",
+            },
             _ => "Cancelar",
         }
     }

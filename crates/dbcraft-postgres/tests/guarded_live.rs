@@ -221,6 +221,68 @@ async fn every_attempt_to_write_or_escape_is_rejected() {
 
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn what_was_blocked_is_told_apart_from_a_mistake() {
+    let mut fixture = Fixture::new("guarded_why").await;
+    let both = [GuardedAction::Rows, GuardedAction::Plan];
+    let kind = |sql: &'static str, action| async move {
+        let sql = sql.replace("$.", "guarded_why.");
+        read_with(&sql, action, limits()).await.unwrap_err()
+    };
+    for action in both {
+        for sql in [
+            "DELETE FROM $.t",
+            "DELETE FROM $.no_existe",
+            "INSERT INTO $.t VALUES (3, 'x') RETURNING id",
+            "WITH d AS (DELETE FROM $.t RETURNING *) SELECT * FROM d",
+            "SELECT * INTO $.u FROM $.t",
+            "SELECT 1; DELETE FROM $.t",
+            "TRUNCATE $.t",
+            "SET ROLE pg_database_owner",
+            "COPY $.t TO STDOUT",
+            "DO 'BEGIN DELETE FROM $.t; END'",
+            "SELECT pg_terminate_backend(1)",
+            "SELECT pg_read_file('/etc/passwd')",
+        ] {
+            let err = kind(sql, action).await;
+            assert!(
+                matches!(err, DbError::Blocked(_)),
+                "{action:?} {sql}: {err}"
+            );
+        }
+        for sql in [
+            "SELEC 1",
+            "SELECT no_existe FROM $.t",
+            "SELECT 'DELETE FROM t' FROM $.no_existe",
+            "SELECT 1; SELECT 2",
+            "SELECT $1",
+            "",
+        ] {
+            let err = kind(sql, action).await;
+            assert!(
+                !matches!(err, DbError::Blocked(_)),
+                "{action:?} {sql}: {err}"
+            );
+        }
+    }
+    // Only the engine knows what these do, and only when they run.
+    for sql in [
+        "SELECT $.sneaky()",
+        "SELECT $.unlock()",
+        "SELECT nextval('$.s')",
+        "SELECT * FROM $.t FOR UPDATE",
+    ] {
+        let err = kind(sql, GuardedAction::Rows).await;
+        assert!(matches!(err, DbError::Blocked(_)), "{sql}: {err}");
+    }
+    assert_eq!(
+        fixture.count("SELECT count(*) FROM $.t").await,
+        DbValue::Int(2)
+    );
+    fixture.drop_schema().await;
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn a_superuser_connection_reads_without_its_powers() {
     let is_superuser = "SELECT rolsuper FROM pg_roles WHERE rolname = session_user";
     let result = read(is_superuser).await.unwrap();

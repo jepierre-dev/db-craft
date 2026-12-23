@@ -293,6 +293,7 @@ impl DbCraftApp {
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
         self.confirmation.is_some()
+            || self.agents.detail.is_some()
             || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
@@ -349,6 +350,7 @@ impl eframe::App for DbCraftApp {
             views::parameter_dialog::render_parameter_dialog(self, ctx);
             views::discard_dialog::render_discard_dialog(self, ctx);
         }
+        views::agents::render_call_dialog(self, ctx);
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         views::toasts::render_toasts(self, ctx);
         self.autosave_consoles();

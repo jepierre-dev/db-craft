@@ -37,6 +37,9 @@ const FORBIDDEN: &[&str] = &[
     "pg_advisory_*",
     "pg_try_advisory_*",
     "set_config",
+    // They write, but without the powers of a superuser all PostgreSQL says is «permission denied».
+    "nextval",
+    "setval",
     // SQL inside a text, which this check cannot see.
     "connectby",
     "crosstab*",

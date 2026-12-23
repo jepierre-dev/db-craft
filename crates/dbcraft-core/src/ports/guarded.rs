@@ -67,6 +67,7 @@ pub trait GuardedDriver: Send + Sync {
 pub trait GuardedSession: Send {
     fn cancel_handle(&self) -> Arc<dyn CancelHandle>;
 
-    /// Fails with `DbError::Cancelled` if it was cancelled or ran out of time.
+    /// Fails with `DbError::Cancelled` if it was cancelled or ran out of time, and with
+    /// `DbError::Blocked` if it was not a read.
     async fn read(self: Box<Self>, request: GuardedRequest) -> Result<GuardedRows, DbError>;
 }

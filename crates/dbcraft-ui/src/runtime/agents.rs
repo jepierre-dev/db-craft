@@ -208,10 +208,7 @@ impl<E: Fn(AgentEvent)> Desk<E> {
     }
 
     fn allow_production_read(&self, id: Uuid) -> Result<(), StorageError> {
-        self.store.set_agent_access(id, AgentAccess::Read)?;
-        if !self.store.confirm_production_read(id)? {
-            // It is not the production connection of the question, so the answer is worth nothing.
-            self.store.set_agent_access(id, AgentAccess::Schema)?;
+        if !self.store.allow_production_read(id)? {
             (self.emit)(AgentEvent::NotConfirmed);
         }
         Ok(())

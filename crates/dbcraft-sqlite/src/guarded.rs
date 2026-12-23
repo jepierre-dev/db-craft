@@ -80,7 +80,8 @@ impl GuardedSession for GuardedSqlite {
     }
 
     async fn read(self: Box<Self>, request: GuardedRequest) -> Result<GuardedRows, DbError> {
-        tokio::task::spawn_blocking(move || run(*self, &request))
+        let read = move || run(*self, &request).map_err(|e| e.or_blocked_write(&request.sql));
+        tokio::task::spawn_blocking(read)
             .await
             .map_err(|e| DbError::Internal(e.to_string()))?
     }
@@ -191,15 +192,20 @@ fn prepare_single_read<'c>(conn: &'c Connection, sql: &str) -> Result<Statement<
         return Err(rejected("solo se admite una sentencia por llamada"));
     }
     if stmt.column_count() == 0 || !stmt.readonly() {
-        return Err(rejected("solo se admiten consultas que devuelven filas"));
+        return Err(blocked("solo se admiten consultas que devuelven filas"));
     }
     Ok(stmt)
 }
 
 fn explain_denial(err: rusqlite::Error) -> DbError {
     use rusqlite::ErrorCode::AuthorizationForStatementDenied;
-    if err.sqlite_error_code() == Some(AuthorizationForStatementDenied) {
-        rejected("la sentencia no es una consulta de lectura permitida")
+    // A function has no code of its own: only the text of SQLite tells it apart.
+    let denied = err.sqlite_error_code() == Some(AuthorizationForStatementDenied)
+        || err
+            .to_string()
+            .starts_with("not authorized to use function");
+    if denied {
+        blocked("la sentencia no es una consulta de lectura permitida")
     } else {
         map_sqlite_err(err)
     }
@@ -207,6 +213,10 @@ fn explain_denial(err: rusqlite::Error) -> DbError {
 
 fn rejected(reason: &str) -> DbError {
     DbError::UnsupportedOperation(reason.to_string())
+}
+
+fn blocked(reason: &str) -> DbError {
+    DbError::Blocked(reason.to_string())
 }
 
 fn fetch(mut stmt: Statement<'_>, limits: &ReadLimits) -> Result<GuardedRows, DbError> {
@@ -224,7 +234,7 @@ fn fetch(mut stmt: Statement<'_>, limits: &ReadLimits) -> Result<GuardedRows, Db
     };
     let mut bytes = 0;
     let mut rows = stmt.query([]).map_err(map_sqlite_err)?;
-    while let Some(row) = rows.next().map_err(map_sqlite_err)? {
+    while let Some(row) = rows.next().map_err(explain_denial)? {
         if result.rows.len() == limits.max_rows {
             result.truncated = Some(Truncation::Rows);
             break;

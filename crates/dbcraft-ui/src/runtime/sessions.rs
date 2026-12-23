@@ -102,7 +102,7 @@ impl Sessions {
                 return Ok(Arc::clone(session));
             }
             // Each `:memory:` connection is a different database, so all tabs share one.
-            if config.database.trim() == ":memory:" {
+            if config.is_in_memory() {
                 let shared = state.explorer.clone().ok_or_else(no_connection)?;
                 let session = Arc::clone(&shared.0);
                 state.tabs.insert(tab_id, shared);

@@ -17,6 +17,9 @@ pub(crate) enum CallError {
     AmbiguousConnection,
     #[error("{0}")]
     NotAllowed(String),
+    /// It was not a read.
+    #[error("Rechazada: {0}.")]
+    Blocked(String),
     #[error("{0}")]
     Invalid(String),
     /// What the engine answered. It may quote data, so it is shown as such.
@@ -39,6 +42,7 @@ impl CallError {
             | Self::UnknownConnection
             | Self::AmbiguousConnection
             | Self::NotAllowed(_) => AgentOutcome::Denied,
+            Self::Blocked(_) => AgentOutcome::Blocked,
             Self::TimedOut => AgentOutcome::TimedOut,
             Self::Cancelled => AgentOutcome::Cancelled,
             Self::Invalid(_) | Self::Engine(_) | Self::Busy | Self::Storage => AgentOutcome::Failed,
@@ -49,6 +53,7 @@ impl CallError {
     pub fn from_engine(err: DbError, secret: Option<&str>) -> Self {
         match err {
             DbError::Cancelled => Self::TimedOut,
+            DbError::Blocked(reason) => Self::Blocked(reason),
             DbError::UnsupportedOperation(reason) => Self::Invalid(format!("Rechazada: {reason}.")),
             other => {
                 let text = other.to_string();

@@ -4,16 +4,15 @@ use egui::{Color32, CornerRadius, FontId, Pos2, RichText, ScrollArea, Sense, Vec
 
 use super::wrapped;
 use crate::app::DbCraftApp;
-use crate::state::agents::tool_label;
+use crate::state::agents::call_label;
 use crate::theme::{self, Palette};
-use crate::views::count;
 use crate::views::history::local_time;
 
 const ROW_HEIGHT: f32 = 60.0;
 const FOOTER_HEIGHT: f32 = 44.0;
 
 pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
-    let mut clear = false;
+    let (mut clear, mut opened) = (false, None);
     match &app.agents.activity {
         None => match &app.agents.access {
             Some(Err(err)) => {
@@ -33,7 +32,7 @@ pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         }
         Some(Ok(entries)) => {
             let height = (ui.available_height() - FOOTER_HEIGHT).max(ROW_HEIGHT);
-            list(entries, height, ui, p);
+            opened = list(entries, height, ui, p).cloned();
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -48,14 +47,24 @@ pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
             });
         }
     }
+    if opened.is_some() {
+        app.agents.detail = opened;
+    }
     if clear {
         app.request_clear_agent_activity();
     }
 }
 
 /// Names and SQL come from outside: always plain text, in one line and cut to fit.
-fn list(entries: &[AgentActivityEntry], height: f32, ui: &mut egui::Ui, p: &Palette) {
+/// Returns the call the user wants to see whole.
+fn list<'e>(
+    entries: &'e [AgentActivityEntry],
+    height: f32,
+    ui: &mut egui::Ui,
+    p: &Palette,
+) -> Option<&'e AgentActivityEntry> {
     let now = Local::now();
+    let mut opened = None;
     ScrollArea::vertical()
         .id_salt("agents_activity_scroll")
         .max_height(height)
@@ -63,7 +72,7 @@ fn list(entries: &[AgentActivityEntry], height: f32, ui: &mut egui::Ui, p: &Pale
         .show_rows(ui, ROW_HEIGHT, entries.len(), |ui, range| {
             for entry in &entries[range] {
                 let size = Vec2::new(ui.available_width(), ROW_HEIGHT);
-                let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                 if response.hovered() {
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(4), p.bg_hover);
@@ -76,7 +85,8 @@ fn list(entries: &[AgentActivityEntry], height: f32, ui: &mut egui::Ui, p: &Pale
                 let detail = detail(entry);
                 let sql = entry.sql.as_deref().unwrap_or_default();
                 let sql = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-                let title = format!("{} · {}", tool_label(&entry.tool), entry.outcome.label());
+                let title = title(entry);
+                theme::as_button(ui, p, &response, true, &title);
                 let lines = [
                     (title, FontId::proportional(12.5), p.text_primary, 4.0),
                     (
@@ -92,12 +102,19 @@ fn list(entries: &[AgentActivityEntry], height: f32, ui: &mut egui::Ui, p: &Pale
                     let at = Pos2::new(rect.left() + 18.0, rect.top() + top);
                     ui.painter().galley(at, galley, color);
                 }
-                response.on_hover_ui(|ui| more(entry, ui, p));
+                if response.on_hover_text("Ver la llamada completa").clicked() {
+                    opened = Some(entry);
+                }
             }
         });
+    opened
 }
 
-fn detail(entry: &AgentActivityEntry) -> String {
+pub(super) fn title(entry: &AgentActivityEntry) -> String {
+    format!("{} · {}", call_label(entry), entry.outcome.label())
+}
+
+pub(super) fn detail(entry: &AgentActivityEntry) -> String {
     let mut parts = vec![who(entry)];
     parts.extend(entry.connection_name.clone());
     parts.join(" · ")
@@ -111,27 +128,11 @@ fn who(entry: &AgentActivityEntry) -> String {
     }
 }
 
-fn more(entry: &AgentActivityEntry, ui: &mut egui::Ui, p: &Palette) {
-    ui.set_max_width(520.0);
-    ui.label(detail(entry));
-    let mut numbers = Vec::new();
-    numbers.extend(entry.row_count.map(|rows| count(rows as usize, "fila")));
-    numbers.extend(entry.elapsed_ms.map(|ms| format!("{ms} ms")));
-    if !numbers.is_empty() {
-        let text = RichText::new(numbers.join(" · "));
-        ui.label(text.color(p.text_secondary));
-    }
-    if let Some(sql) = &entry.sql {
-        let preview: String = sql.chars().take(600).collect();
-        ui.label(RichText::new(preview).monospace().size(12.0));
-    }
-}
-
-fn outcome_color(outcome: AgentOutcome, p: &Palette) -> Color32 {
+pub(super) fn outcome_color(outcome: AgentOutcome, p: &Palette) -> Color32 {
     match outcome {
         AgentOutcome::Completed => p.success,
         AgentOutcome::Truncated | AgentOutcome::TimedOut => p.warning,
-        AgentOutcome::Denied | AgentOutcome::Failed => p.danger,
+        AgentOutcome::Denied | AgentOutcome::Blocked | AgentOutcome::Failed => p.danger,
         AgentOutcome::Started | AgentOutcome::Cancelled => p.text_muted,
     }
 }

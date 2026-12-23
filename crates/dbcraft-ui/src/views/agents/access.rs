@@ -5,9 +5,13 @@ use uuid::Uuid;
 use super::wrapped;
 use crate::app::DbCraftApp;
 use crate::runtime::agents::AgentRequest;
-use crate::state::agents::{access_help, AccessView, AgentConnection};
-use crate::theme::{self, Palette};
+use crate::state::agents::{access_help, AccessFilter, AccessView, AgentConnection};
+use crate::theme::icons::draw_inline_icon;
+use crate::theme::{self, Icon, Palette};
 use crate::views::engine_tag;
+
+/// With fewer connections, looking at them is faster than searching.
+const FILTER_FROM: usize = 8;
 
 enum Action {
     SetEnabled(bool),
@@ -29,8 +33,24 @@ pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         Some(Ok(access)) => {
             let switch = general_switch(access, ui, p);
             ui.add_space(10.0);
+            if access.connections.len() > FILTER_FROM {
+                filter_bar(&mut app.agents.filter, ui, p);
+            }
+            let filter = &app.agents.filter;
+            let listed: Vec<_> = access
+                .connections
+                .iter()
+                .filter(|c| filter.shows(c))
+                .collect();
+            if listed.is_empty() && !access.connections.is_empty() {
+                wrapped(
+                    ui,
+                    "Ninguna conexión coincide con el filtro.",
+                    p.text_secondary,
+                );
+            }
             let mut chosen = None;
-            for connection in &access.connections {
+            for connection in listed {
                 theme::hairline(ui, p.border_subtle);
                 ui.add_space(6.0);
                 chosen = connection_row(connection, ui, p).or(chosen);
@@ -58,6 +78,31 @@ fn general_switch(access: &AccessView, ui: &mut egui::Ui, p: &Palette) -> Option
     clicked.then_some(Action::SetEnabled(!access.enabled))
 }
 
+fn filter_bar(filter: &mut AccessFilter, ui: &mut egui::Ui, p: &Palette) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.set_height(theme::ICON_BUTTON_SIZE);
+        draw_inline_icon(ui, 13.0, Icon::Search, p.text_muted);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (tip, color) = ("Quitar el filtro", p.text_secondary);
+            if !filter.text.is_empty()
+                && theme::icon_button(ui, p, Icon::Close, color, tip, true).clicked()
+            {
+                filter.text.clear();
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut filter.text)
+                    // Fixed: the button that appears before it would shift an automatic id.
+                    .id(egui::Id::new("agents_filter"))
+                    .hint_text(theme::placeholder("Filtrar conexiones...", p))
+                    .desired_width(f32::INFINITY),
+            );
+        });
+    });
+    theme::checkbox(ui, p, &mut filter.only_allowed, "Solo las permitidas");
+    ui.add_space(8.0);
+}
+
 fn connection_row(connection: &AgentConnection, ui: &mut egui::Ui, p: &Palette) -> Option<Action> {
     let mut chosen = None;
     ui.horizontal(|ui| {
@@ -75,11 +120,18 @@ fn connection_row(connection: &AgentConnection, ui: &mut egui::Ui, p: &Palette) 
         }
     });
 
+    if connection.is_in_memory {
+        let text = "No disponible: solo existe dentro de DB Craft.";
+        wrapped(ui, text, p.text_secondary);
+        return None;
+    }
+
     ui.push_id(connection.id, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for level in AgentAccess::ALL {
-                let selected = connection.grant.level == level;
+                // What really applies, not what was asked for and nobody has confirmed.
+                let selected = connection.effective() == level;
                 let response = ui.selectable_label(selected, level.label());
                 // The name says which connection it is: a screen reader only hears this.
                 let name = format!("{}: {}", connection.name, level.label());
@@ -88,14 +140,15 @@ fn connection_row(connection: &AgentConnection, ui: &mut egui::Ui, p: &Palette) 
                     egui::WidgetInfo::selected(kind, true, selected, &name)
                 });
                 let response = response.on_hover_text(access_help(level));
-                if response.clicked() && !selected {
+                // Choosing what already applies withdraws the pending request.
+                if response.clicked() && (!selected || connection.needs_confirmation()) {
                     chosen = Some(level);
                 }
             }
         });
         if connection.needs_confirmation() {
-            wrapped(ui, "Producción: falta confirmar la lectura.", p.warning);
             wrapped(ui, access_help(connection.effective()), p.text_secondary);
+            wrapped(ui, "Producción: falta confirmar la lectura.", p.warning);
             let button = theme::secondary_button(p, "Confirmar la lectura...");
             if ui.add(button).clicked() {
                 chosen = Some(AgentAccess::Read);

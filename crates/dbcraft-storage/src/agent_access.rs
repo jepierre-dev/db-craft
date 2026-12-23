@@ -97,6 +97,19 @@ impl AppStore {
         Ok(())
     }
 
+    /// Lets agents read rows of a production connection, once the user accepted it knowingly.
+    /// Returns `false`, changing nothing, if it is not the production of the question any more.
+    pub fn allow_production_read(&self, connection_id: Uuid) -> Result<bool, StorageError> {
+        // One transaction, so nothing can read rows between the permission and its check.
+        let tx = self.conn.unchecked_transaction()?;
+        self.set_agent_access(connection_id, AgentAccess::Read)?;
+        let confirmed = self.confirm_production_read(connection_id)?;
+        if confirmed {
+            tx.commit()?;
+        }
+        Ok(confirmed)
+    }
+
     /// Records that the user accepted, knowingly, that agents read rows of this production
     /// connection. Returns `false`, changing nothing, unless it is production with `Read`.
     pub fn confirm_production_read(&self, connection_id: Uuid) -> Result<bool, StorageError> {
@@ -130,6 +143,8 @@ impl AppStore {
         tx.finish()?;
         Ok(connections
             .into_iter()
+            // The server would open an empty database with the same name.
+            .filter(|config| !config.is_in_memory())
             .filter_map(|config| {
                 let grant = grants.get(&config.id).copied().unwrap_or_default();
                 let access = grant.effective(config.is_production());
@@ -251,6 +266,31 @@ mod tests {
         assert_eq!(access(&store), Some(AgentAccess::Schema));
 
         store.delete_connection(cfg.id).unwrap();
+        store.save_connection(&cfg).unwrap();
+        assert_eq!(access(&store), None);
+    }
+
+    #[test]
+    fn accepting_production_changes_everything_or_nothing() {
+        let (store, mut cfg) = store_with("prod");
+        assert!(store.allow_production_read(cfg.id).unwrap());
+        assert_eq!(access(&store), Some(AgentAccess::Read));
+
+        cfg.color_tag = Some("dev".to_string());
+        store.save_connection(&cfg).unwrap();
+        for level in [AgentAccess::None, AgentAccess::Schema] {
+            store.set_agent_access(cfg.id, level).unwrap();
+            assert!(!store.allow_production_read(cfg.id).unwrap());
+            assert_eq!(store.agent_grant(cfg.id).unwrap().level, level);
+        }
+        assert!(!store.allow_production_read(Uuid::new_v4()).unwrap());
+    }
+
+    #[test]
+    fn a_database_in_memory_is_never_offered() {
+        let (store, mut cfg) = store_with("dev");
+        store.set_agent_access(cfg.id, AgentAccess::Read).unwrap();
+        cfg.database = " :memory: ".to_string();
         store.save_connection(&cfg).unwrap();
         assert_eq!(access(&store), None);
     }

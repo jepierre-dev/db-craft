@@ -4,15 +4,18 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dbcraft_core::{AgentAccess, AgentGrant, ConnectionConfig};
+use dbcraft_core::{AgentAccess, AgentGrant, ConnectionConfig, DbValue};
 use dbcraft_mcp::clients::{ClientKind, ClientPaths, ClientStatus, ServerEntry};
 use dbcraft_storage::{AgentCall, AgentOutcome, AppStore, MemorySecretStore};
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Shape};
+use egui::{
+    Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Shape, ViewportEvent, ViewportId,
+};
 use uuid::Uuid;
 
 use super::tests::{Harness, TempDir};
-use crate::runtime::agents::{AgentApps, FindApps};
+use crate::runtime::agents::{AgentApps, AgentRequest, FindApps};
 use crate::state::agents::AgentsTab;
+use crate::state::ConfirmedAction;
 
 const SECRET: &str = "clave-de-otro-servidor";
 const PRIVACY: &str = "Lo que un agente lee se envía al proveedor de su modelo.";
@@ -82,11 +85,16 @@ impl Panel {
 
     /// Presses the last control with exactly this text: a dialog is painted after the panel.
     fn click(&mut self, text: &str) {
+        self.click_and_get_copied(text);
+    }
+
+    fn click_and_get_copied(&mut self, text: &str) -> Option<String> {
         let texts = self.texts();
         let found = texts.iter().rfind(|(t, _)| t == text);
         let (_, pos) = *found.unwrap_or_else(|| panic!("no «{text}» in {texts:?}"));
         self.h
             .frame(vec![Event::PointerMoved(pos)], Modifiers::NONE);
+        let mut copied = None;
         for pressed in [true, false] {
             let event = Event::PointerButton {
                 pos,
@@ -94,8 +102,21 @@ impl Panel {
                 pressed,
                 modifiers: Modifiers::NONE,
             };
-            self.h.frame(vec![event], Modifiers::NONE);
+            let output = self.h.frame(vec![event], Modifiers::NONE);
+            for command in output.platform_output.commands {
+                if let OutputCommand::CopyText(text) = command {
+                    copied = Some(text);
+                }
+            }
         }
+        copied
+    }
+
+    fn close_window(&mut self) {
+        let mut input = egui::RawInput::default();
+        let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
+        viewport.events.push(ViewportEvent::Close);
+        self.h.frame_with(input);
     }
 
     fn grant(&self, id: Uuid) -> AgentGrant {
@@ -161,19 +182,12 @@ fn everything_starts_off_and_the_warning_never_goes_away() {
 fn reading_production_needs_its_own_yes() {
     let prod = connection("ventas", "prod");
     let mut panel = Panel::open(&[&prod]);
-    // Both ways of saying no, the reflex Enter included, leave only the schema.
-    for key in [Key::Enter, Key::Escape] {
-        let level = AgentAccess::None;
-        panel.store.set_agent_access(prod.id, level).unwrap();
-        panel.wait_for_grant(prod.id, level);
-        panel.click("Lectura");
-        assert!(panel.sees("¿Permitir que los agentes lean filas de «ventas»?"));
-        assert_eq!(panel.grant(prod.id).level, AgentAccess::None, "not yet");
-        panel.h.key(Modifiers::NONE, key);
-        panel.wait_for_grant(prod.id, AgentAccess::Schema);
-        assert!(panel.h.app.confirmation.is_none());
-        assert!(!panel.grant(prod.id).production_read_confirmed);
-    }
+    panel.click("Lectura");
+    let question = "¿Permitir que los agentes lean filas de «ventas»?";
+    assert!(panel.sees(question));
+    assert_eq!(panel.grant(prod.id).level, AgentAccess::None, "not yet");
+    panel.h.key(Modifiers::NONE, Key::Escape);
+    assert!(!panel.sees(question));
 
     panel.click("Lectura");
     panel.click("Permitir la lectura");
@@ -197,8 +211,129 @@ fn reading_production_needs_its_own_yes() {
     moved.color_tag = Some("dev".to_string());
     panel.store.save_connection(&moved).unwrap();
     panel.click("Permitir la lectura");
-    panel.wait_for_grant(prod.id, AgentAccess::Schema);
+    panel.h.wait_for("aviso", |app| {
+        let Some(Ok(access)) = &app.agents.access else {
+            return false;
+        };
+        access.connections.iter().any(|c| !c.is_production)
+    });
     assert!(panel.sees("La conexión ha cambiado. Revisa su permiso."));
+    assert!(!panel.grant(prod.id).production_read_confirmed);
+}
+
+/// Leaves time for anything that was asked by mistake to reach the disk.
+fn settle(panel: &mut Panel) {
+    panel.h.app.show_agents_tab(AgentsTab::Apps);
+    panel.h.app.agents.apps = None;
+    panel.h.app.ask_agents(AgentRequest::ReadApps);
+    panel
+        .h
+        .wait_for("aplicaciones", |app| app.agents.apps.is_some());
+    panel.h.app.show_agents_tab(AgentsTab::Access);
+}
+
+#[test]
+fn no_way_of_saying_no_gives_more_than_there_was() {
+    for (level, safe_answer) in [
+        (AgentAccess::None, "Mantener sin acceso"),
+        (AgentAccess::Schema, "Mantener solo el esquema"),
+    ] {
+        let prod = connection("ventas", "prod");
+        let mut panel = Panel::open(&[&prod]);
+        panel.store.set_agent_access(prod.id, level).unwrap();
+        panel.wait_for_grant(prod.id, level);
+        let before = panel.grant(prod.id);
+        for answer in ["button", "enter", "escape", "close"] {
+            panel.click("Lectura");
+            assert!(panel.sees(safe_answer), "{level:?}");
+            match answer {
+                "button" => panel.click(safe_answer),
+                "enter" => panel.h.key(Modifiers::NONE, Key::Enter),
+                "escape" => panel.h.key(Modifiers::NONE, Key::Escape),
+                _ => {}
+            }
+            assert_eq!(panel.h.app.confirmation.is_some(), answer == "close");
+            settle(&mut panel);
+            assert_eq!(panel.grant(prod.id), before, "{level:?}, {answer}");
+        }
+
+        // The window closes with the question open.
+        panel.close_window();
+        eframe::App::on_exit(&mut panel.h.app, None);
+        assert_eq!(panel.grant(prod.id), before, "{level:?}");
+    }
+}
+
+#[test]
+fn closing_with_unsaved_work_replaces_the_question_without_accepting_it() {
+    let prod = connection("ventas", "prod");
+    let mut panel = Panel::open(&[&prod]);
+    panel.click("Lectura");
+    panel.h.app.confirmation.as_ref().expect("the question");
+    let changes = &mut panel.h.app.tabs[0].changes;
+    changes.stage_update(0, 1, DbValue::Null);
+    panel.close_window();
+    let action = panel.h.app.confirmation.as_ref().map(|c| &c.action);
+    assert!(matches!(action, Some(ConfirmedAction::CloseApp)));
+    panel.h.key(Modifiers::NONE, Key::Escape);
+    settle(&mut panel);
+    assert_eq!(panel.grant(prod.id), AgentGrant::default());
+}
+
+#[test]
+fn a_pending_request_shows_what_applies_and_can_be_withdrawn() {
+    let prod = connection("ventas", "prod");
+    let mut panel = Panel::open(&[&prod]);
+    let store = &panel.store;
+    store.set_agent_access(prod.id, AgentAccess::Read).unwrap();
+    panel.wait_for_grant(prod.id, AgentAccess::Read);
+    assert!(panel.sees("falta confirmar la lectura"));
+    assert!(panel.sees("Ve tablas y columnas, no filas."));
+    panel.click("Solo esquema");
+    panel.wait_for_grant(prod.id, AgentAccess::Schema);
+    assert!(!panel.sees("falta confirmar la lectura"));
+}
+
+#[test]
+fn a_database_in_memory_offers_no_permission() {
+    let demo = ConnectionConfig::sqlite_memory("demo");
+    let mut panel = Panel::open(&[&demo]);
+    assert!(panel.sees("No disponible: solo existe dentro de DB Craft."));
+    for level in AgentAccess::ALL {
+        assert!(!panel.sees(level.label()));
+    }
+}
+
+#[test]
+fn many_connections_can_be_filtered() {
+    let all: Vec<_> = (1..=50)
+        .map(|n| {
+            connection(
+                &format!("Base {n:02}"),
+                if n % 2 == 0 { "prod" } else { "dev" },
+            )
+        })
+        .collect();
+    let mut panel = Panel::open(&all.iter().collect::<Vec<_>>());
+    let store = &panel.store;
+    store
+        .set_agent_access(all[36].id, AgentAccess::Read)
+        .unwrap();
+    panel.wait_for_grant(all[36].id, AgentAccess::Read);
+    assert!(panel.sees("Base 01"));
+
+    panel.click("Solo las permitidas");
+    assert!(panel.sees("Base 37") && !panel.sees("Base 01"));
+    panel.click("Solo las permitidas");
+    panel.click("Filtrar conexiones...");
+    panel.h.type_text("base 42");
+    assert!(panel.sees("Base 42") && !panel.sees("Base 37"));
+    panel.h.type_text("x");
+    assert!(panel.sees("Ninguna conexión coincide con el filtro."));
+    // Coming back, nothing is hidden.
+    panel.h.app.toggle_agents();
+    panel.h.app.toggle_agents();
+    assert!(panel.sees("Base 01"));
 }
 
 #[test]
@@ -298,6 +433,36 @@ fn activity_is_listed_and_cleared() {
         |app| matches!(&app.agents.activity, Some(Ok(entries)) if !entries.is_empty()),
     );
     assert!(panel.sees("Consultó filas · Denegado"));
+
+    let long = format!("DELETE FROM t WHERE id IN ({}7)", "1, ".repeat(400));
+    for (sql, title) in [
+        (long.as_str(), "Intentó escribir · Bloqueado"),
+        (
+            "SELECT load_extension('x')",
+            "Intentó algo no permitido · Bloqueado",
+        ),
+    ] {
+        let call = AgentCall {
+            sql: Some(sql.to_string()),
+            ..call.clone()
+        };
+        let id = panel.store.begin_agent_call(&call).unwrap();
+        let outcome = AgentOutcome::Blocked;
+        let result = panel.store.finish_agent_call(id, outcome, None, 3);
+        result.unwrap();
+        panel.h.wait_for("la llamada", |app| {
+            let Some(Ok(entries)) = &app.agents.activity else {
+                return false;
+            };
+            entries[0].outcome == outcome && entries[0].sql.as_deref() == Some(sql)
+        });
+        panel.click(title);
+        assert!(panel.sees(sql), "whole, not cut");
+        let copied = panel.click_and_get_copied("Copiar SQL");
+        assert_eq!(copied.as_deref(), Some(sql));
+        panel.h.key(Modifiers::NONE, Key::Escape);
+        assert!(panel.h.app.agents.detail.is_none() && panel.h.app.agents.open);
+    }
     panel.click("Borrar registro");
     panel.click("Borrar registro");
     panel.h.wait_for(

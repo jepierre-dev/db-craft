@@ -2,6 +2,9 @@
 mod access;
 mod activity;
 mod apps;
+mod detail;
+
+pub use detail::render_call_dialog;
 
 use egui::{Label, Margin, RichText, ScrollArea};
 

@@ -156,6 +156,43 @@ async fn every_attempt_to_write_or_escape_is_rejected() {
 }
 
 #[tokio::test]
+async fn what_was_blocked_is_told_apart_from_a_mistake() {
+    let db = TempDb::new(SCHEMA);
+    let kind = |sql: &'static str, action| {
+        let file = db.file();
+        async move { read_with(&file, sql, action, limits()).await.unwrap_err() }
+    };
+    for action in [GuardedAction::Rows, GuardedAction::Plan] {
+        for sql in [
+            "DELETE FROM t",
+            "DELETE FROM no_existe",
+            "UPDATE t SET name = 'x' RETURNING *",
+            "WITH a AS (SELECT 1) DELETE FROM t",
+            "SELECT 1; DELETE FROM t",
+            "DROP TABLE t",
+            "VACUUM",
+            "BEGIN IMMEDIATE",
+            "ATTACH 'x.db' AS otra",
+            "PRAGMA query_only = OFF",
+            "SELECT load_extension('evil')",
+        ] {
+            let err = kind(sql, action).await;
+            assert!(matches!(err, DbError::Blocked(_)), "{sql}: {err}");
+        }
+        for sql in [
+            "SELEC 1",
+            "SELECT no_existe FROM t",
+            "SELECT 'DELETE FROM t' FROM no_existe",
+            "SELECT 1; SELECT 2",
+            "",
+        ] {
+            let err = kind(sql, action).await;
+            assert!(!matches!(err, DbError::Blocked(_)), "{sql}: {err}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_missing_file_is_never_created_nor_mentioned() {
     let db = TempDb::new("");
     for path in [db.0.join("no-existe.db"), PathBuf::from(":memory:")] {

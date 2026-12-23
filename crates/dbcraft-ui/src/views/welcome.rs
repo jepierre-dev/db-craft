@@ -111,10 +111,7 @@ fn disconnected(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette, action: &mut O
         "Bienvenido a DB Craft",
         "Elige una conexión en el explorador o crea una nueva",
     );
-    let demo = app
-        .saved_connections
-        .iter()
-        .find(|c| c.engine == EngineKind::Sqlite && c.database.trim() == ":memory:");
+    let demo = app.saved_connections.iter().find(|c| c.is_in_memory());
 
     let size = Vec2::new(620.0_f32.min(ui.available_width() - 24.0), 74.0);
     ui.allocate_ui(size, |ui| {

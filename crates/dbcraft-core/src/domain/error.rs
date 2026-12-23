@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::services::sql_safety::tries_to_write;
+
 /// Unified error type returned by all database drivers and core operations.
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -18,6 +20,10 @@ pub enum DbError {
     #[error("Operación no soportada por este motor: {0}")]
     UnsupportedOperation(String),
 
+    /// A guarded read stopped something that is not reading. A mistake in the SQL is not this.
+    #[error("Operación no permitida: {0}")]
+    Blocked(String),
+
     #[error("Configuración inválida: {0}")]
     InvalidConfig(String),
 
@@ -34,6 +40,17 @@ pub enum DbError {
 }
 
 impl DbError {
+    /// Names the real reason when a guarded read of `sql` failed because it wanted to write. The
+    /// engine may have answered with a syntax error, as a write does not fit where a query goes.
+    pub fn or_blocked_write(self, sql: &str) -> Self {
+        match self {
+            Self::Query(_) | Self::UnsupportedOperation(_) if tries_to_write(sql) => {
+                Self::Blocked("la sentencia escribe y aquí solo se puede leer".to_string())
+            }
+            other => other,
+        }
+    }
+
     /// Somebody asked for more rows of a read that is not open any more.
     pub fn read_ended() -> Self {
         DbError::ReadEnded("pasó un tiempo sin usarse o se ejecutó otra cosa".to_string())

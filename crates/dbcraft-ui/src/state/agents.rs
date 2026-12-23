@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use dbcraft_core::{AgentAccess, AgentGrant, ConnectionConfig, EngineKind};
+use dbcraft_core::{tries_to_write, AgentAccess, AgentGrant, ConnectionConfig, EngineKind};
 use dbcraft_mcp::clients::{ClientKind, ClientStatus};
-use dbcraft_storage::AgentActivityEntry;
+use dbcraft_storage::{AgentActivityEntry, AgentOutcome};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,7 +23,10 @@ pub struct AgentsState {
     pub tab: AgentsTab,
     pub access: Option<Result<AccessView, String>>,
     pub apps: Option<AppsView>,
+    pub filter: AccessFilter,
     pub activity: Option<Result<Vec<AgentActivityEntry>, String>>,
+    /// Call shown whole, over everything else.
+    pub detail: Option<AgentActivityEntry>,
     /// Application whose file is being read or written.
     pub busy: Option<ClientKind>,
     /// How the last change to each application ended.
@@ -63,6 +66,21 @@ impl AccessView {
     }
 }
 
+/// Which connections are listed. It changes nothing of what agents can do.
+#[derive(Default)]
+pub struct AccessFilter {
+    pub text: String,
+    pub only_allowed: bool,
+}
+
+impl AccessFilter {
+    pub fn shows(&self, connection: &AgentConnection) -> bool {
+        let text = self.text.trim().to_lowercase();
+        (!self.only_allowed || connection.effective() != AgentAccess::None)
+            && connection.name.to_lowercase().contains(&text)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentConnection {
     pub id: Uuid,
@@ -70,6 +88,8 @@ pub struct AgentConnection {
     pub engine: EngineKind,
     pub color_tag: Option<String>,
     pub is_production: bool,
+    /// Only exists inside DB Craft, so no agent could ever see it.
+    pub is_in_memory: bool,
     pub grant: AgentGrant,
 }
 
@@ -77,6 +97,7 @@ impl AgentConnection {
     pub fn new(config: ConnectionConfig, grant: AgentGrant) -> Self {
         Self {
             is_production: config.is_production(),
+            is_in_memory: config.is_in_memory(),
             id: config.id,
             name: config.name,
             engine: config.engine,
@@ -86,12 +107,15 @@ impl AgentConnection {
     }
 
     pub fn effective(&self) -> AgentAccess {
+        if self.is_in_memory {
+            return AgentAccess::None;
+        }
         self.grant.effective(self.is_production)
     }
 
     /// Reading was chosen, but this is production and nobody has confirmed it.
     pub fn needs_confirmation(&self) -> bool {
-        self.effective() != self.grant.level
+        !self.is_in_memory && self.effective() != self.grant.level
     }
 
     pub fn reads_production(&self) -> bool {
@@ -159,8 +183,18 @@ pub struct AppNote {
     pub text: String,
 }
 
-/// What the call did, in words of the user.
-pub fn tool_label(tool: &str) -> &str {
+/// What the agent did, or tried to do, in words of the user.
+pub fn call_label(entry: &AgentActivityEntry) -> &str {
+    if entry.outcome != AgentOutcome::Blocked {
+        return tool_label(&entry.tool);
+    }
+    match entry.sql.as_deref() {
+        Some(sql) if tries_to_write(sql) => "Intentó escribir",
+        _ => "Intentó algo no permitido",
+    }
+}
+
+fn tool_label(tool: &str) -> &str {
     match tool {
         "list_connections" => "Vio las conexiones",
         "describe_schema" => "Vio el esquema",
@@ -202,6 +236,24 @@ mod tests {
         assert!(access.summary().contains("2 conexiones."));
         access.enabled = false;
         assert!(access.summary().contains("no pueden usar ninguna"));
+    }
+
+    #[test]
+    fn a_database_in_memory_never_counts_as_allowed() {
+        let grant = AgentGrant {
+            level: AgentAccess::Read,
+            production_read_confirmed: false,
+        };
+        let mut config = ConnectionConfig::sqlite_memory("demo");
+        config.color_tag = Some("prod".to_string());
+        let demo = AgentConnection::new(config, grant);
+        assert_eq!(demo.effective(), AgentAccess::None);
+        assert!(!demo.needs_confirmation());
+        let only_allowed = AccessFilter {
+            only_allowed: true,
+            ..AccessFilter::default()
+        };
+        assert!(!only_allowed.shows(&demo) && AccessFilter::default().shows(&demo));
     }
 
     #[test]

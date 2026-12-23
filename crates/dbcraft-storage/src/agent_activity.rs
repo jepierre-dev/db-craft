@@ -9,7 +9,7 @@ use crate::store::AppStore;
 
 /// Older entries are pruned.
 const MAX_ENTRIES: i64 = 2_000;
-const MAX_SQL_CHARS: usize = 4_000;
+const MAX_SQL_CHARS: usize = 16_000;
 const MAX_CLIENT_CHARS: usize = 80;
 
 pub(crate) const ACTIVITY_TABLE: &str = r#"
@@ -35,18 +35,22 @@ pub enum AgentOutcome {
     Completed,
     /// Completed, but part of the result was left out.
     Truncated,
+    /// Without permission for the connection.
     Denied,
+    /// It was not a read: a write, or something agents may not use.
+    Blocked,
     Failed,
     TimedOut,
     Cancelled,
 }
 
 impl AgentOutcome {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Started,
         Self::Completed,
         Self::Truncated,
         Self::Denied,
+        Self::Blocked,
         Self::Failed,
         Self::TimedOut,
         Self::Cancelled,
@@ -59,6 +63,7 @@ impl AgentOutcome {
             Self::Completed => "Correcto",
             Self::Truncated => "Recortado",
             Self::Denied => "Denegado",
+            Self::Blocked => "Bloqueado",
             Self::Failed => "Error",
             Self::TimedOut => "Sin tiempo",
             Self::Cancelled => "Cancelado",
@@ -71,6 +76,7 @@ impl AgentOutcome {
             Self::Completed => "completed",
             Self::Truncated => "truncated",
             Self::Denied => "denied",
+            Self::Blocked => "blocked",
             Self::Failed => "failed",
             Self::TimedOut => "timed_out",
             Self::Cancelled => "cancelled",
@@ -102,6 +108,14 @@ pub struct AgentActivityEntry {
     pub outcome: AgentOutcome,
     pub row_count: Option<u64>,
     pub elapsed_ms: Option<u64>,
+}
+
+impl AgentActivityEntry {
+    /// Whether the statement was longer than what is kept.
+    pub fn sql_is_cut(&self) -> bool {
+        let sql = self.sql.as_deref().unwrap_or_default();
+        sql.chars().nth(MAX_SQL_CHARS).is_some()
+    }
 }
 
 impl AppStore {
@@ -245,9 +259,17 @@ mod tests {
     #[test]
     fn neither_the_entries_nor_their_size_grow_without_end() {
         let store = AppStore::open_in_memory().unwrap();
-        store.begin_agent_call(&call(&"ñ".repeat(9_000))).unwrap();
-        let sql = store.list_agent_activity(1).unwrap().remove(0).sql.unwrap();
-        assert_eq!(sql.chars().count(), MAX_SQL_CHARS + 1);
+        store
+            .begin_agent_call(&call(&"ñ".repeat(MAX_SQL_CHARS * 2)))
+            .unwrap();
+        let entry = store.list_agent_activity(1).unwrap().remove(0);
+        assert!(entry.sql_is_cut());
+        assert_eq!(entry.sql.unwrap().chars().count(), MAX_SQL_CHARS + 1);
+        let whole = call(&"ñ".repeat(MAX_SQL_CHARS));
+        store.begin_agent_call(&whole).unwrap();
+        assert!(!store.list_agent_activity(1).unwrap()[0].sql_is_cut());
+        store.clear_agent_activity().unwrap();
+        store.begin_agent_call(&call("SELECT 1")).unwrap();
 
         store
             .conn

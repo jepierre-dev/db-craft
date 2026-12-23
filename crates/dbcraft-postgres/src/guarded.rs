@@ -12,8 +12,9 @@ use dbcraft_core::{
 };
 use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{Client, Row, Transaction};
+use tokio_postgres::{Client, Row, Statement, Transaction};
 
 use crate::driver::{connect_client, map_pg_err, PostgresDriver};
 use crate::guarded_functions::forbidden_call;
@@ -73,7 +74,9 @@ impl GuardedSession for GuardedPostgres {
             .start()
             .await
             .map_err(map_pg_err)?;
-        let result = run(&tx, &request).await;
+        let result = run(&tx, &request)
+            .await
+            .map_err(|e| e.or_blocked_write(&request.sql));
         let _ = tokio::time::timeout(ROLLBACK_TIMEOUT, tx.rollback()).await;
         result
     }
@@ -147,7 +150,7 @@ fn single_query(sql: &str) -> Result<&str, DbError> {
         return Err(rejected("hay que enviar exactamente una sentencia"));
     };
     if let Some(name) = forbidden_call(statement.sql) {
-        return Err(rejected(&format!(
+        return Err(blocked(&format!(
             "«{name}» no está permitido a los agentes"
         )));
     }
@@ -158,23 +161,42 @@ fn rejected(reason: &str) -> DbError {
     DbError::UnsupportedOperation(reason.to_string())
 }
 
+fn blocked(reason: &str) -> DbError {
+    DbError::Blocked(reason.to_string())
+}
+
+/// A function may try to write, or to leave the read-only mode, once the query is running.
+fn map_read_err(err: tokio_postgres::Error) -> DbError {
+    match err.code() {
+        Some(&SqlState::READ_ONLY_SQL_TRANSACTION | &SqlState::ACTIVE_SQL_TRANSACTION) => {
+            blocked("la consulta intenta escribir y aquí solo se puede leer")
+        }
+        _ => map_pg_err(err),
+    }
+}
+
+/// Compiles the query alone, without running it. Besides giving its columns, it proves that its
+/// parentheses and quotes are balanced, so it cannot get out of the one that wraps it.
+async fn compile(tx: &Transaction<'_>, sql: &str) -> Result<Statement, DbError> {
+    let source = tx.prepare(sql).await.map_err(map_read_err)?;
+    if source.columns().is_empty() {
+        return Err(blocked("solo se admiten consultas que devuelven filas"));
+    }
+    if !source.params().is_empty() {
+        return Err(rejected("la consulta tiene parámetros ($1) sin valor"));
+    }
+    Ok(source)
+}
+
 async fn rows(
     tx: &Transaction<'_>,
     sql: &str,
     limits: &ReadLimits,
 ) -> Result<GuardedRows, DbError> {
-    // Compiles the query alone, without running it. Besides giving its columns, it proves that
-    // its parentheses and quotes are balanced, so it cannot get out of the one that wraps it.
-    let source = tx.prepare(sql).await.map_err(map_pg_err)?;
-    if !source.params().is_empty() {
-        return Err(rejected("la consulta tiene parámetros ($1) sin valor"));
-    }
-    if source.columns().is_empty() {
-        return Err(rejected("solo se admiten consultas que devuelven filas"));
-    }
+    let source = compile(tx, sql).await?;
     let wrapped = bounded_columns(source.columns(), sql, limits.max_cell_bytes);
     let declare = format!("DECLARE dbcraft_read NO SCROLL CURSOR FOR {wrapped}");
-    tx.execute(&declare, &[]).await.map_err(map_pg_err)?;
+    tx.execute(&declare, &[]).await.map_err(map_read_err)?;
 
     let fetch = format!("FETCH FORWARD {} FROM dbcraft_read", limits.max_rows + 1);
     let types = source.columns();
@@ -198,6 +220,7 @@ async fn plan(
     sql: &str,
     limits: &ReadLimits,
 ) -> Result<GuardedRows, DbError> {
+    compile(tx, sql).await?;
     // With the options in parentheses, an `ANALYZE` at the start of the query is a syntax error.
     let explain =
         format!("EXPLAIN (ANALYZE FALSE) DECLARE dbcraft_plan NO SCROLL CURSOR FOR {sql}");
@@ -225,11 +248,11 @@ async fn collect(
     cell: impl Fn(&Row, usize) -> (dbcraft_core::DbValue, usize, bool),
 ) -> Result<(), DbError> {
     let no_params: [&(dyn ToSql + Sync); 0] = [];
-    let stream = tx.query_raw(sql, no_params).await.map_err(map_pg_err)?;
+    let stream = tx.query_raw(sql, no_params).await.map_err(map_read_err)?;
     pin_mut!(stream);
     let mut bytes = 0;
     while let Some(row) = stream.next().await {
-        let row = row.map_err(map_pg_err)?;
+        let row = row.map_err(map_read_err)?;
         if result.rows.len() == limits.max_rows {
             result.truncated = Some(Truncation::Rows);
             break;

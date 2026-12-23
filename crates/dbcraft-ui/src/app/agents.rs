@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::app::DbCraftApp;
 use crate::runtime::agents::{AgentEvent, AgentRequest, AgentsWorker, FindApps};
-use crate::state::agents::{AgentsTab, AppChange, AppNote, AppProposal};
+use crate::state::agents::{AccessFilter, AgentsTab, AppChange, AppNote, AppProposal};
 use crate::state::{Confirmation, ConfirmedAction, Level};
 
 impl DbCraftApp {
@@ -17,6 +17,8 @@ impl DbCraftApp {
     /// Shows the panel in place of the explorer, or puts the explorer back.
     pub(crate) fn toggle_agents(&mut self) {
         self.agents.open = !self.agents.open;
+        // A filter left from another time would look like missing connections.
+        self.agents.filter = AccessFilter::default();
         if self.agents.open && self.agents_worker.is_none() {
             self.start_agents_worker();
         }
@@ -125,7 +127,8 @@ impl DbCraftApp {
             self.ask_agents(AgentRequest::SetAccess { id, level });
             return;
         }
-        if connection.reads_production() {
+        let current = connection.effective();
+        if current == AgentAccess::Read {
             return;
         }
         self.confirmation = Some(Confirmation {
@@ -140,7 +143,7 @@ impl DbCraftApp {
             ],
             sql: None,
             accept_label: "Permitir la lectura",
-            action: ConfirmedAction::AllowAgentRead(id),
+            action: ConfirmedAction::AllowAgentRead { id, current },
         });
     }
 
@@ -187,16 +190,10 @@ impl DbCraftApp {
 
     /// The user answered «no» to a question, or closed it.
     pub(crate) fn cancel_confirmation(&mut self) {
-        match self.confirmation.take().map(|c| c.action) {
-            Some(ConfirmedAction::AllowAgentRead(id)) => {
-                let level = AgentAccess::Schema;
-                self.ask_agents(AgentRequest::SetAccess { id, level });
-            }
-            Some(ConfirmedAction::ChangeAgentApp { .. }) => {
-                self.agents.busy = None;
-                self.ask_agents(AgentRequest::ForgetProposal);
-            }
-            _ => {}
+        let declined = self.confirmation.take().map(|c| c.action);
+        if let Some(ConfirmedAction::ChangeAgentApp { .. }) = declined {
+            self.agents.busy = None;
+            self.ask_agents(AgentRequest::ForgetProposal);
         }
     }
 }

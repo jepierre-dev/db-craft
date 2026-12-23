@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{allow, Client, Folder, ENDLESS};
-use dbcraft_core::AgentAccess;
+use dbcraft_core::{AgentAccess, ConnectionConfig};
 use dbcraft_storage::AgentOutcome;
 use serde_json::{json, Value};
 
@@ -199,6 +199,25 @@ fn permissions_apply_at_once_and_hide_what_is_not_allowed() {
 }
 
 #[test]
+fn a_database_in_memory_does_not_exist_for_agents() {
+    let folder = Folder::new();
+    let store = folder.store();
+    let demo = ConnectionConfig::sqlite_memory("demo");
+    allow(&store, &demo, AgentAccess::Read);
+    let mut client = start(&folder);
+    let list = client.call("list_connections", json!({})).ok();
+    assert!(!format!("{list:?}").contains("demo"));
+    let reference = demo.id.to_string();
+    let missing = client.call("describe_schema", json!({ "connection": "no existe" }));
+    let missing = missing.error().notes;
+    for connection in ["demo", reference.as_str()] {
+        let answer = client.call("describe_schema", json!({ "connection": connection }));
+        assert_eq!(answer.error().notes, missing);
+    }
+    assert_eq!(client.finish(), "");
+}
+
+#[test]
 fn nothing_can_be_written_or_reached_outside() {
     let folder = Folder::new();
     let store = folder.store();
@@ -224,6 +243,18 @@ fn nothing_can_be_written_or_reached_outside() {
             let arguments = json!({ "connection": "shop", "sql": sql });
             client.call(tool, arguments).error();
         }
+    }
+    // The user must be able to tell an attempt to write from a mistake.
+    for (sql, outcome) in [
+        ("DELETE FROM sale", AgentOutcome::Blocked),
+        ("SELECT load_extension('x')", AgentOutcome::Blocked),
+        ("SELECT no_existe FROM sale", AgentOutcome::Failed),
+        ("SELEC 1", AgentOutcome::Failed),
+    ] {
+        let arguments = json!({ "connection": "shop", "sql": sql });
+        client.call("run_read_query", arguments).error();
+        let entry = store.list_agent_activity(1).unwrap().remove(0);
+        assert_eq!((entry.sql.as_deref(), entry.outcome), (Some(sql), outcome));
     }
     assert_eq!(client.finish(), "");
     assert_eq!(std::fs::read(&shop.database).unwrap(), before);

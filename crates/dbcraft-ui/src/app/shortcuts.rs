@@ -80,6 +80,8 @@ impl DbCraftApp {
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        // This question replaces the one on screen, which stays without an answer.
+        self.cancel_confirmation();
         self.confirmation = Some(Confirmation {
             title: "¿Cerrar DB Craft?".to_string(),
             reasons,
@@ -103,7 +105,7 @@ impl DbCraftApp {
             ConfirmedAction::Disconnect => self.disconnect_now(),
             ConfirmedAction::DeleteConnection(id) => self.delete_connection_now(id),
             ConfirmedAction::ClearHistory => self.clear_history_now(),
-            ConfirmedAction::AllowAgentRead(id) => {
+            ConfirmedAction::AllowAgentRead { id, .. } => {
                 self.ask_agents(AgentRequest::AllowProductionRead(id));
             }
             ConfirmedAction::ClearAgentActivity => {
