@@ -10,14 +10,14 @@
   <a href="./LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
 </p>
 
-An open-source, lightweight, native database client written **100% in Rust** — built as a fast, low-memory alternative to heavy JVM/Electron database IDEs.
+An open-source, lightweight, native database client written **100% in Rust** — built as a light alternative to database clients made with the JVM or Electron.
 
 ## Highlights
 
-- **100% Native Rust (`eframe`/`egui` + `tokio`)**: zero JVM, zero Electron, reactive repainting, and virtualized data grids. On a current laptop it starts in under 0.2 s, takes 64 MB of memory and uses 0% CPU when idle: see [how it is measured](./docs/PERFORMANCE.md).
+- **100% Native Rust (`eframe`/`egui` + `tokio`)**: zero JVM, zero Electron, reactive repainting, and virtualized data grids. Measured on a Windows laptop, it starts in 166 ms, takes 64 MB of private memory and uses 0.0% CPU when idle (medians): see [how it is measured](./docs/PERFORMANCE.md).
 - **Multi-Engine Architecture**: Clean/Hexagonal workspace where `dbcraft-ui` is completely decoupled from engine drivers via `DatabaseDriver`, `DatabaseSession`, and `EngineCapabilities`.
 - **PostgreSQL + SQLite out of the box**:
-  - **PostgreSQL (`tokio-postgres` + `rustls`)**: connections to other computers encrypted and verified by default, exact OID type mapping, lossless binary `NUMERIC`, native `CancelToken`, `pg_catalog` lazy introspection, and column metadata even on 0-row queries.
+  - **PostgreSQL (`tokio-postgres` + `rustls`)**: connections to other computers encrypted and verified by default, type mapping by OID, lossless `NUMERIC`, native `CancelToken`, `pg_catalog` lazy introspection, and column metadata even on 0-row queries.
   - **SQLite (`rusqlite` bundled)**: dedicated thread per session, `InterruptHandle` cancellation, and zero-setup `:memory:` mode.
 - **Safe & Productive Daily Workflow**:
   - Bounded streaming (`max_rows + 1`) so accidental unbounded `SELECT` queries never blow up RAM.
@@ -28,10 +28,62 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - Keyboard first: `Ctrl+K` search everywhere, `Ctrl+T`/`Ctrl+W`/`Ctrl+Tab` consoles, `Ctrl+B` explorer, `F5` refresh, arrow keys and `Ctrl+C` in the grid.
   - Export to **CSV** (plain or spreadsheet-safe), **JSON**, and **SQL `INSERT`**, per-cell/row clipboard copy, Table Structure/DDL inspector, `EXPLAIN`, and inline grid editing with SQL diff preview, applied all or nothing.
 
+## Status
+
+DB Craft is in early development. Version 0.1.0 is a pre-release and `main` is well ahead of it, so this table says where each feature is. The interface is only in Spanish for now.
+
+| Feature | v0.1.0 | `main` | Limits today |
+|---|:---:|:---:|---|
+| PostgreSQL and SQLite connections | ✅ | ✅ | No other engine is planned |
+| Encrypted PostgreSQL connections | ❌ | ✅ | No client certificates or `sslrootcert`. **Do not use v0.1.0 with remote servers** |
+| Passwords in the OS credential store | ✅ | ✅ | In v0.1.0, a password written inside a URL is saved to disk |
+| SQL consoles with their own transaction, and cancellation in the server | ✅ | ✅ | |
+| Confirmation before statements that can destroy data | ❌ | ✅ | It prevents mistakes, not attacks |
+| Read-only connections | Partial | ✅ | In v0.1.0 a console can switch it off |
+| Table explorer and structure | ✅ | ✅ | DDL only for SQLite. Indexes on expressions (PostgreSQL) and generated columns (SQLite) are missing |
+| PostgreSQL types | Partial | Partial | Intervals, network addresses and several arrays are not readable. Infinite dates look like `NULL`, and long numbers inside JSON lose digits |
+| Editing cells with SQL preview | ✅ | ✅ | Rows cannot be added or deleted from the grid. All or nothing only in `main` |
+| Export to CSV, JSON and `INSERT` | ✅ | ✅ | Only the loaded rows. CSV and JSON cut binary values over 16 bytes; JSON drops repeated column names |
+| Execution plan (`EXPLAIN`) | ✅ | ✅ | Text only |
+| Query history | ✅ | ✅ | Stored unencrypted. Passwords are redacted only in `main` |
+| Search everywhere (`Ctrl+K`) | ❌ | ✅ | |
+
+Tests run on Windows, Linux and macOS. Performance has only been measured on Windows.
+
 ## Quick Start
 
 ### From Releases
-Download the latest pre-built binary for Windows, Linux, or macOS from [GitHub Releases](https://github.com/jepierre-dev/db-craft/releases).
+
+Download the file for your system from [GitHub Releases](https://github.com/jepierre-dev/db-craft/releases): Windows (x86-64), Linux (x86-64) or macOS (Apple silicon).
+
+On Windows, v0.1.0 may need the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) (x64). Install it if the app does not open or reports that `VCRUNTIME140.dll` is missing.
+
+On Linux, the app needs D-Bus, OpenGL and the usual X11 or Wayland libraries, which desktop systems already include.
+
+**The executables are not signed.** Windows SmartScreen and macOS Gatekeeper may warn or block them, because they cannot tell who published them. Verify the download first, or build from source if you prefer.
+
+#### Verify the download
+
+Download `SHA256SUMS.txt` from the same release, into the same folder.
+
+Linux:
+```bash
+sha256sum --check --ignore-missing SHA256SUMS.txt
+```
+
+macOS:
+```bash
+shasum -a 256 --check --ignore-missing SHA256SUMS.txt
+```
+
+Both must answer `OK` next to the file name. On Windows, in PowerShell, it must print `True`:
+```powershell
+$file = "dbcraft-v0.1.0-windows-x86_64.zip"
+$expected = (Select-String -Path SHA256SUMS.txt -SimpleMatch $file).Line.Split(" ")[0]
+(Get-FileHash $file -Algorithm SHA256).Hash -eq $expected
+```
+
+This proves that the file arrived complete and is the one in the release. It does not replace a signature: whoever could change the release could change both files.
 
 ### From Source
 ```bash
@@ -40,6 +92,8 @@ cd db-craft
 cargo test --workspace
 cargo run -p dbcraft-ui
 ```
+
+[CONTRIBUTING.md](./CONTRIBUTING.md#setting-up-your-computer) lists what each operating system needs first.
 
 ## Workspace Layout
 
@@ -58,4 +112,6 @@ See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) and [AGENTS.md](./AGENTS.md) 
 
 Contributions are welcome! Please read [CONTRIBUTING.md](./CONTRIBUTING.md) first.
 
-Dual-licensed under [MIT](./LICENSE-MIT) or [Apache-2.0](./LICENSE-APACHE) at your option.
+Dual-licensed under [MIT](./LICENSE-MIT) or [Apache-2.0](./LICENSE-APACHE) at your option. The embedded fonts, Inter and JetBrains Mono, keep their own license, the [SIL Open Font License](./crates/dbcraft-ui/assets/fonts/).
+
+Report vulnerabilities in private, as explained in [SECURITY.md](./SECURITY.md).
