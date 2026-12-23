@@ -110,6 +110,78 @@ fn a_view_cannot_be_recreated_with_a_column_that_changes_its_name() {
     assert!(plan.unsupported[0].contains("mails"), "{plan:#?}");
 }
 
+/// `users` in two schemas, and a view over it in `app`. The mail of the one in `changed` gets
+/// another type. Returns why the view is dropped, if it is.
+fn why_dropped(engine: EngineKind, changed: &str, view: &str, path: &[&str]) -> Option<String> {
+    let users = |schema| table(engine, name(schema, "users"), &["id integer", "mail text"]);
+    let mut base = model(engine, vec![users("app"), users("old")]);
+    let view = opaque(OpaqueKind::View, name("app", "mails"), view);
+    base.opaque.push(view);
+    let mut design = base.clone();
+    let mut tables = design.tables.iter_mut();
+    let table = tables.find(|t| t.name.schema == changed).unwrap();
+    table.columns[1] = Column {
+        id: table.columns[1].id.clone(),
+        ..column(engine, "mail varchar(80) NOT NULL")
+    };
+    let options = MigrationOptions {
+        search_path: path.iter().map(|s| s.to_string()).collect(),
+        ..MigrationOptions::default()
+    };
+    let plan = plan_migration(&base, &design, options);
+    assert_eq!(plan.unsupported, Vec::<String>::new());
+    assert!(!plan.steps.is_empty());
+    let count = |word: &str| {
+        let steps = plan.steps.iter();
+        steps.filter(|s| s.sql.starts_with(word)).count()
+    };
+    assert_eq!(count("DROP VIEW"), count("CREATE VIEW"));
+    let dropped = plan.steps.iter().find(|s| s.sql.starts_with("DROP VIEW"));
+    dropped.map(|step| step.explanation.clone())
+}
+
+#[test]
+fn only_the_views_of_the_table_that_changes_are_recreated() {
+    for engine in [Postgres, Sqlite] {
+        for view in [
+            "CREATE VIEW app.mails AS SELECT mail FROM app.users",
+            "CREATE VIEW app.mails AS SELECT u.mail AS \"old\" FROM \"app\" . \"users\" u",
+        ] {
+            let why = why_dropped(engine, "app", view, &[]).unwrap();
+            assert!(why.contains("mientras cambia lo que usa"), "{why}");
+            assert_eq!(why_dropped(engine, "old", view, &[]), None, "{view}");
+        }
+        // A column with the name of the table.
+        let view = "CREATE VIEW app.mails AS SELECT o.users FROM app.orders o";
+        assert_eq!(why_dropped(engine, "app", view, &[]), None);
+    }
+}
+
+#[test]
+fn a_name_without_schema_is_looked_for_in_the_search_path() {
+    let view = "CREATE VIEW app.mails AS SELECT mail FROM users";
+    for (path, used, other) in [
+        (["app", "old"], "app", "old"),
+        (["old", "app"], "old", "app"),
+        (["missing", "old"], "old", "app"),
+    ] {
+        let why = why_dropped(Postgres, used, view, &path).unwrap();
+        assert!(why.contains("mientras cambia lo que usa"), "{why}");
+        assert_eq!(why_dropped(Postgres, other, view, &path), None);
+    }
+    // Without knowing it, either of them could be the one, and the plan says so.
+    for changed in ["app", "old"] {
+        let why = why_dropped(Postgres, changed, view, &[]).unwrap();
+        assert!(
+            why.contains(&format!("por si usa «{changed}.users»")),
+            "{why}"
+        );
+    }
+    // A SQLite view only sees its own database.
+    assert!(why_dropped(Sqlite, "app", view, &[]).is_some());
+    assert_eq!(why_dropped(Sqlite, "old", view, &[]), None);
+}
+
 #[test]
 fn external_changes_are_added_unless_they_meet_the_design() {
     let base = shop(Postgres);

@@ -12,6 +12,9 @@ pub struct MigrationOptions {
     /// Creates PostgreSQL indexes without blocking writes, in exchange for doing it outside the
     /// transaction.
     pub concurrent_indexes: bool,
+    /// Schemas where PostgreSQL looks for the names that views write without one, in order.
+    /// Empty if it is not known. Texts read from the server do not need it: they always say it.
+    pub search_path: Vec<String>,
 }
 
 impl Default for MigrationOptions {
@@ -19,6 +22,7 @@ impl Default for MigrationOptions {
         Self {
             lock_timeout_ms: 5_000,
             concurrent_indexes: false,
+            search_path: Vec::new(),
         }
     }
 }
