@@ -5,8 +5,8 @@ use dbcraft_core::{
 };
 use uuid::Uuid;
 
-use crate::runtime::{Epoch, FileEvent};
-use crate::state::{DiagramSource, Level, SchemaNews, SummaryKey};
+use crate::runtime::{DesignEvent, Epoch, FileEvent};
+use crate::state::{DiagramRead, Level, SchemaNews, SummaryKey};
 
 /// Events sent back from the background Tokio runtime to the egui main thread.
 pub enum AppEvent {
@@ -38,7 +38,7 @@ pub enum AppEvent {
     DiagramRead {
         epoch: Epoch,
         read_id: u64,
-        result: Result<DiagramSource, String>,
+        result: Result<DiagramRead, String>,
     },
     SchemaRefreshed {
         epoch: Epoch,
@@ -57,6 +57,7 @@ pub enum AppEvent {
         id: u64,
         found: Completions,
     },
+    Design(DesignEvent),
     /// `tx_state` is `None` in these three when it was cancelled before getting to the session,
     /// so nothing has changed there.
     QueryFinished {

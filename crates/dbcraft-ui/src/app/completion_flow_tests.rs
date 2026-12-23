@@ -14,7 +14,7 @@ const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::COMMAND;
 
 /// Connected to a shop, with its schema already read.
-fn shop() -> Harness {
+pub(super) fn shop() -> Harness {
     let mut h = Harness::in_memory();
     h.connect();
     h.write(
@@ -23,7 +23,7 @@ fn shop() -> Harness {
     );
     h.app.run_active_tab(RunScope::All);
     h.wait_for("tablas", |app| {
-        let knows = |w: &SchemaWatch| w.schema.slot.get().model().tables.len() == 2;
+        let knows = |w: &SchemaWatch| w.index.get().model().tables.len() == 2;
         !app.tabs[0].is_running() && app.schema_watch.as_ref().is_some_and(knows)
     });
     h.write("");
@@ -31,20 +31,20 @@ fn shop() -> Harness {
 }
 
 impl Harness {
-    fn labels(&self) -> Vec<&str> {
+    pub(super) fn labels(&self) -> Vec<&str> {
         let list = self.app.completion.list.as_ref();
         list.map_or(Vec::new(), |l| {
             l.found.items.iter().map(|i| i.label.as_str()).collect()
         })
     }
 
-    fn wait_for_list(&mut self) {
+    pub(super) fn wait_for_list(&mut self) {
         self.wait_for("lista", |app| app.completion.is_open());
         self.frame(Vec::new(), NONE);
     }
 
     /// Long enough for a list to have opened if it was going to.
-    fn no_list(&mut self) {
+    pub(super) fn no_list(&mut self) {
         for _ in 0..30 {
             std::thread::sleep(Duration::from_millis(5));
             self.frame(Vec::new(), NONE);
@@ -420,7 +420,7 @@ fn postgres_proposes_from_the_search_path_of_each_console() {
         "CREATE TABLE dbcraft_test_ui.dbcraft_ui_things (id int)",
     );
     h.wait_for("esquema", |app| {
-        let index = app.schema_watch.as_ref().unwrap().schema.slot.get();
+        let index = app.schema_watch.as_ref().unwrap().index.get();
         let mut tables = index.model().tables.iter();
         tables.any(|t| t.name.name == "dbcraft_ui_things")
     });

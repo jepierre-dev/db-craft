@@ -3,19 +3,22 @@ pub mod ports;
 pub mod services;
 
 pub use domain::{
-    ArrayRef, CellRef, ColumnMeta, ConnectionConfig, ConnectionMode, DbError, DbValue,
-    EngineCapabilities, EngineKind, ExecutionOutcome, ForeignKeyMeta, IndexMeta, MetadataNode,
-    ObjectKind, ObjectPath, OpenRead, PendingRows, QueryOptions, ResultSet, RowAccess, RowPage,
-    RowPool, RowSpace, RowStore, RowStoreBuilder, RowView, ServerInfo, TableDetails, TlsMode,
-    TxState,
+    AgentAccess, AgentGrant, ArrayRef, CellRef, ColumnMeta, ConnectionConfig, ConnectionMode,
+    DbError, DbValue, EngineCapabilities, EngineKind, ExecutionOutcome, ForeignKeyMeta, IndexMeta,
+    MetadataNode, ObjectKind, ObjectPath, OpenRead, PendingRows, QueryOptions, ResultSet,
+    RowAccess, RowPage, RowPool, RowSpace, RowStore, RowStoreBuilder, RowView, ServerInfo,
+    TableDetails, TlsMode, TxState,
 };
-pub use ports::{CancelHandle, DatabaseDriver, DatabaseSession, SpillFile, SpillStorage};
+pub use ports::{
+    CancelHandle, DatabaseDriver, DatabaseSession, GuardedAction, GuardedDriver, GuardedRequest,
+    GuardedRows, GuardedSession, ReadLimits, SpillFile, SpillStorage, Truncation,
+};
 pub use services::{
     apply_row_edits, assess_risk, build_diff_sql, build_explain_sql, build_table_query,
     ends_in_code, escapes_read_only, find_parameters, format_sql, format_statements_in,
     leading_keywords, parameter_names, redact_sql_secrets, split_statements, split_url_param,
     split_url_password, statement_at_offset, substitute_parameters, summarize, tokenize,
-    write_export, CellRange, DriverRegistry, ExportFormat, GridChangeSet, InsertTarget,
-    ParameterValue, PendingCellEdit, Selection, SelectionSummary, SortDirection, SqlParameter,
-    SqlStatement, StatementRisk, TableQuery, TokenKind,
+    tries_to_write, write_export, CellRange, DriverRegistry, ExportFormat, GridChangeSet,
+    InsertTarget, ParameterValue, PendingCellEdit, Selection, SelectionSummary, SortDirection,
+    SqlParameter, SqlStatement, StatementRisk, TableQuery, TokenKind,
 };

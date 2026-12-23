@@ -1,7 +1,7 @@
-use dbcraft_core::ConnectionConfig;
+use dbcraft_core::{AgentAccess, ConnectionConfig};
 use uuid::Uuid;
 
-use crate::state::TableListing;
+use crate::state::{DiagramView, TableListing};
 
 /// What happens once the user accepts a confirmation dialog.
 pub enum ConfirmedAction {
@@ -20,7 +20,45 @@ pub enum ConfirmedAction {
     Disconnect,
     DeleteConnection(Uuid),
     ClearHistory,
+    /// Lets agents read rows of a production connection. Declining leaves what it had.
+    AllowAgentRead {
+        id: Uuid,
+        /// What agents can do with it now.
+        current: AgentAccess,
+    },
+    ClearAgentActivity,
+    /// Writes in the file of an application the change that was shown.
+    ChangeAgentApp {
+        disconnects: bool,
+    },
+    /// Another diagram, or the example, in the place of one with changes.
+    ReplaceDiagram(Option<DiagramView>),
+    CloseDiagram,
+    /// Stop editing it, without what was changed.
+    DiscardDesign,
     CloseApp,
+}
+
+impl ConfirmedAction {
+    /// Name of the safe answer.
+    pub fn cancel_label(&self) -> &'static str {
+        match self {
+            Self::AllowAgentRead { current, .. } => match current {
+                AgentAccess::None => "Mantener sin acceso",
+                AgentAccess::Schema | AgentAccess::Read => "Mantener solo el esquema",
+            },
+            _ => "Cancelar",
+        }
+    }
+
+    /// True when it only adds something and can be undone.
+    pub fn is_harmless(&self) -> bool {
+        matches!(self, Self::ChangeAgentApp { disconnects: false })
+    }
+
+    pub fn shows_sql(&self) -> bool {
+        !matches!(self, Self::ChangeAgentApp { .. })
+    }
 }
 
 /// Question shown before an action that destroys data or discards unsaved work.
@@ -28,7 +66,7 @@ pub struct Confirmation {
     pub title: String,
     /// One reason per line, already phrased as consequences.
     pub reasons: Vec<String>,
-    /// SQL about to run, when there is any.
+    /// SQL about to run, or text about to be written, when there is any.
     pub sql: Option<String>,
     /// Verb of the action ("Eliminar", "Ejecutar"...), never a bare "OK".
     pub accept_label: &'static str,

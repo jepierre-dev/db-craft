@@ -116,7 +116,7 @@ fn model() -> SchemaModel {
 
 #[test]
 fn tables_keep_their_identity_columns_and_marks() {
-    let source = DiagramSource::from_model(&model());
+    let source = DiagramSource::from_model(model());
     assert_eq!(source.keys[0].id, "c:db:pedidos");
     let marks: Vec<_> = source.graph.tables[0]
         .columns
@@ -137,7 +137,7 @@ fn tables_keep_their_identity_columns_and_marks() {
 
 #[test]
 fn a_foreign_key_without_columns_points_to_the_primary_key() {
-    let source = DiagramSource::from_model(&model());
+    let source = DiagramSource::from_model(model());
     let [relation] = source.graph.relations.as_slice() else {
         panic!("{:?}", source.graph.relations);
     };
@@ -155,7 +155,7 @@ fn everything_that_is_not_drawn_is_written_down() {
         values: Vec::new(),
         comment: None,
     });
-    let source = DiagramSource::from_model(&model);
+    let source = DiagramSource::from_model(model);
     let undrawn: Vec<_> = source
         .undrawn
         .iter()
@@ -179,7 +179,7 @@ fn everything_that_is_not_drawn_is_written_down() {
 
 #[test]
 fn schemas_are_listed_with_their_number_of_tables() {
-    let source = DiagramSource::from_model(&model());
+    let source = DiagramSource::from_model(model());
     let expected = [("public".to_string(), 1), ("ventas".to_string(), 1)];
     assert_eq!(source.schemas, expected);
 }
@@ -202,7 +202,7 @@ fn only_a_plain_single_column_index_makes_a_column_unique() {
     };
     model.tables[1].indexes = vec![index(vec![part("nombre")], Some("id > 5"))];
     let unique = |model: &SchemaModel| {
-        let source = DiagramSource::from_model(model);
+        let source = DiagramSource::from_model(model.clone());
         source.graph.tables[1].columns[0].unique
     };
     assert!(!unique(&model));
@@ -220,7 +220,7 @@ fn sqlite_primary_keys_admit_null_unless_they_are_the_row_id() {
         table("main", "b", &[("k", "TEXT")], vec![primary_key(&["k"])]),
     ];
     let nullable = |model: &SchemaModel, i: usize| {
-        let source = DiagramSource::from_model(model);
+        let source = DiagramSource::from_model(model.clone());
         source.graph.tables[i].columns[0].nullable
     };
     assert!(!nullable(&model, 0));

@@ -1,4 +1,5 @@
 use crate::services::sql_lexer::{tokenize, Token, TokenKind};
+use crate::services::sql_splitter::split_statements;
 
 /// Statement shapes that destroy data in bulk and deserve a confirmation before running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +83,29 @@ pub fn escapes_read_only(sql: &str) -> bool {
         && (1..tokens.len()).any(|i| word_at(i, "READ") && word_at(i + 1, "WRITE"))
 }
 
+/// Whether some statement of the text writes or changes structure. It only explains why something
+/// was rejected: what a function does inside cannot be seen here.
+pub fn tries_to_write(sql: &str) -> bool {
+    const ALWAYS: &[&str] = &[
+        "ALTER", "CREATE", "DROP", "GRANT", "REINDEX", "REPLACE", "REVOKE", "TRUNCATE", "VACUUM",
+    ];
+    const ROWS: &[&str] = &["DELETE", "INSERT", "MERGE", "UPDATE"];
+    split_statements(sql).iter().any(|statement| {
+        let sql = statement.sql;
+        let tokens = tokenize(sql);
+        let is_any = |t: &Token, words: &[&str]| words.iter().any(|w| t.is_word(sql, w));
+        let Some(first) = tokens.first() else {
+            return false;
+        };
+        let selects = is_any(first, &["SELECT", "WITH"]);
+        is_any(first, ALWAYS)
+            || tokens.iter().enumerate().any(|(i, t)| {
+                (is_any(t, ROWS) && starts_statement(sql, &tokens[..i]))
+                    || (selects && is_any(t, &["INTO"]))
+            })
+    })
+}
+
 /// `DELETE`/`UPDATE` only count at a statement position, which rules out `FOR UPDATE`,
 /// `ON DELETE CASCADE`, `DO UPDATE SET`, `GRANT DELETE`, trigger events, etc.
 fn starts_statement(sql: &str, before: &[Token]) -> bool {
@@ -126,6 +150,31 @@ fn drops_column(sql: &str, tokens: &[Token]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writing_is_told_apart_from_reading() {
+        for sql in [
+            "delete from t",
+            "/* SELECT */ INSERT INTO t VALUES (1) RETURNING id",
+            "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+            "WITH a AS (SELECT 1) UPDATE t SET a = 1",
+            "EXPLAIN ANALYZE DELETE FROM t",
+            "SELECT 1; DROP TABLE t",
+            "SELECT * INTO u FROM t",
+        ] {
+            assert!(tries_to_write(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM t FOR UPDATE",
+            "SELECT 'DELETE FROM t', \"drop\" FROM t -- DROP TABLE t",
+            "SELECT replace(a, 'x', 'y'), t.update FROM t",
+            "SELEC 1",
+            "EXPLAIN SELECT 1",
+            "",
+        ] {
+            assert!(!tries_to_write(sql), "{sql}");
+        }
+    }
 
     #[test]
     fn flags_bulk_destruction() {

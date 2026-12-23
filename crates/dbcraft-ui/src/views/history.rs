@@ -106,7 +106,7 @@ pub fn render_history_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
 }
 
 /// Time in the user's zone, with the date when it was not today.
-fn local_time(at: DateTime<Utc>, now: DateTime<Local>) -> String {
+pub(super) fn local_time(at: DateTime<Utc>, now: DateTime<Local>) -> String {
     let at = at.with_timezone(&Local);
     let format = if at.date_naive() == now.date_naive() {
         "%H:%M:%S"

@@ -133,7 +133,7 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         });
 
     if close_diagram {
-        app.close_diagram();
+        app.request_close_diagram(ui.ctx());
     } else if let (true, Some(diagram)) = (show_diagram, &mut app.diagram) {
         diagram.visible = true;
     }

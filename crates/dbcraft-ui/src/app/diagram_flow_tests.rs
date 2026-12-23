@@ -16,21 +16,21 @@ const SHIFT: Modifiers = Modifiers {
     ..Modifiers::COMMAND
 };
 
-fn run(h: &mut Harness, sql: &str) {
+pub(super) fn run(h: &mut Harness, sql: &str) {
     let id = h.app.active_tab().unwrap().id;
     h.app.start_statements(id, vec![sql.to_string()], None);
     settle(h);
     assert_eq!(h.app.active_tab().unwrap().last_error, None, "{sql}");
 }
 
-fn settle(h: &mut Harness) {
+pub(super) fn settle(h: &mut Harness) {
     h.wait_for("terminar", |app| {
         let tab = app.active_tab().unwrap();
         tab.run.is_none() && tab.view.paging.request.is_none()
     });
 }
 
-fn rows_read(h: &Harness) -> usize {
+pub(super) fn rows_read(h: &Harness) -> usize {
     match &h.app.active_tab().unwrap().last_result {
         Some(ExecutionOutcome::Rows(rs)) => rs.rows.len(),
         _ => panic!("rows on screen"),
@@ -41,7 +41,7 @@ fn tx(h: &Harness) -> TxState {
     h.app.active_tab().unwrap().tx_state
 }
 
-fn wait_for_diagram(h: &mut Harness) {
+pub(super) fn wait_for_diagram(h: &mut Harness) {
     h.wait_for("leer el diagrama", |app| {
         app.diagram.as_ref().unwrap().reading.is_none()
     });
@@ -66,7 +66,7 @@ fn in_front(h: &Harness) -> bool {
     h.app.diagram_in_front()
 }
 
-fn connect(h: &mut Harness, config: ConnectionConfig) {
+pub(super) fn connect(h: &mut Harness, config: ConnectionConfig) {
     h.app.connect_to_saved(config);
     h.wait_for("conexión", |app| {
         app.active_connection.is_some() && app.connecting.is_none()
@@ -96,7 +96,7 @@ fn check_open_read(h: &mut Harness, table: &str) {
     assert_eq!(rs.rows.value(199, 0), Some(expected), "no row is skipped");
 }
 
-fn fill(table: &str) -> String {
+pub(super) fn fill(table: &str) -> String {
     format!(
         "INSERT INTO {table} WITH RECURSIVE n(i) AS \
          (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250) SELECT i, 'x' FROM n"
@@ -179,9 +179,16 @@ fn postgres_diagrams_leave_reads_and_transactions_of_consoles_alone() {
     assert_eq!(tx(&h), TxState::InTransaction);
     // A table that the console is changing is locked, and the view needs it.
     run(&mut h, &format!("ALTER TABLE {table} ADD COLUMN extra int"));
+    // Nobody has confirmed anything, so there is no need to read it again.
+    assert!(!read_diagram(&mut h).contains(&"borrador".to_string()));
+    let said = |h: &Harness| h.app.messages.entries().back().unwrap().text.clone();
+    assert!(!said(&h).contains("transacción sin terminar"));
+    h.app.open_new_tab();
+    run(&mut h, &format!("CREATE TABLE {schema}.otra (id int)"));
+    h.app.activate_tab(0);
     h.app.refresh_diagram();
     wait_for_diagram(&mut h);
-    let explanation = &h.app.messages.entries().back().unwrap().text;
+    let explanation = said(&h);
     assert!(
         explanation.contains("transacción sin terminar"),
         "{explanation}"
@@ -270,7 +277,7 @@ fn diagrams_are_not_saved_as_consoles() {
     assert!(h.app.diagram.is_none());
 }
 
-fn ask_to_close(h: &mut Harness) -> bool {
+pub(super) fn ask_to_close(h: &mut Harness) -> bool {
     let info = ViewportInfo {
         events: vec![ViewportEvent::Close],
         ..ViewportInfo::default()
@@ -283,7 +290,7 @@ fn ask_to_close(h: &mut Harness) -> bool {
     commands.contains(&egui::ViewportCommand::CancelClose)
 }
 
-fn answer(h: &mut Harness) {
+pub(super) fn answer(h: &mut Harness) {
     let confirmation = h.app.confirmation.take().expect("a question");
     let ctx = h.ctx.clone();
     h.app.run_confirmed(confirmation.action, &ctx);

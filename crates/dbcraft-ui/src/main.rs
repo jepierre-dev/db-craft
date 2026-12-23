@@ -8,11 +8,13 @@ mod theme;
 mod views;
 
 use dbcraft_core::{DriverRegistry, RowPool, SpillStorage};
+use dbcraft_mcp::clients::{ClientPaths, ServerEntry};
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
 use dbcraft_storage::{AppStore, SpillDir};
 
 use crate::app::DbCraftApp;
+use crate::runtime::agents::AgentApps;
 
 /// Memory for the rows of every open result. Past it, they go to a private temporary file.
 const RESULTS_MEMORY: usize = 256 * 1024 * 1024;
@@ -58,7 +60,15 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         "DB Craft",
         native_options,
-        Box::new(move |cc| Ok(Box::new(DbCraftApp::new(cc, registry, store, pool)))),
+        Box::new(move |cc| {
+            let app = DbCraftApp::new(cc, registry, store, pool);
+            Ok(Box::new(app.with_agent_apps(std::sync::Arc::new(|| {
+                AgentApps {
+                    paths: ClientPaths::from_system(),
+                    entry: ServerEntry::beside_this_program(),
+                }
+            }))))
+        }),
     );
     // There is neither a window nor a console where it could be read.
     #[cfg(windows)]

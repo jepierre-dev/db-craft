@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dbcraft_complete::{complete_known, Completions, Request, Statements};
+use dbcraft_complete::{complete_known, Completions, IndexSlot, Request, Statements};
 use dbcraft_core::services::Refresh;
 use dbcraft_core::DbError;
 use tokio::sync::watch;
@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use crate::runtime::sessions::Sessions;
 use crate::runtime::worker::Emitter;
 use crate::runtime::{AppEvent, Epoch};
-use crate::state::{ConnectionSchema, SchemaNews};
+use crate::state::SchemaNews;
 
 /// Prudent for a database in use: from here on it is not worth it.
 const LONGEST_REFRESH: Duration = Duration::from_secs(30);
@@ -21,7 +21,7 @@ pub struct CompletionJob {
     pub sql: String,
     pub cursor: usize,
     pub search_path: Vec<String>,
-    pub schema: Arc<ConnectionSchema>,
+    pub index: Arc<IndexSlot>,
 }
 
 pub(super) type JobSender = watch::Sender<Option<CompletionJob>>;
@@ -55,7 +55,7 @@ fn answer(job: &CompletionJob, known: &mut Statements) -> Completions {
         search_path: &job.search_path,
         ..Request::new(&job.sql, job.cursor)
     };
-    complete_known(&job.schema.slot.get(), &request, known)
+    complete_known(&job.index.get(), &request, known)
 }
 
 /// Brings the schema of the connection up to date, with its index.
@@ -63,14 +63,14 @@ pub(super) async fn refresh(
     sessions: &Sessions,
     epoch: Epoch,
     read_id: u64,
-    schema: Arc<ConnectionSchema>,
+    index: Arc<IndexSlot>,
     out: &Emitter,
 ) {
     let result = sessions
-        .refresh_schema(epoch, read_id, &schema.cache, LONGEST_REFRESH)
+        .refresh_schema(epoch, read_id, LONGEST_REFRESH)
         .await;
     let (news, search_path) = match result {
-        Ok((refresh, path)) => (update_index(refresh, schema).await, Some(path)),
+        Ok((refresh, path)) => (update_index(refresh, index).await, Some(path)),
         Err(DbError::UnsupportedOperation(_)) => (SchemaNews::Busy, None),
         Err(DbError::Cancelled) => {
             let seconds = LONGEST_REFRESH.as_secs();
@@ -87,14 +87,14 @@ pub(super) async fn refresh(
     });
 }
 
-async fn update_index(refresh: Refresh, schema: Arc<ConnectionSchema>) -> SchemaNews {
+async fn update_index(refresh: Refresh, index: Arc<IndexSlot>) -> SchemaNews {
     match refresh {
-        // Nothing new for the cache may still be new here: a refresh that is interrupted when it
-        // had just finished leaves its schema there, and nobody hears about it.
+        // Nothing new for the cache may still be new here: the diagram reads through it too, and
+        // a refresh that is interrupted when it had just finished leaves its schema there.
         Refresh::Updated(cached) | Refresh::Unchanged(cached) => {
             let versioned = cached.has_version();
-            let updated = !Arc::ptr_eq(schema.slot.get().model(), &cached.model);
-            let build = move || schema.slot.update(&cached.model);
+            let updated = !Arc::ptr_eq(index.get().model(), &cached.model);
+            let build = move || index.update(&cached.model);
             match tokio::task::spawn_blocking(build).await {
                 Ok(()) => SchemaNews::Confirmed { updated, versioned },
                 Err(err) => SchemaNews::Failed(format!("error interno: {err}")),
@@ -110,6 +110,7 @@ async fn update_index(refresh: Refresh, schema: Arc<ConnectionSchema>) -> Schema
 
 #[cfg(test)]
 mod tests {
+    use dbcraft_core::services::SchemaCache;
     use dbcraft_core::{ConnectionConfig, DatabaseDriver, EngineKind, QueryOptions};
     use dbcraft_sqlite::SqliteDriver;
 
@@ -124,18 +125,19 @@ mod tests {
             let sql = "CREATE TABLE orders (id INTEGER)";
             let done = session.execute(sql, QueryOptions::default()).await;
             assert!(done.is_ok());
-            let schema = Arc::new(ConnectionSchema::new(EngineKind::Sqlite));
+            let (cache, index) = (SchemaCache::default(), IndexSlot::new(EngineKind::Sqlite));
+            let index = Arc::new(index);
             // Its answer is lost.
-            let lost = schema.cache.refresh(session.as_mut()).await;
+            let lost = cache.refresh(session.as_mut()).await;
             assert!(matches!(lost, Ok(Refresh::Updated(_))));
 
             for updated in [true, false] {
-                let refresh = schema.cache.refresh(session.as_mut()).await.unwrap();
+                let refresh = cache.refresh(session.as_mut()).await.unwrap();
                 assert!(matches!(refresh, Refresh::Unchanged(_)));
-                let news = update_index(refresh, Arc::clone(&schema)).await;
+                let news = update_index(refresh, Arc::clone(&index)).await;
                 let versioned = true;
                 assert_eq!(news, SchemaNews::Confirmed { updated, versioned });
-                assert_eq!(schema.slot.get().model().tables.len(), 1);
+                assert_eq!(index.get().model().tables.len(), 1);
             }
         });
     }

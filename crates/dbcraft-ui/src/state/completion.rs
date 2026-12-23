@@ -16,13 +16,13 @@ pub const VISIBLE_ROWS: usize = 10;
 
 /// Text box that completes what is written in it, by the tab it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Field {
+pub enum CompletedField {
     Editor(Uuid),
     /// The condition over the result of a table.
     Filter(Uuid),
 }
 
-impl Field {
+impl CompletedField {
     pub fn tab(self) -> Uuid {
         match self {
             Self::Editor(tab) | Self::Filter(tab) => tab,
@@ -33,7 +33,7 @@ impl Field {
 /// A cursor in a version of a text. Proposals are only valid for the one they were made for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
-    pub field: Field,
+    pub field: CompletedField,
     pub version: u64,
     pub cursor: usize,
 }
@@ -124,7 +124,7 @@ pub struct CompletionState {
     sent: Option<Sent>,
     held: Option<Held>,
     /// Start of the word where the user closed the list.
-    muted: Option<(Field, usize)>,
+    muted: Option<(CompletedField, usize)>,
     /// Start of the word at the cursor.
     word: usize,
     /// A proposal was just accepted, and whether something goes right after it.

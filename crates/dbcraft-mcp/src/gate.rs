@@ -1,0 +1,181 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
+use dbcraft_core::{split_url_password, AgentAccess, ConnectionConfig, DbError, EngineKind};
+use dbcraft_storage::{AgentCall, AgentOutcome, AppStore, StorageError};
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Why a call ends without a result. The text is for the agent.
+#[derive(Debug, Error)]
+pub(crate) enum CallError {
+    #[error("El acceso de agentes está desactivado en DB Craft. Solo puede activarlo el usuario.")]
+    Disabled,
+    /// The same whether the connection does not exist or is not allowed.
+    #[error("No hay ninguna conexión permitida con ese nombre o identificador.")]
+    UnknownConnection,
+    #[error("Hay varias conexiones permitidas con ese nombre: usa el identificador.")]
+    AmbiguousConnection,
+    #[error("{0}")]
+    NotAllowed(String),
+    /// It was not a read.
+    #[error("Rechazada: {0}.")]
+    Blocked(String),
+    #[error("{0}")]
+    Invalid(String),
+    /// What the engine answered. It may quote data, so it is shown as such.
+    #[error("La base de datos no pudo completar la operación.")]
+    Engine(String),
+    #[error("La operación superó el tiempo máximo y se canceló en la base de datos.")]
+    TimedOut,
+    #[error("Operación cancelada.")]
+    Cancelled,
+    #[error("Hay demasiadas operaciones a la vez. Espera a que termine alguna.")]
+    Busy,
+    #[error("No se pudieron leer los datos locales de DB Craft.")]
+    Storage,
+}
+
+impl CallError {
+    pub fn outcome(&self) -> AgentOutcome {
+        match self {
+            Self::Disabled
+            | Self::UnknownConnection
+            | Self::AmbiguousConnection
+            | Self::NotAllowed(_) => AgentOutcome::Denied,
+            Self::Blocked(_) => AgentOutcome::Blocked,
+            Self::TimedOut => AgentOutcome::TimedOut,
+            Self::Cancelled => AgentOutcome::Cancelled,
+            Self::Invalid(_) | Self::Engine(_) | Self::Busy | Self::Storage => AgentOutcome::Failed,
+        }
+    }
+
+    /// `secret` is the password in use: no driver should mention it, and this makes sure.
+    pub fn from_engine(err: DbError, secret: Option<&str>) -> Self {
+        match err {
+            DbError::Cancelled => Self::TimedOut,
+            DbError::Blocked(reason) => Self::Blocked(reason),
+            DbError::UnsupportedOperation(reason) => Self::Invalid(format!("Rechazada: {reason}.")),
+            other => {
+                let text = other.to_string();
+                Self::Engine(match secret.filter(|s| !s.is_empty()) {
+                    Some(secret) => text.replace(secret, "***"),
+                    None => text,
+                })
+            }
+        }
+    }
+}
+
+/// The only way to a connection. Permissions are read from disk every time, so what the user
+/// changes in the app applies to the next call and even to the ones already running.
+#[derive(Clone)]
+pub(crate) struct Gate {
+    store: Arc<Mutex<AppStore>>,
+}
+
+impl Gate {
+    pub fn new(store: AppStore) -> Self {
+        Self {
+            store: Arc::new(Mutex::new(store)),
+        }
+    }
+
+    /// The store reads files and may ask the credential vault: never on the async thread.
+    async fn with<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&AppStore) -> Result<T, StorageError> + Send + 'static,
+    ) -> Result<T, CallError> {
+        let store = Arc::clone(&self.store);
+        let work = tokio::task::spawn_blocking(move || {
+            action(&store.lock().unwrap_or_else(PoisonError::into_inner))
+        });
+        match work.await {
+            Ok(Ok(value)) => Ok(value),
+            _ => {
+                eprintln!("dbcraft-mcp: fallo al usar los datos locales de DB Craft");
+                Err(CallError::Storage)
+            }
+        }
+    }
+
+    /// What the agent may know that exists.
+    pub async fn connections(&self) -> Result<Vec<(ConnectionConfig, AgentAccess)>, CallError> {
+        let (enabled, connections) = self
+            .with(|store| Ok((store.agents_enabled()?, store.connections_for_agents()?)))
+            .await?;
+        if enabled {
+            Ok(connections)
+        } else {
+            Err(CallError::Disabled)
+        }
+    }
+
+    /// Finds a connection by identifier or by exact name, if it allows what is needed.
+    pub async fn find(
+        &self,
+        reference: &str,
+        needed: AgentAccess,
+    ) -> Result<ConnectionConfig, CallError> {
+        let connections = self.connections().await?;
+        let id = Uuid::parse_str(reference.trim()).ok();
+        let mut matches: Vec<_> = connections
+            .into_iter()
+            .filter(|(c, _)| Some(c.id) == id || c.name == reference)
+            .collect();
+        if matches.len() > 1 {
+            matches.retain(|(c, _)| Some(c.id) == id);
+            if matches.is_empty() {
+                return Err(CallError::AmbiguousConnection);
+            }
+        }
+        let (config, access) = matches.pop().ok_or(CallError::UnknownConnection)?;
+        if access >= needed {
+            return Ok(config);
+        }
+        Err(CallError::NotAllowed(format!(
+            "La conexión «{}» solo permite ver el esquema, no leer filas. Solo puede cambiarlo el \
+             usuario, en DB Craft.",
+            config.name
+        )))
+    }
+
+    /// Whether a connection found earlier still allows it and still is the same database.
+    pub async fn check_again(
+        &self,
+        config: &ConnectionConfig,
+        needed: AgentAccess,
+    ) -> Result<(), CallError> {
+        let now = self.find(&config.id.to_string(), needed).await?;
+        let place = |c: &ConnectionConfig| {
+            let database = c.database.clone();
+            // The application may move the password out of the URL meanwhile: it is the same place.
+            let url = c.url.as_deref().map(|url| split_url_password(url).0);
+            (c.engine, c.host.clone(), c.port, database, url)
+        };
+        if place(&now) == place(config) {
+            Ok(())
+        } else {
+            Err(CallError::UnknownConnection)
+        }
+    }
+
+    /// Adds the password, right before connecting.
+    pub async fn unlock(&self, config: ConnectionConfig) -> Result<ConnectionConfig, CallError> {
+        if config.engine == EngineKind::Sqlite {
+            // A file has no password, and the vault may not even exist.
+            return Ok(config);
+        }
+        self.with(move |store| store.resolve_with_secret(&config))
+            .await
+    }
+
+    pub async fn begin(&self, call: AgentCall) -> Result<i64, CallError> {
+        self.with(move |store| store.begin_agent_call(&call)).await
+    }
+
+    pub async fn finish(&self, id: i64, outcome: AgentOutcome, rows: Option<u64>, elapsed_ms: u64) {
+        let work = self.with(move |store| store.finish_agent_call(id, outcome, rows, elapsed_ms));
+        // Already reported to the error stream. The entry stays as not finished.
+        let _ = work.await;
+    }
+}

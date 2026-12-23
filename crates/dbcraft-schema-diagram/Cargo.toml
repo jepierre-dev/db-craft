@@ -1,0 +1,11 @@
+[package]
+name = "dbcraft-schema-diagram"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dbcraft-core.workspace = true
+dbcraft-design.workspace = true
+dbcraft-diagram.workspace = true

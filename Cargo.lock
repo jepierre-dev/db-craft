@@ -923,8 +923,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcraft-design"
+version = "0.2.0"
+dependencies = [
+ "dbcraft-core",
+ "dbcraft-schema",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "dbcraft-diagram"
 version = "0.2.0"
+
+[[package]]
+name = "dbcraft-mcp"
+version = "0.2.0"
+dependencies = [
+ "dbcraft-core",
+ "dbcraft-diagram",
+ "dbcraft-postgres",
+ "dbcraft-schema",
+ "dbcraft-schema-diagram",
+ "dbcraft-sqlite",
+ "dbcraft-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "toml_edit",
+ "uuid",
+]
 
 [[package]]
 name = "dbcraft-postgres"
@@ -954,6 +983,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcraft-schema-diagram"
+version = "0.2.0"
+dependencies = [
+ "dbcraft-core",
+ "dbcraft-design",
+ "dbcraft-diagram",
+]
+
+[[package]]
 name = "dbcraft-sqlite"
 version = "0.2.0"
 dependencies = [
@@ -962,6 +1000,7 @@ dependencies = [
  "dbcraft-schema",
  "rusqlite",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -988,8 +1027,12 @@ dependencies = [
  "chrono",
  "dbcraft-complete",
  "dbcraft-core",
+ "dbcraft-design",
  "dbcraft-diagram",
+ "dbcraft-mcp",
  "dbcraft-postgres",
+ "dbcraft-schema",
+ "dbcraft-schema-diagram",
  "dbcraft-sqlite",
  "dbcraft-storage",
  "eframe",
@@ -4058,6 +4101,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -4069,6 +4113,12 @@ checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracing"

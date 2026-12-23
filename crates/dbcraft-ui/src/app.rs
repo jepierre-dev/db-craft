@@ -1,10 +1,21 @@
+mod agents;
+#[cfg(test)]
+mod agents_tests;
 pub(crate) mod completion;
+#[cfg(test)]
+mod completion_diagram_tests;
 #[cfg(test)]
 mod completion_flow_tests;
 mod connections;
 #[cfg(test)]
 mod console_results_tests;
 mod consoles;
+mod design;
+mod design_exit;
+#[cfg(test)]
+mod design_flow_tests;
+#[cfg(test)]
+mod design_held_tests;
 #[cfg(test)]
 mod diagram_flow_tests;
 mod diagrams;
@@ -28,13 +39,16 @@ mod window;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, MetadataNode, ObjectPath};
 use dbcraft_core::{RowPool, ServerInfo, TableDetails};
 use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
 
 use crate::app::consoles::Autosave;
 use crate::app::held_input::HeldInput;
+use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
 use crate::runtime::{BackendWorker, Epoch};
+use crate::state::agents::AgentsState;
 use crate::state::{
     BottomTab, CompletionState, Confirmation, ConnectionForm, DiagramState, DiscardPrompt, FindBar,
     Level, MessageLog, ParameterEntry, ParameterPrompt, QueryTab, SchemaWatch, DEFAULT_SQL,
@@ -47,6 +61,8 @@ pub struct ActiveConnection {
     pub epoch: Epoch,
     pub config: ConnectionConfig,
     pub info: ServerInfo,
+    /// What the engine will answer if asked to change the schema.
+    pub guard: MigrationGuard,
 }
 
 pub struct DbCraftApp {
@@ -97,6 +113,11 @@ pub struct DbCraftApp {
 
     // Entity-relationship diagram, in front of the consoles while it is visible
     pub(crate) diagram: Option<DiagramState>,
+
+    // AI agents: the panel, the thread that reads and writes for it, and where applications are
+    pub(crate) agents: AgentsState,
+    agents_worker: Option<AgentsWorker>,
+    find_agent_apps: FindApps,
 
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
@@ -232,6 +253,13 @@ impl DbCraftApp {
             loading_structure: false,
             structure_error: None,
             diagram: None,
+            agents: AgentsState::default(),
+            agents_worker: None,
+            // Nothing by default, so that no test can reach the real applications.
+            find_agent_apps: Arc::new(|| AgentApps {
+                paths: None,
+                entry: None,
+            }),
             conn_form: ConnectionForm::default(),
             confirmation: None,
             discard_prompt: None,
@@ -264,7 +292,13 @@ impl DbCraftApp {
     }
 
     pub(crate) fn toggle_explorer(&mut self) {
-        self.explorer_open = !self.explorer_open;
+        if self.agents.open {
+            // It was hidden behind the other panel.
+            self.toggle_agents();
+            self.explorer_open = true;
+        } else {
+            self.explorer_open = !self.explorer_open;
+        }
         self.remember("explorer_open", &self.explorer_open.to_string());
     }
 
@@ -285,9 +319,14 @@ impl DbCraftApp {
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
         self.confirmation.is_some()
+            || self.agents.detail.is_some()
             || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
+            || self
+                .diagram
+                .as_ref()
+                .is_some_and(|d| d.refresh_prompt.is_some())
             || self.command_palette_open
             || self
                 .tabs
@@ -322,6 +361,7 @@ impl eframe::App for DbCraftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events(ctx);
         self.process_console_events();
+        self.process_agent_events();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);
         views::diagram::handle_shortcuts(self, ctx);
@@ -330,7 +370,9 @@ impl eframe::App for DbCraftApp {
         views::toolbar::render_top_bar(self, ctx);
         views::status_bar::render_status_bar(self, ctx);
         views::tool_stripe::render_tool_stripe(self, ctx);
-        if self.explorer_open {
+        if self.agents.open {
+            views::agents::render_agents_panel(self, ctx);
+        } else if self.explorer_open {
             views::explorer::render_explorer_panel(self, ctx);
         }
         views::workspace::render_workspace_panel(self, ctx);
@@ -341,14 +383,19 @@ impl eframe::App for DbCraftApp {
             views::diff_modal::render_diff_modal(self, ctx);
             views::command_palette::render_command_palette(self, ctx);
             views::parameter_dialog::render_parameter_dialog(self, ctx);
+            views::diagram::render_refresh_dialog(self, ctx);
             views::discard_dialog::render_discard_dialog(self, ctx);
         }
+        views::agents::render_call_dialog(self, ctx);
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         views::toasts::render_toasts(self, ctx);
         self.autosave_consoles();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(worker) = self.agents_worker.take() {
+            worker.finish();
+        }
         self.save_consoles_and_finish();
     }
 }

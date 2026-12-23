@@ -24,7 +24,7 @@ impl Desk {
 
     fn frame(&mut self, typed: Typed) {
         let place = Place {
-            field: Field::Editor(Uuid::nil()),
+            field: CompletedField::Editor(Uuid::nil()),
             version: self.version,
             cursor: self.text.len(),
         };

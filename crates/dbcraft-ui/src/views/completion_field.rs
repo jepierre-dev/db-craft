@@ -6,7 +6,7 @@ use egui::text::CCursor;
 use egui::{EventFilter, Galley, Pos2, Response};
 
 use crate::state::completion::{Accepted, Outcome, Place, Typed};
-use crate::state::{CompletionState, Field, ListKey};
+use crate::state::{CompletedField, CompletionState, ListKey};
 use crate::views::completion_events::{
     event_of, follow_composition, is_ask, is_input, is_repeated, list_key, pressed_key, typed,
 };
@@ -79,7 +79,7 @@ pub fn before(
 
 /// The text box as it was left at the end of the frame.
 pub struct Written<'a> {
-    pub field: Field,
+    pub field: CompletedField,
     pub text: &'a str,
     pub version: u64,
     /// In bytes. The end is where the cursor is.

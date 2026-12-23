@@ -9,16 +9,20 @@ use crate::state::{Camera, DiagramSource};
 use crate::theme::ThemeMode;
 
 /// The view in a window without a screen.
-struct Window {
-    ctx: egui::Context,
-    diagram: DiagramState,
-    size: Vec2,
-    time: f64,
-    requests: Vec<Request>,
+pub struct Window {
+    pub ctx: egui::Context,
+    pub diagram: DiagramState,
+    pub size: Vec2,
+    pub time: f64,
+    pub requests: Vec<Request>,
 }
 
 impl Window {
     fn new(graph: DiagramGraph, size: Vec2) -> Self {
+        Self::showing(DiagramSource::from_graph(graph), size)
+    }
+
+    pub fn showing(source: DiagramSource, size: Vec2) -> Self {
         let ctx = egui::Context::default();
         theme::fonts::install_fonts(&ctx);
         theme::apply_theme(&ctx, ThemeMode::Dark);
@@ -27,7 +31,7 @@ impl Window {
             let _ = sender.send(());
         });
         let mut diagram = DiagramState::new("Prueba", DiagramView::All, wake);
-        diagram.receive(DiagramSource::from_graph(graph));
+        diagram.receive(source);
         diagram.draw(Vec::new(), true);
         receiver.recv().unwrap();
         let mut window = Self {
@@ -43,7 +47,7 @@ impl Window {
         window
     }
 
-    fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+    pub fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
         let input = RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -52,18 +56,22 @@ impl Window {
             ..RawInput::default()
         };
         let p = Palette::dark();
+        let target = review::Target {
+            name: "prueba".into(),
+            refusal: None,
+        };
         self.ctx.run(input, |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new())
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let request = render(&mut self.diagram, ui, &p, true);
+                    let request = render(&mut self.diagram, ui, &p, true, &target);
                     self.requests.extend(request);
                 });
         })
     }
 
-    fn drag(&mut self, from: Pos2, to: Pos2) {
+    pub fn drag(&mut self, from: Pos2, to: Pos2) {
         self.drag_with(PointerButton::Primary, from, to);
     }
 
@@ -81,7 +89,7 @@ impl Window {
         self.frame(vec![button(to, false)]);
     }
 
-    fn table(&self, index: usize) -> dbcraft_diagram::Rect {
+    pub fn table(&self, index: usize) -> dbcraft_diagram::Rect {
         self.diagram.scene.as_ref().unwrap().table_rects()[index]
     }
 
@@ -96,7 +104,7 @@ impl Window {
     }
 
     fn canvas_height(&self) -> f32 {
-        self.size.y - BARS_HEIGHT
+        self.diagram.canvas.y
     }
 }
 
@@ -171,7 +179,7 @@ fn the_search_never_covers_the_buttons() {
 }
 
 /// Texts on the screen.
-fn texts(window: &mut Window) -> Vec<String> {
+pub fn texts(window: &mut Window) -> Vec<String> {
     let output = window.frame(Vec::new());
     let texts = output.shapes.iter().filter_map(|s| match &s.shape {
         egui::Shape::Text(t) => Some(t.galley.text().to_string()),
@@ -232,7 +240,7 @@ fn what_is_not_drawn_is_said_on_the_screen() {
     // Even with nothing at all to draw.
     let mut window = Window::new(DiagramGraph::default(), vec2(1_200.0, 800.0));
     assert!(!texts(&mut window).iter().any(|t| t.contains("sin dibujar")));
-    window.diagram.receive(DiagramSource::from_model(&model));
+    window.diagram.receive(DiagramSource::from_model(model));
     window.diagram.draw(Vec::new(), false);
     while window.diagram.is_arranging() {
         window.frame(Vec::new());
@@ -296,4 +304,44 @@ fn measure_frame() {
             );
         }
     }
+}
+
+#[test]
+fn the_minimap_is_only_offered_when_there_is_one_to_show() {
+    let mut window = Window::new(sample::workshop(), Vec2::new(1_200.0, 800.0));
+    let press = |window: &mut Window, label: &str| {
+        let output = window.frame(Vec::new());
+        let button = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        });
+        let pos = button.expect(label);
+        window.requests.clear();
+        window.frame(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            window.frame(vec![Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        let asked = window.requests.iter();
+        asked
+            .filter(|r| matches!(r, Request::ToggleMinimap))
+            .count()
+    };
+    // Everything is in view when it opens, so there is nothing to hide.
+    assert!(window.diagram.minimap);
+    assert_eq!(press(&mut window, "Mostrar minimapa"), 0);
+
+    window.diagram.camera.zoom = 2.0;
+    window.frame(Vec::new());
+    assert_eq!(press(&mut window, "Ocultar minimapa"), 1);
+    window.diagram.minimap = false;
+    assert_eq!(press(&mut window, "Mostrar minimapa"), 1);
+
+    window.size = Vec2::new(1_200.0, 200.0);
+    window.frame(Vec::new());
+    assert_eq!(press(&mut window, "Mostrar minimapa"), 0);
 }

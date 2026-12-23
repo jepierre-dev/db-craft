@@ -10,7 +10,7 @@ use crate::app::DbCraftApp;
 use crate::runtime::{CompletionJob, UiCommand};
 use crate::state::completion::Accepted;
 use crate::state::text_edit::Edited;
-use crate::state::{Field, Level, QueryTab, SchemaNews, SchemaWatch};
+use crate::state::{CompletedField, Level, QueryTab, SchemaNews, SchemaWatch};
 use crate::views::completion_popup::{self, PopupAction};
 
 /// Setting that says whether the list opens by itself.
@@ -48,7 +48,7 @@ impl DbCraftApp {
         }
     }
 
-    fn send_completion(&mut self, id: u64, field: Field, cursor: usize, asked: bool) {
+    fn send_completion(&mut self, id: u64, field: CompletedField, cursor: usize, asked: bool) {
         let quote = self.active_identifier_quote();
         let Some(watch) = &self.schema_watch else {
             self.completion.close();
@@ -62,8 +62,8 @@ impl DbCraftApp {
             return;
         };
         let (sql, ahead) = match field {
-            Field::Editor(_) => (tab.sql.clone(), 0),
-            Field::Filter(_) => {
+            CompletedField::Editor(_) => (tab.sql.clone(), 0),
+            CompletedField::Filter(_) => {
                 let before = before_filter(tab, quote);
                 (format!("{before}{})", tab.view.filter_draft), before.len())
             }
@@ -73,7 +73,7 @@ impl DbCraftApp {
             sql,
             cursor: ahead + cursor,
             search_path: watch.search_path(tab.id).to_vec(),
-            schema: Arc::clone(&watch.schema),
+            index: Arc::clone(&watch.index),
         });
     }
 
@@ -86,8 +86,8 @@ impl DbCraftApp {
             return;
         };
         let text = match place.field {
-            Field::Editor(_) => &tab.sql,
-            Field::Filter(_) => {
+            CompletedField::Editor(_) => &tab.sql,
+            CompletedField::Filter(_) => {
                 let ahead = before_filter(tab, quote).len();
                 if found.replace.start < ahead {
                     found = Completions::default();
@@ -102,10 +102,10 @@ impl DbCraftApp {
         }
     }
 
-    pub(crate) fn accept_completion(&mut self, field: Field, accepted: Accepted) {
+    pub(crate) fn accept_completion(&mut self, field: CompletedField, accepted: Accepted) {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == field.tab()) {
             insert(&self.ctx, tab, field, accepted);
-            self.reveal_cursor |= matches!(field, Field::Editor(_));
+            self.reveal_cursor |= matches!(field, CompletedField::Editor(_));
         }
     }
 
@@ -126,7 +126,7 @@ impl DbCraftApp {
 
     fn drop_schema_watch(&mut self) {
         if let Some(watch) = self.schema_watch.take() {
-            self.worker.send(UiCommand::DropSchema(watch.schema));
+            self.worker.send(UiCommand::DropIndex(watch.index));
         }
     }
 
@@ -159,7 +159,7 @@ impl DbCraftApp {
             self.worker.send(UiCommand::RefreshSchema {
                 epoch: active.epoch,
                 read_id,
-                schema: Arc::clone(&watch.schema),
+                index: Arc::clone(&watch.index),
             });
         }
     }
@@ -197,7 +197,7 @@ fn before_filter(tab: &QueryTab, quote: char) -> String {
 }
 
 /// Puts a proposal in its place, as one undo step.
-pub fn insert(ctx: &egui::Context, tab: &mut QueryTab, field: Field, accepted: Accepted) {
+pub fn insert(ctx: &egui::Context, tab: &mut QueryTab, field: CompletedField, accepted: Accepted) {
     let Accepted { replace, proposal } = accepted;
     let cursor = replace.start + proposal.caret;
     let edited = |text: &str| {
@@ -206,11 +206,11 @@ pub fn insert(ctx: &egui::Context, tab: &mut QueryTab, field: Field, accepted: A
         edited
     };
     match field {
-        Field::Editor(_) => {
+        CompletedField::Editor(_) => {
             let edited = edited(&tab.sql);
             apply_edit(ctx, tab, edited);
         }
-        Field::Filter(id) => {
+        CompletedField::Filter(id) => {
             let edited = edited(&tab.view.filter_draft);
             let before = tab.view.filter_cursor..tab.view.filter_cursor;
             edit_text(

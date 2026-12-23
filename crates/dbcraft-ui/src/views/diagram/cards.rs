@@ -1,13 +1,14 @@
 use dbcraft_diagram::metrics::{
     self, HEADER_HEIGHT, NAME_FONT, NAME_INDENT, PADDING, ROW_HEIGHT, TITLE_FONT, TYPE_FONT,
 };
-use dbcraft_diagram::{Column, DiagramScene, Table};
+use dbcraft_diagram::{Column, DiagramScene, Mark, Table};
 use egui::{
     Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
 use super::canvas::Highlight;
 use super::look::{half_points, Detail, Look};
+use super::marks;
 use crate::theme::{self, icons, Icon};
 
 const CORNER: f32 = 6.0;
@@ -61,6 +62,8 @@ fn paint(
     let radius = CornerRadius::same(look.size(CORNER).clamp(1.0, 14.0) as u8);
     let border = if selected || highlight.focus == Some(index) {
         Stroke::new(2.0_f32, p.accent_fg)
+    } else if table.mark != Mark::Same {
+        Stroke::new(1.5_f32, look.faded(marks::color(p, table.mark), faded))
     } else {
         Stroke::new(1.0_f32, look.faded(p.bg_active, faded))
     };
@@ -115,7 +118,9 @@ fn paint(
             let inner = row.shrink2(Vec2::new(look.size(4.0), look.size(1.0)));
             painter.rect_filled(inner, look.size(4.0), p.accent_bg);
         }
-        paint_column(ui, painter, look, column, row, faded);
+        // In a new table everything is new.
+        let shows_mark = table.mark != Mark::New;
+        paint_column(ui, painter, look, (column, shows_mark), row, faded);
     }
     painter.rect_stroke(rect, radius, border, StrokeKind::Inside);
 }
@@ -131,7 +136,8 @@ fn paint_centered_name(painter: &Painter, look: &Look<'_>, table: &Table, rect: 
     }
     let color = look.faded(look.p.text_primary, faded);
     let font = FontId::proportional(size);
-    let galley = painter.layout_no_wrap(table.name.clone(), font, color);
+    let name = format!("{}{}", marks::sign(table.mark), table.name);
+    let galley = painter.layout_no_wrap(name, font, color);
     painter.galley(rect.center() - galley.size() * 0.5, galley, color);
 }
 
@@ -146,7 +152,15 @@ fn paint_header(
     let p = look.p;
     let inner = rect.shrink2(Vec2::new(look.size(PADDING), 0.0));
     let mut room = inner.width();
-    if !table.schema.is_empty() && look.detail == Detail::Types {
+    if let Some(label) = marks::table_label(table.mark) {
+        let color = look.faded(marks::color(p, table.mark), faded);
+        let font = FontId::monospace(look.font_size(TYPE_FONT - 1.0));
+        let galley = painter.layout_no_wrap(label.to_string(), font, color);
+        let size = galley.size();
+        let pos = Pos2::new(inner.right() - size.x, inner.center().y - size.y * 0.5);
+        painter.galley(pos, galley, color);
+        room -= size.x + look.size(8.0);
+    } else if !table.schema.is_empty() && look.detail == Detail::Types {
         let color = look.faded(p.text_secondary, faded);
         let font = FontId::monospace(look.font_size(TYPE_FONT));
         let name = look.size(metrics::title_width(&table.name));
@@ -182,7 +196,7 @@ fn paint_column(
     ui: &Ui,
     painter: &Painter,
     look: &Look<'_>,
-    column: &Column,
+    (column, shows_mark): (&Column, bool),
     row: Rect,
     faded: bool,
 ) {
@@ -191,6 +205,10 @@ fn paint_column(
         Pos2::new(row.left() + look.size(18.0), row.center().y),
         Vec2::splat(look.size(13.0)),
     );
+    if shows_mark {
+        let center = Pos2::new(row.left() + look.size(6.0), row.center().y);
+        marks::paint(painter, p, center, look.size(7.5), column.mark);
+    }
     if column.primary_key {
         icons::paint_icon(painter, mark, Icon::Key, look.faded(p.warning, faded));
     } else if column.foreign_key {
@@ -225,7 +243,12 @@ fn paint_column(
         row.left() + look.size(NAME_INDENT),
         row.center().y - galley.size().y * 0.5,
     );
+    let width = galley.size().x;
     painter.galley(pos, galley, color);
+    if column.mark == Mark::Removed {
+        let line = Stroke::new(1.0_f32, look.faded(p.danger, faded));
+        painter.hline(pos.x..=pos.x + width, row.center().y, line);
+    }
 }
 
 /// Foreign key: an arrow that leaves a point towards another table.

@@ -45,27 +45,48 @@ case "$name" in
   *.zip)
     PACKAGE=$(cygpath -w "$package") TARGET=$(cygpath -w "$work/app") powershell -NoProfile -Command \
       '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:PACKAGE -DestinationPath $env:TARGET'
-    app="$work/app" binary=dbcraft.exe
+    app="$work/app" binary=dbcraft.exe server=dbcraft-mcp.exe
     ;;
   *.tar.gz)
     mkdir "$work/app"
     tar -xzf "$package" -C "$work/app"
-    app="$work/app/${name%.tar.gz}" binary=dbcraft
+    app="$work/app/${name%.tar.gz}" binary=dbcraft server=dbcraft-mcp
     ;;
   *) fail "unknown package format" ;;
 esac
-for file in "$binary" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE \
+for file in "$binary" "$server" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE \
   licenses/Inter-OFL.txt licenses/JetBrainsMono-OFL.txt; do
   [[ -s "$app/$file" ]] || fail "$file is missing or empty"
 done
-[[ -x "$app/$binary" ]] || fail "$binary is not executable"
-report "contains the executable, the licenses and the changelog"
+for file in "$binary" "$server"; do
+  [[ -x "$app/$file" ]] || fail "$file is not executable"
+done
+report "contains the two executables, the licenses and the changelog"
 
 if [[ $os == windows ]]; then
-  dlls=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-dlls.ps1")" \
-    -Exe "$(cygpath -w "$app/$binary")" 2>&1) || fail "$dlls"
-  report "needs $dlls"
+  for file in "$binary" "$server"; do
+    dlls=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-dlls.ps1")" \
+      -Exe "$(cygpath -w "$app/$file")" 2>&1) || fail "$file: $dlls"
+    report "$file needs $dlls"
+  done
 fi
+
+# --- MCP server -------------------------------------------------------------------------------
+# It talks through its standard input, and when that closes it cancels what is left and ends: the
+# pause lets it answer. Its data folder is empty, so there is nothing to offer.
+mkdir "$work/mcp"
+mcp_data=$work/mcp
+if [[ $os == windows ]]; then mcp_data=$(cygpath -w "$mcp_data"); fi
+answer=$({
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check-package","version":"1"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_connections","arguments":{}}}'
+  sleep 3
+} | DBCRAFT_DATA_DIR=$mcp_data "$app/$server") || fail "$server ended with an error"
+[[ "$answer" == *'"serverInfo"'* ]] || fail "$server did not introduce itself: $answer"
+[[ "$answer" == *'"id":2'* ]] || fail "$server did not answer a call: $answer"
+report "its MCP server starts, answers and ends"
 
 # --- Startup ----------------------------------------------------------------------------------
 # The app opens its database from the callback that runs once the window and its graphics
@@ -82,8 +103,8 @@ window_visible() {
   case $os in
     linux) xwininfo -root -tree 2>/dev/null | grep -q '"DB Craft"' ;;
     windows)
-      APP_PID=$(cat "/proc/$pid/winpid") powershell -NoProfile -Command \
-        'if ((Get-Process -Id $env:APP_PID -ErrorAction Stop).MainWindowTitle -ne "DB Craft") { exit 1 }'
+      powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-window.ps1")" \
+        -ProcessId "$(cat "/proc/$pid/winpid")" -Title "DB Craft"
       ;;
     macos) return 1 ;;
   esac

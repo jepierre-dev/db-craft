@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dbcraft_complete::IndexSlot;
-use dbcraft_core::services::SchemaCache;
 use dbcraft_core::EngineKind;
 use uuid::Uuid;
 
@@ -14,22 +13,6 @@ const FRESH_WITHOUT_VERSION: Duration = Duration::from_secs(5 * 60);
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(60);
 /// From here the age is worth mentioning.
 const OLD: Duration = Duration::from_secs(5 * 60);
-
-/// Schema of a connection as the completion uses it. Freeing it takes a while when it is large,
-/// so the last copy should not be dropped by the interface.
-pub struct ConnectionSchema {
-    pub cache: SchemaCache,
-    pub slot: IndexSlot,
-}
-
-impl ConnectionSchema {
-    pub fn new(engine: EngineKind) -> Self {
-        Self {
-            cache: SchemaCache::default(),
-            slot: IndexSlot::new(engine),
-        }
-    }
-}
 
 /// What a refresh of the schema ended in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,7 +32,9 @@ pub enum SchemaNews {
 /// What the completion knows about the schema of a connection, and when to read it again.
 /// It is kept after disconnecting, to go on writing.
 pub struct SchemaWatch {
-    pub schema: Arc<ConnectionSchema>,
+    /// Freeing it takes a while when it is large, so the last copy should not be dropped by the
+    /// interface. The schema itself is kept with the sessions, once for the whole connection.
+    pub index: Arc<IndexSlot>,
     pub connection: Uuid,
     reading: Option<u64>,
     /// Asked for while another read was going on, which may have missed the change.
@@ -75,7 +60,7 @@ pub enum SchemaNotice<'a> {
 impl SchemaWatch {
     pub fn new(connection: Uuid, engine: EngineKind) -> Self {
         Self {
-            schema: Arc::new(ConnectionSchema::new(engine)),
+            index: Arc::new(IndexSlot::new(engine)),
             connection,
             reading: None,
             again: false,

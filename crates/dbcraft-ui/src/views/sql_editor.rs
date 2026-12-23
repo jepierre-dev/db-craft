@@ -8,7 +8,7 @@ use crate::app::undo_memory::limit_undo;
 use crate::app::DbCraftApp;
 use crate::state::completion::Typed;
 use crate::state::text_edit::{byte_offset, char_range, line_and_column};
-use crate::state::{Field, RunScope};
+use crate::state::{CompletedField, RunScope};
 use crate::theme::{self, sql_highlight, Palette};
 use crate::views::completion_field::{self, Written};
 use crate::views::editor_input::{self, EditorAction};
@@ -102,7 +102,7 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
 
                         if completes {
                             let written = Written {
-                                field: Field::Editor(tab.id),
+                                field: CompletedField::Editor(tab.id),
                                 text: &tab.sql,
                                 version: tab.revision,
                                 selection: if tab.selection.is_empty() {
@@ -222,7 +222,7 @@ fn take_input(app: &mut DbCraftApp, ui: &egui::Ui) -> (Option<EditorAction>, Typ
         app.completion.close();
         return (Some(action), Typed::Nothing);
     }
-    let field = Field::Editor(tab.id);
+    let field = CompletedField::Editor(tab.id);
     let (accepted, typed) = completion_field::before(ui, &mut app.completion, app.find.open);
     if let Some(accepted) = accepted {
         app.accept_completion(field, accepted);

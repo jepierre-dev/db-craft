@@ -6,7 +6,7 @@ use crate::app::editing::filter_id;
 use crate::runtime::CopyFormat;
 use crate::state::completion::Typed;
 use crate::state::text_edit::byte_offset;
-use crate::state::{CompletionState, Field, QueryTab};
+use crate::state::{CompletedField, CompletionState, QueryTab};
 use crate::theme::{self, Palette};
 use crate::views::completion_field::{self, Written};
 use crate::views::count;
@@ -241,7 +241,7 @@ fn filter_box(
     mut completion: Option<&mut CompletionState>,
     width: f32,
 ) -> egui::Response {
-    let (id, field) = (filter_id(tab.id), Field::Filter(tab.id));
+    let (id, field) = (filter_id(tab.id), CompletedField::Filter(tab.id));
     let mut typed = Typed::Nothing;
     if let Some(state) = completion.as_deref_mut() {
         if ui.memory(|m| m.has_focus(id)) {

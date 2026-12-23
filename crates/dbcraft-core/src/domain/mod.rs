@@ -1,3 +1,4 @@
+pub mod agent_access;
 pub mod cell;
 pub mod connection;
 pub mod error;
@@ -8,6 +9,7 @@ pub mod schema;
 pub mod transport;
 pub mod value;
 
+pub use agent_access::{AgentAccess, AgentGrant};
 pub use cell::{ArrayRef, CellRef};
 pub use connection::{
     ConnectionConfig, ConnectionMode, EngineCapabilities, EngineKind, ServerInfo, TxState,

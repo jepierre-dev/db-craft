@@ -1,0 +1,293 @@
+//! Local record of what AI agents asked for. It never holds the data they received.
+use chrono::{DateTime, Utc};
+use dbcraft_core::redact_sql_secrets;
+use rusqlite::params;
+use uuid::Uuid;
+
+use crate::error::StorageError;
+use crate::store::AppStore;
+
+/// Older entries are pruned.
+const MAX_ENTRIES: i64 = 2_000;
+const MAX_SQL_CHARS: usize = 16_000;
+const MAX_CLIENT_CHARS: usize = 80;
+
+pub(crate) const ACTIVITY_TABLE: &str = r#"
+    CREATE TABLE IF NOT EXISTS agent_activity (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        started_at TEXT NOT NULL,
+        client TEXT,
+        connection_id TEXT,
+        connection_name TEXT,
+        tool TEXT NOT NULL,
+        sql TEXT,
+        outcome TEXT NOT NULL,
+        row_count INTEGER,
+        elapsed_ms INTEGER
+    );
+"#;
+
+/// How a call ended. The engine's messages are left out because they may quote data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentOutcome {
+    /// Still running, or the server was closed before it ended.
+    Started,
+    Completed,
+    /// Completed, but part of the result was left out.
+    Truncated,
+    /// Without permission for the connection.
+    Denied,
+    /// It was not a read: a write, or something agents may not use.
+    Blocked,
+    Failed,
+    TimedOut,
+    Cancelled,
+}
+
+impl AgentOutcome {
+    const ALL: [Self; 8] = [
+        Self::Started,
+        Self::Completed,
+        Self::Truncated,
+        Self::Denied,
+        Self::Blocked,
+        Self::Failed,
+        Self::TimedOut,
+        Self::Cancelled,
+    ];
+
+    /// Text shown to the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Started => "Sin terminar",
+            Self::Completed => "Correcto",
+            Self::Truncated => "Recortado",
+            Self::Denied => "Denegado",
+            Self::Blocked => "Bloqueado",
+            Self::Failed => "Error",
+            Self::TimedOut => "Sin tiempo",
+            Self::Cancelled => "Cancelado",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Completed => "completed",
+            Self::Truncated => "truncated",
+            Self::Denied => "denied",
+            Self::Blocked => "blocked",
+            Self::Failed => "failed",
+            Self::TimedOut => "timed_out",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// A call as it arrives, before doing anything with it.
+#[derive(Debug, Clone, Default)]
+pub struct AgentCall {
+    /// Name the client gives to itself. Nobody verifies it.
+    pub client: Option<String>,
+    pub connection: Option<(Uuid, String)>,
+    pub tool: String,
+    pub sql: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentActivityEntry {
+    pub id: i64,
+    pub started_at: DateTime<Utc>,
+    /// Name the client gave to itself. Nobody verifies it: say so when showing it.
+    pub client: Option<String>,
+    pub connection_id: Option<Uuid>,
+    pub connection_name: Option<String>,
+    pub tool: String,
+    /// With the credentials masked.
+    pub sql: Option<String>,
+    pub outcome: AgentOutcome,
+    pub row_count: Option<u64>,
+    pub elapsed_ms: Option<u64>,
+}
+
+impl AgentActivityEntry {
+    /// Whether the statement was longer than what is kept.
+    pub fn sql_is_cut(&self) -> bool {
+        let sql = self.sql.as_deref().unwrap_or_default();
+        sql.chars().nth(MAX_SQL_CHARS).is_some()
+    }
+}
+
+impl AppStore {
+    /// Writes the entry before the call runs, so there is a trace even if the process dies.
+    pub fn begin_agent_call(&self, call: &AgentCall) -> Result<i64, StorageError> {
+        let sql = call.sql.as_deref().map(|sql| {
+            // Masked before cutting: half a statement may not be recognized as holding a secret.
+            clip(&redact_sql_secrets(sql), MAX_SQL_CHARS)
+        });
+        self.conn.execute(
+            "INSERT INTO agent_activity
+                (started_at, client, connection_id, connection_name, tool, sql, outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                Utc::now().to_rfc3339(),
+                call.client.as_deref().map(clean_client),
+                call.connection.as_ref().map(|(id, _)| id.to_string()),
+                call.connection.as_ref().map(|(_, name)| name),
+                clip(&call.tool, MAX_CLIENT_CHARS),
+                sql,
+                AgentOutcome::Started.as_str(),
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "DELETE FROM agent_activity WHERE id <= ?1",
+            params![id - MAX_ENTRIES],
+        )?;
+        Ok(id)
+    }
+
+    pub fn finish_agent_call(
+        &self,
+        id: i64,
+        outcome: AgentOutcome,
+        row_count: Option<u64>,
+        elapsed_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.conn.execute(
+            "UPDATE agent_activity SET outcome = ?2, row_count = ?3, elapsed_ms = ?4
+             WHERE id = ?1",
+            params![
+                id,
+                outcome.as_str(),
+                row_count.map(|n| n as i64),
+                elapsed_ms as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Most recent entries first.
+    pub fn list_agent_activity(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<AgentActivityEntry>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, started_at, client, connection_id, connection_name, tool, sql, outcome,
+                    row_count, elapsed_ms
+             FROM agent_activity ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            let started_at: String = row.get(1)?;
+            let connection_id: Option<String> = row.get(3)?;
+            let outcome: String = row.get(7)?;
+            Ok(AgentActivityEntry {
+                id: row.get(0)?,
+                started_at: DateTime::parse_from_rfc3339(&started_at)
+                    .map(|at| at.with_timezone(&Utc))
+                    .unwrap_or_default(),
+                client: row.get(2)?,
+                connection_id: connection_id.and_then(|id| Uuid::parse_str(&id).ok()),
+                connection_name: row.get(4)?,
+                tool: row.get(5)?,
+                sql: row.get(6)?,
+                outcome: AgentOutcome::ALL
+                    .into_iter()
+                    .find(|o| o.as_str() == outcome)
+                    .unwrap_or(AgentOutcome::Failed),
+                row_count: row.get::<_, Option<i64>>(8)?.map(|n| n.max(0) as u64),
+                elapsed_ms: row.get::<_, Option<i64>>(9)?.map(|n| n.max(0) as u64),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn clear_agent_activity(&self) -> Result<(), StorageError> {
+        self.conn.execute("DELETE FROM agent_activity", [])?;
+        Ok(())
+    }
+}
+
+/// The client writes this text, so it must not be able to break the list where it is shown.
+fn clean_client(name: &str) -> String {
+    let printable: String = name.chars().filter(|c| !c.is_control()).collect();
+    clip(printable.trim(), MAX_CLIENT_CHARS)
+}
+
+fn clip(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(sql: &str) -> AgentCall {
+        AgentCall {
+            client: Some("cliente\n\u{1b}[31m 1.0".to_string()),
+            connection: Some((Uuid::new_v4(), "ventas".to_string())),
+            tool: "run_read_query".to_string(),
+            sql: Some(sql.to_string()),
+        }
+    }
+
+    #[test]
+    fn keeps_a_trace_without_credentials_from_start_to_end() {
+        let store = AppStore::open_in_memory().unwrap();
+        let id = store
+            .begin_agent_call(&call("ALTER ROLE a PASSWORD 's3cr3t'"))
+            .unwrap();
+        let entry = store.list_agent_activity(10).unwrap().remove(0);
+        assert_eq!(entry.outcome, AgentOutcome::Started);
+        assert_eq!(entry.sql.as_deref(), Some("ALTER ROLE a PASSWORD '***'"));
+        assert_eq!(entry.client.as_deref(), Some("cliente[31m 1.0"));
+
+        store
+            .finish_agent_call(id, AgentOutcome::Truncated, Some(100), 12)
+            .unwrap();
+        let entry = store.list_agent_activity(10).unwrap().remove(0);
+        assert_eq!(entry.outcome, AgentOutcome::Truncated);
+        assert_eq!((entry.row_count, entry.elapsed_ms), (Some(100), Some(12)));
+
+        store.clear_agent_activity().unwrap();
+        assert!(store.list_agent_activity(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn neither_the_entries_nor_their_size_grow_without_end() {
+        let store = AppStore::open_in_memory().unwrap();
+        store
+            .begin_agent_call(&call(&"ñ".repeat(MAX_SQL_CHARS * 2)))
+            .unwrap();
+        let entry = store.list_agent_activity(1).unwrap().remove(0);
+        assert!(entry.sql_is_cut());
+        assert_eq!(entry.sql.unwrap().chars().count(), MAX_SQL_CHARS + 1);
+        let whole = call(&"ñ".repeat(MAX_SQL_CHARS));
+        store.begin_agent_call(&whole).unwrap();
+        assert!(!store.list_agent_activity(1).unwrap()[0].sql_is_cut());
+        store.clear_agent_activity().unwrap();
+        store.begin_agent_call(&call("SELECT 1")).unwrap();
+
+        store
+            .conn
+            .execute("UPDATE agent_activity SET id = ?1", params![MAX_ENTRIES])
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'agent_activity'",
+                params![MAX_ENTRIES],
+            )
+            .unwrap();
+        store.begin_agent_call(&call("SELECT 1")).unwrap();
+        assert_eq!(store.list_agent_activity(10).unwrap().len(), 2);
+        for _ in 0..MAX_ENTRIES {
+            store.begin_agent_call(&call("SELECT 1")).unwrap();
+        }
+        let all = store.list_agent_activity(MAX_ENTRIES as usize * 2).unwrap();
+        assert_eq!(all.len(), MAX_ENTRIES as usize);
+    }
+}

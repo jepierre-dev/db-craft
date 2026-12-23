@@ -739,6 +739,7 @@ async fn another_writer_makes_it_fail_without_touching_anything() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("Otro programa"), "{error}");
+    assert!(error.is_in_use());
     assert_eq!(snapshot(&mut session).await, before);
 }
 

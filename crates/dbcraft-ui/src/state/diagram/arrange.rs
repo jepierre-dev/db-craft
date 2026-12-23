@@ -1,9 +1,9 @@
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-use dbcraft_diagram::{DiagramScene, Point};
+use dbcraft_diagram::{DiagramScene, Place, Point, Updated};
 
-use super::source::{match_tables, DiagramSource, TableKey};
+use dbcraft_schema_diagram::{match_tables, DiagramSource, TableKey};
 
 /// Wakes up the UI from another thread.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -14,20 +14,22 @@ pub struct Arranged {
     pub keys: Vec<TableKey>,
     /// The tables stay where they were, so the camera should too.
     pub in_place: bool,
-    /// Tables that cover each other and nobody may move but the user.
-    pub covered: Vec<(usize, usize)>,
+    /// Tables placed by hand: one that has grown, and the one that has made room for it.
+    pub pushed: Vec<(usize, usize)>,
 }
 
 /// What the new drawing starts from.
 pub enum Start {
     /// Automatic layout, except for these tables.
-    Fresh(Vec<(TableKey, Point)>),
+    Fresh(Vec<(TableKey, Place)>),
     /// The drawing in view, which only changes where the database did.
     InPlace {
         scene: Box<DiagramScene>,
         keys: Vec<TableKey>,
-        /// Tables that stay where they are no matter what.
+        /// Tables that stay where they are while any other can move.
         by_hand: Vec<TableKey>,
+        /// Where to put a new table.
+        wanted: Vec<(TableKey, Point)>,
     },
 }
 
@@ -58,33 +60,38 @@ fn arrange(source: &DiagramSource, tables: &[usize], start: Start) -> Arranged {
     }
     let keys: Vec<TableKey> = tables.iter().map(|&i| source.keys[i].clone()).collect();
     let in_place = matches!(start, Start::InPlace { .. });
-    let (scene, covered) = match start {
+    let Updated { scene, pushed } = match start {
         Start::Fresh(saved) => {
-            let (known, corners): (Vec<_>, Vec<_>) = saved.into_iter().unzip();
+            let (known, places): (Vec<_>, Vec<_>) = saved.into_iter().unzip();
             let found = match_tables(&known, &keys);
-            let corners: Vec<_> = found.into_iter().map(|i| Some(corners[i?])).collect();
-            (DiagramScene::build_at(graph, &corners), Vec::new())
+            let places: Vec<_> = found.into_iter().map(|i| Some(places[i?])).collect();
+            DiagramScene::build_at(graph, &places)
         }
         Start::InPlace {
             scene,
             keys: old,
             by_hand,
+            wanted,
         } => {
             let by_hand = match_tables(&by_hand, &keys);
             let by_hand: Vec<bool> = by_hand.iter().map(Option::is_some).collect();
-            let updated = scene.updated(graph, &match_tables(&old, &keys), &by_hand);
-            (updated.scene, updated.covered)
+            let (known, corners): (Vec<_>, Vec<_>) = wanted.into_iter().unzip();
+            let wanted = match_tables(&known, &keys);
+            let wanted: Vec<_> = wanted.into_iter().map(|i| Some(corners[i?])).collect();
+            let previous = match_tables(&old, &keys);
+            scene.updated(graph, &previous, &by_hand, &wanted)
         }
     };
     Arranged {
         scene,
         keys,
         in_place,
-        covered,
+        pushed,
     }
 }
 
-struct WakeOnDrop(Wake);
+/// Wakes up the UI at the end of a thread, even if it panics.
+pub struct WakeOnDrop(pub Wake);
 
 impl Drop for WakeOnDrop {
     fn drop(&mut self) {

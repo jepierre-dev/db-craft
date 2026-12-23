@@ -12,7 +12,6 @@ struct Scene {
     engine: Engine,
     sessions: Arc<Sessions>,
     epoch: Epoch,
-    cache: Arc<SchemaCache>,
 }
 
 impl Scene {
@@ -25,12 +24,11 @@ impl Scene {
             engine,
             sessions,
             epoch,
-            cache: Arc::default(),
         }
     }
 
     fn refresh(&self) -> super::tests::Refreshing {
-        refresh(&self.sessions, self.epoch, 1, &self.cache)
+        refresh(&self.sessions, self.epoch, 1)
     }
 
     /// Somebody unfolds something. The time it takes them to see it.
@@ -58,7 +56,7 @@ fn exploring_stops_the_read_and_it_starts_again_afterwards() {
         assert!(scene.starts_within(Duration::from_millis(1)).await);
         scene.engine.let_go();
         assert!(reading.await.unwrap().is_ok());
-        assert!(scene.cache.get().is_some());
+        assert!(scene.sessions.kept_schema(scene.epoch).await.is_some());
     });
 }
 

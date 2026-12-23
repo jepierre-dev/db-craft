@@ -3,11 +3,14 @@ resolver = "2"
 members = [
     "crates/dbcraft-complete",
     "crates/dbcraft-core",
+    "crates/dbcraft-design",
     "crates/dbcraft-diagram",
     "crates/dbcraft-schema",
+    "crates/dbcraft-schema-diagram",
     "crates/dbcraft-storage",
     "crates/dbcraft-sqlite",
     "crates/dbcraft-postgres",
+    "crates/dbcraft-mcp",
     "crates/dbcraft-ui",
 ]
 
@@ -36,6 +39,7 @@ thiserror = "2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net"] }
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["aws-lc-rs"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -43,8 +47,11 @@ webpki-roots = "1"
 
 dbcraft-complete = { path = "crates/dbcraft-complete" }
 dbcraft-core = { path = "crates/dbcraft-core" }
+dbcraft-design = { path = "crates/dbcraft-design" }
 dbcraft-diagram = { path = "crates/dbcraft-diagram" }
+dbcraft-mcp = { path = "crates/dbcraft-mcp" }
 dbcraft-schema = { path = "crates/dbcraft-schema" }
+dbcraft-schema-diagram = { path = "crates/dbcraft-schema-diagram" }
 dbcraft-storage = { path = "crates/dbcraft-storage" }
 dbcraft-sqlite = { path = "crates/dbcraft-sqlite" }
 dbcraft-postgres = { path = "crates/dbcraft-postgres" }

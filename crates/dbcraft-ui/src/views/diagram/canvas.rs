@@ -1,15 +1,19 @@
+use dbcraft_design::Edit;
 use dbcraft_diagram::{metrics, DiagramScene, Point};
 use egui::{Color32, Mesh, Rect, Sense, Shape, Ui, Vec2};
 
 use super::look::{Detail, Look};
-use super::{cards, input, links, minimap, Request};
-use crate::state::{Camera, DiagramState, DiagramView};
+use super::{cards, input, linking, links, minimap, Request};
+use crate::state::{Camera, DiagramState, DiagramView, Field};
 use crate::theme::Palette;
+use crate::views::count;
 
 /// What stands out because of the selected table.
 #[derive(Default)]
 pub struct Highlight {
     pub selected: Option<usize>,
+    /// Whether what has nothing to do with it is dimmed.
+    pub dims: bool,
     /// Table that the view is about.
     pub focus: Option<usize>,
     /// Relations of the selected table, ascending.
@@ -47,11 +51,11 @@ impl Highlight {
     }
 
     pub fn fades_table(&self, table: usize) -> bool {
-        self.selected.is_some() && !self.tables.contains(&table)
+        self.dims && self.selected.is_some() && !self.tables.contains(&table)
     }
 
     pub fn fades_relation(&self, relation: usize) -> bool {
-        self.selected.is_some() && self.relations.binary_search(&relation).is_err()
+        self.dims && self.selected.is_some() && self.relations.binary_search(&relation).is_err()
     }
 }
 
@@ -59,7 +63,7 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
     let size = Point::new(rect.width(), rect.height());
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Diagrama de tablas")
+        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, description(diagram))
     });
 
     if std::mem::take(&mut diagram.fit_pending) {
@@ -82,6 +86,8 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
 
     let highlight = Highlight {
         focus: diagram.focus,
+        // While editing, any other table may be the next one to change or to link to.
+        dims: diagram.editing.is_none(),
         ..Highlight::of(scene, diagram.selected)
     };
     let visible = diagram.camera.visible(size);
@@ -102,10 +108,12 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
         links::paint(&painter, &look, scene, &highlight, &relations, faded);
         cards::paint_all(ui, &painter, &look, scene, &highlight, &tables);
     }
-
-    if diagram.minimap {
-        minimap::render(diagram, ui, p, rect);
+    if diagram.editing.is_some() {
+        let pointer = response.hover_pos().or(response.interact_pointer_pos());
+        linking::paint(&painter, &look, diagram, pointer);
     }
+
+    minimap::render(diagram, ui, p, rect);
     let request = context_menu(diagram, &response).or(moved);
     if diagram.drag.is_none() && !response.context_menu_opened() {
         show_tooltip(diagram, response, rect);
@@ -113,7 +121,25 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
     request
 }
 
+/// What a screen reader says about the canvas.
+fn description(diagram: &DiagramState) -> String {
+    let scene = diagram.scene.as_ref();
+    let table = scene.and_then(|s| s.graph().tables.get(diagram.selected?));
+    match table {
+        Some(table) => format!(
+            "Diagrama de tablas. Seleccionada: {}, con {}",
+            table.name,
+            count(table.columns.len(), "columna")
+        ),
+        None => "Diagrama de tablas. Las flechas eligen una tabla".to_string(),
+    }
+}
+
 fn context_menu(diagram: &mut DiagramState, response: &egui::Response) -> Option<Request> {
+    if diagram.editing.is_some() {
+        editing_menu(diagram, response);
+        return None;
+    }
     let mut request = None;
     let key = diagram.menu_table.and_then(|table| diagram.key(table))?;
     response.context_menu(|ui| {
@@ -130,6 +156,49 @@ fn context_menu(diagram: &mut DiagramState, response: &egui::Response) -> Option
         }
     });
     request
+}
+
+fn editing_menu(diagram: &mut DiagramState, response: &egui::Response) {
+    let at = diagram.menu_at;
+    let menu = diagram.menu_table.filter(|&t| !diagram.is_removed(t));
+    let table = menu.and_then(|t| diagram.drawn_table(t)).cloned();
+    let row = menu.and(diagram.menu_row);
+    let column = row
+        .and_then(|(t, row)| diagram.drawn_column(t, row))
+        .cloned();
+    response.context_menu(|ui| {
+        let item = |ui: &mut Ui, text: String| {
+            let clicked = ui.button(text).clicked();
+            if clicked {
+                ui.close_menu();
+            }
+            clicked
+        };
+        if let Some(column) = &column {
+            if item(ui, format!("Editar la columna «{}»", column.name)) {
+                diagram.focus_field(Field::ColumnName(column.id.clone()));
+            }
+            if item(ui, format!("Eliminar la columna «{}»", column.name)) {
+                diagram.edit(&Edit::DropColumn(column.id.clone()));
+            }
+            ui.separator();
+        }
+        if let Some(table) = &table {
+            if item(ui, "Añadir columna".to_string()) {
+                diagram.add_column(&table.id);
+            }
+            if item(ui, format!("Renombrar «{}»", table.name.name)) {
+                diagram.focus_field(Field::TableName(table.id.clone()));
+            }
+            if item(ui, format!("Eliminar «{}»", table.name.name)) {
+                diagram.edit(&Edit::DropTable(table.id.clone()));
+            }
+            ui.separator();
+        }
+        if item(ui, "Nueva tabla aquí".to_string()) {
+            diagram.create_table(at);
+        }
+    });
 }
 
 /// Faint grid of dots that moves with the diagram, so panning over an empty area is noticeable.

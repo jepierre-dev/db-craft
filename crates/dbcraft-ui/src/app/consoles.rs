@@ -22,7 +22,7 @@ pub(super) struct Autosave {
     seen_active: Option<Uuid>,
     pub(super) sent: HashMap<Uuid, TabMark>,
     withheld: Vec<Uuid>,
-    failing: bool,
+    pub(super) failing: bool,
     /// Saved consoles that can only be given up, because their key is lost.
     pub(super) discardable: usize,
 }

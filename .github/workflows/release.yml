@@ -62,14 +62,17 @@ jobs:
           - os: windows-latest
             target_name: windows-x86_64
             bin_name: dbcraft-ui.exe
+            mcp_name: dbcraft-mcp.exe
             archive_ext: zip
           - os: ubuntu-latest
             target_name: linux-x86_64
             bin_name: dbcraft-ui
+            mcp_name: dbcraft-mcp
             archive_ext: tar.gz
           - os: macos-latest
             target_name: macos-aarch64
             bin_name: dbcraft-ui
+            mcp_name: dbcraft-mcp
             archive_ext: tar.gz
     runs-on: ${{ matrix.os }}
     env:
@@ -91,8 +94,9 @@ jobs:
           toolchain: stable
       - name: Run workspace test suite
         run: cargo test --locked --workspace
-      - name: Build release binary
-        run: cargo build --locked --release -p dbcraft-ui
+      # The app looks for the MCP server next to its own executable.
+      - name: Build release binaries
+        run: cargo build --locked --release -p dbcraft-ui -p dbcraft-mcp
       - name: Package artifact (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -100,6 +104,7 @@ jobs:
           STAGE="dbcraft-v${{ needs.validate.outputs.version }}-${{ matrix.target_name }}"
           mkdir -p "$STAGE"
           cp "target/release/${{ matrix.bin_name }}" "$STAGE/dbcraft"
+          cp "target/release/${{ matrix.mcp_name }}" "$STAGE/"
           cp README.md LICENSE-MIT LICENSE-APACHE CHANGELOG.md "$STAGE/"
           mkdir "$STAGE/licenses"
           cp crates/dbcraft-ui/assets/fonts/*-OFL.txt "$STAGE/licenses/"
@@ -111,6 +116,7 @@ jobs:
           $stage = "dbcraft-v${{ needs.validate.outputs.version }}-${{ matrix.target_name }}"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\release\${{ matrix.bin_name }}" "$stage\dbcraft.exe"
+          Copy-Item "target\release\${{ matrix.mcp_name }}" "$stage\"
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE, CHANGELOG.md "$stage\"
           New-Item -ItemType Directory -Path "$stage\licenses" | Out-Null
           Copy-Item crates\dbcraft-ui\assets\fonts\*-OFL.txt "$stage\licenses\"

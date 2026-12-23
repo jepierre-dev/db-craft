@@ -141,7 +141,7 @@ fn with_defaults(mut pg: Config, cfg: &ConnectionConfig) -> Config {
     pg
 }
 
-async fn connect_client(
+pub(crate) async fn connect_client(
     cfg: &ConnectionConfig,
 ) -> Result<(Client, JoinHandle<()>, ServerInfo, MakeRustlsConnect), DbError> {
     let pg_cfg = build_pg_config(cfg)?;
