@@ -4,8 +4,9 @@ pub mod services;
 
 pub use domain::{
     ColumnMeta, ConnectionConfig, ConnectionMode, DbError, DbValue, EngineCapabilities, EngineKind,
-    ExecutionOutcome, ForeignKeyMeta, IndexMeta, MetadataNode, ObjectKind, ObjectPath,
-    QueryOptions, ResultSet, ServerInfo, TableDetails, TlsMode, TxState,
+    ExecutionOutcome, ForeignKeyMeta, HostFingerprint, HostKeyStore, IndexMeta, MetadataNode,
+    ObjectKind, ObjectPath, QueryOptions, ResultSet, ServerInfo, SshAuthMethod, SshConfig,
+    SshError, TableDetails, TlsMode, TxState, DEFAULT_SSH_PORT,
 };
 pub use ports::{CancelHandle, DatabaseDriver, DatabaseSession};
 pub use services::{
