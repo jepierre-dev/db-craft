@@ -11,6 +11,7 @@ use dbcraft_core::EngineKind;
 
 use crate::convert::convert;
 use crate::sql_text::{default_schema, normalized};
+pub(crate) use change::opaque_label;
 pub use change::{Action, Change, ColumnAspect, Risk};
 use matching::{match_tables, Candidate, Match};
 use renames::Renames;

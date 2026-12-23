@@ -151,12 +151,9 @@ async fn generated_ddl_recreates_an_identical_schema() {
     let copy = read(&statements).await;
 
     assert_eq!(diff(&original, &copy).changes, []);
-    // Beyond having no differences, the second pass must not depend on the original text.
-    assert_eq!(
-        generate_ddl(&copy, EngineKind::Sqlite).statements.len(),
-        statements.len()
-    );
-    assert_eq!(read(&statements).await, copy);
+    // Nothing may change either, not even something that `diff` overlooked.
+    assert_eq!(copy.tables, original.tables);
+    assert_eq!(copy.opaque, original.opaque);
 }
 
 #[tokio::test]

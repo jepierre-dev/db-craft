@@ -9,6 +9,7 @@ use dbcraft_core::domain::schema::{
 };
 use dbcraft_core::EngineKind;
 
+use crate::diff::opaque_label;
 use crate::sql_text::{default_schema, normalized, quote, quote_qualified, string_literal};
 use expression::translate;
 pub use native_type::native_type;
@@ -34,9 +35,13 @@ pub fn convert(model: &SchemaModel, target: EngineKind) -> Conversion {
         warnings: Vec::new(),
     };
     let mut tables: Vec<Table> = model.tables.iter().map(|t| converter.table(t)).collect();
-    converter.rename_collisions(&mut tables);
+    converter.warn_about_collisions(&mut tables);
     for object in &model.opaque {
-        let message = format!("«{}» no se convierte: {:?}", object.name, object.kind);
+        let message = format!(
+            "No se convierte {} «{}»",
+            opaque_label(&object.kind),
+            object.name
+        );
         converter.warnings.push(message);
     }
     Conversion {
@@ -70,7 +75,7 @@ impl Converter<'_> {
     }
 
     /// SQLite has no schemas, so `a.t` and `b.t` would become the same table.
-    fn rename_collisions(&mut self, tables: &mut [Table]) {
+    fn warn_about_collisions(&mut self, tables: &mut [Table]) {
         let mut seen = HashSet::new();
         for table in tables {
             if !seen.insert(table.name.clone()) {
