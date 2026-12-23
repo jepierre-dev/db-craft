@@ -1,5 +1,5 @@
 use dbcraft_core::substitute_parameters;
-use egui::{FontId, Key, Modifiers, RichText, TextEdit};
+use egui::{vec2, FontId, Key, Modifiers, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
 use crate::state::{ParameterEntry, ParameterKind};
@@ -82,7 +82,8 @@ fn field(ui: &mut egui::Ui, p: &Palette, name: &str, entry: &mut ParameterEntry,
                 !null,
                 TextEdit::singleline(&mut entry.text)
                     .hint_text(theme::placeholder(hint, p))
-                    .desired_width(230.0),
+                    // A grid cell offers no width on its first frame, so the field sets its own.
+                    .min_size(vec2(230.0, 0.0)),
             )
             .labelled_by(label.id);
         if focus {

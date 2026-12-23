@@ -137,6 +137,7 @@ fn row(ui: &mut egui::Ui, p: &Palette, content: impl FnOnce(&mut egui::Ui)) {
         .fill(p.bg_panel)
         .inner_margin(Margin::symmetric(10, 2))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.set_height(ROW_HEIGHT - 4.0);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
