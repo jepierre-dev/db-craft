@@ -63,6 +63,7 @@ de confianza y su contraseña, o la frase de la clave, está en el llavero.
 - Una conexión con túnel nunca se abre directamente.
 - Los errores del túnel no incluyen la dirección, el usuario, la huella ni la ruta de la clave.
 - Si el túnel se corta durante una consulta, el error lo dice y la consulta no se repite.
+  PostgreSQL puede no enterarse y seguir con ella hasta su límite de tiempo.
 - Cambiar los ajustes del túnel retira la confirmación de lectura en producción. Cambiar el
   servidor o el puerto SSH cancela además lo que se esté ejecutando.
 

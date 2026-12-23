@@ -55,9 +55,17 @@ pub(super) fn open_diagram(h: &mut Harness, view: DiagramView) {
 }
 
 pub(super) fn column(h: &Harness, table: &str, name: &str) -> ObjectId {
-    let source = h.app.diagram.as_ref().unwrap().source.clone().unwrap();
+    let diagram = h.app.diagram.as_ref().unwrap();
+    let source = diagram.source.clone().unwrap();
     let model = source.model.as_ref().unwrap();
-    let table = model.tables.iter().find(|t| t.name.name == table).unwrap();
+    // Other schemas may have a table with the same name.
+    let is_in_view = |schema: &str| match &diagram.view {
+        DiagramView::Schema(wanted) => wanted == schema,
+        _ => true,
+    };
+    let mut tables = model.tables.iter();
+    let table = tables.find(|t| t.name.name == table && is_in_view(&t.name.schema));
+    let table = table.unwrap();
     table.column(name).unwrap().id.clone()
 }
 

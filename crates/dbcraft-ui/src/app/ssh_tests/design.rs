@@ -220,6 +220,18 @@ impl Direct {
                    WHERE wait_event = 'PgSleep' AND datname = current_database()";
         self.run(sql) == Some(DbValue::Int(1))
     }
+
+    /// The transactions of the others, which may be about to end after their last pause.
+    fn wait_for_the_others(&mut self) {
+        let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                   AND backend_type = 'client backend' AND pid <> pg_backend_pid() \
+                   AND xact_start IS NOT NULL";
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while self.run(sql) != Some(DbValue::Int(0)) {
+            assert!(Instant::now() < deadline, "a transaction is still open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 #[test]
@@ -257,9 +269,7 @@ fn postgres_designs_through_the_tunnel_and_the_cuts_of_a_real_server() {
         sql(&format!("INSERT INTO @.mode VALUES ('{during}')"));
         let failure = cut_while_applying(&mut w, |_| direct.borrow_mut().is_sleeping());
         // The server goes on until it notices that nobody is there.
-        while direct.borrow_mut().is_sleeping() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        direct.borrow_mut().wait_for_the_others();
         let text = told(&w, &failure);
         assert!(w.h.app.active_connection.as_ref().unwrap().lost, "{text}");
         let is_unknown = during == "commit";

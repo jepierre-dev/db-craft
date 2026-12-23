@@ -105,7 +105,8 @@ async fn a_cut_in_the_middle_of_a_query_is_told_and_repeats_nothing() {
 
     let sql = "SELECT count(*), (SELECT count(*) FROM mcp_cut)
         FROM generate_series(1, 1000000000000)";
-    let endless = json!({ "connection": "pg", "sql": sql, "timeout_seconds": 30 });
+    // PostgreSQL does not notice the cut: the query goes on, with its lock, until this time.
+    let endless = json!({ "connection": "pg", "sql": sql, "timeout_seconds": 10 });
     client.start_call("run_read_query", endless);
     // A division by zero until the query has a lock on what it reads.
     let running = "SELECT 1 / count(*) FROM pg_locks WHERE relation = 'mcp_cut'::regclass
