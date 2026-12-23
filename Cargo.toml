@@ -19,7 +19,7 @@ chrono = { version = "0.4", features = ["serde"] }
 directories = "5"
 eframe = "0.31"
 egui = "0.31"
-egui_extras = { version = "0.31", default-features = false }
+egui_extras = { version = "0.38", default-features = false }
 futures-util = "0.3"
 rfd = "0.15"
 rusqlite = { version = "0.41", features = ["bundled", "chrono", "column_decltype", "serde_json"] }
