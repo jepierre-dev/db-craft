@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
     split_url_param, ConnectionConfig, ConnectionMode, DatabaseDriver, DatabaseSession, DbError,
     EngineCapabilities, EngineKind, ServerInfo, StreamConnector,
@@ -250,7 +251,8 @@ async fn open(
     tunnel: Option<Arc<dyn StreamConnector>>,
 ) -> Result<Box<dyn DatabaseSession>, DbError> {
     let (client, conn_task, info, route) = connect_client(config, tunnel).await?;
-    let session = PostgresSession::new(client, conn_task, info, config.read_only, route);
+    let guard = MigrationGuard::open(config);
+    let session = PostgresSession::new(client, conn_task, info, config.read_only, guard, route);
     Ok(Box::new(session))
 }
 

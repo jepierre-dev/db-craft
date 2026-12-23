@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use dbcraft_core::ParameterValue;
+use dbcraft_core::{ParameterValue, TableQuery};
 use uuid::Uuid;
 
 use crate::runtime::Epoch;
@@ -29,12 +29,20 @@ impl ParameterEntry {
     }
 }
 
+/// What to do once the values are known.
+pub enum ParameterUse {
+    RunStatements,
+    /// The parameters come from the filter of a table.
+    ListTable(TableQuery),
+}
+
 /// Dialog asking for the values of the `:name` parameters before running something.
 pub struct ParameterPrompt {
     pub tab_id: Uuid,
     /// Connection the user was looking at. If it changes, nothing runs.
     pub epoch: Epoch,
     pub statements: Vec<String>,
+    pub purpose: ParameterUse,
     pub fields: Vec<(String, ParameterEntry)>,
     /// Gives the keyboard to the first field on the next frame.
     pub focus: bool,
@@ -62,6 +70,7 @@ impl ParameterPrompt {
             tab_id,
             epoch,
             statements,
+            purpose: ParameterUse::RunStatements,
             fields,
             focus: true,
         }

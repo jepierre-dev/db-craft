@@ -1,27 +1,36 @@
 mod connections;
+#[cfg(test)]
+mod console_results_tests;
 mod consoles;
+#[cfg(test)]
+mod diagram_flow_tests;
+mod diagrams;
+mod discard;
 pub(crate) mod editing;
 mod events;
 mod files;
 mod parameters;
 mod queries;
+pub(crate) mod results;
 mod shortcuts;
 mod tabs;
 #[cfg(test)]
 mod tests;
+pub(crate) mod undo_memory;
 mod window;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, MetadataNode, ObjectPath};
-use dbcraft_core::{ServerInfo, TableDetails};
+use dbcraft_core::{RowPool, ServerInfo, TableDetails};
 use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
 
 use crate::app::consoles::Autosave;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::{
-    BottomTab, Confirmation, ConnectionForm, FindBar, Level, MessageLog, ParameterEntry,
-    ParameterPrompt, QueryTab, DEFAULT_SQL,
+    BottomTab, Confirmation, ConnectionForm, DiagramState, DiscardPrompt, FindBar, Level,
+    MessageLog, ParameterEntry, ParameterPrompt, QueryTab, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -76,9 +85,13 @@ pub struct DbCraftApp {
     pub(crate) loading_structure: bool,
     pub(crate) structure_error: Option<String>,
 
+    // Entity-relationship diagram, in front of the consoles while it is visible
+    pub(crate) diagram: Option<DiagramState>,
+
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
     pub(crate) confirmation: Option<Confirmation>,
+    pub(crate) discard_prompt: Option<DiscardPrompt>,
     pub(crate) parameter_prompt: Option<ParameterPrompt>,
     /// Last value given to each parameter. Never written to disk.
     pub(crate) parameter_memory: HashMap<String, ParameterEntry>,
@@ -100,6 +113,7 @@ impl DbCraftApp {
         cc: &eframe::CreationContext<'_>,
         registry: DriverRegistry,
         store: Result<AppStore, StorageError>,
+        pool: Arc<RowPool>,
     ) -> Self {
         theme::fonts::install_fonts(&cc.egui_ctx);
         let mut messages = MessageLog::default();
@@ -173,7 +187,7 @@ impl DbCraftApp {
 
         Self {
             ctx: cc.egui_ctx.clone(),
-            worker: BackendWorker::start(cc.egui_ctx.clone(), registry.clone()),
+            worker: BackendWorker::start(cc.egui_ctx.clone(), registry.clone(), pool),
             registry,
             store,
             saved_connections,
@@ -203,8 +217,10 @@ impl DbCraftApp {
             inspected_table: None,
             loading_structure: false,
             structure_error: None,
+            diagram: None,
             conn_form: ConnectionForm::default(),
             confirmation: None,
+            discard_prompt: None,
             parameter_prompt: None,
             parameter_memory: HashMap::new(),
             command_palette_open: false,
@@ -254,6 +270,7 @@ impl DbCraftApp {
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
         self.confirmation.is_some()
+            || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
             || self.command_palette_open
@@ -284,10 +301,11 @@ impl DbCraftApp {
 
 impl eframe::App for DbCraftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.process_events();
+        self.process_events(ctx);
         self.process_console_events();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);
+        views::diagram::handle_shortcuts(self, ctx);
         self.handle_shortcuts(ctx);
 
         views::toolbar::render_top_bar(self, ctx);
@@ -297,10 +315,14 @@ impl eframe::App for DbCraftApp {
             views::explorer::render_explorer_panel(self, ctx);
         }
         views::workspace::render_workspace_panel(self, ctx);
-        views::connection_modal::render_connection_modal(self, ctx);
-        views::diff_modal::render_diff_modal(self, ctx);
-        views::command_palette::render_command_palette(self, ctx);
-        views::parameter_dialog::render_parameter_dialog(self, ctx);
+        // A confirmation hides whatever dialog was open, which would also hear its keys.
+        if self.confirmation.is_none() {
+            views::connection_modal::render_connection_modal(self, ctx);
+            views::diff_modal::render_diff_modal(self, ctx);
+            views::command_palette::render_command_palette(self, ctx);
+            views::parameter_dialog::render_parameter_dialog(self, ctx);
+            views::discard_dialog::render_discard_dialog(self, ctx);
+        }
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         views::toasts::render_toasts(self, ctx);
         self.autosave_consoles();

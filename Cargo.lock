@@ -1072,12 +1072,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcraft-diagram"
+version = "0.1.0"
+
+[[package]]
 name = "dbcraft-postgres"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
  "dbcraft-core",
+ "dbcraft-schema",
  "futures-util",
  "rustls",
  "rustls-native-certs",
@@ -1092,11 +1097,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcraft-schema"
+version = "0.1.0"
+dependencies = [
+ "dbcraft-core",
+]
+
+[[package]]
 name = "dbcraft-sqlite"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "dbcraft-core",
+ "dbcraft-schema",
  "rusqlite",
  "tokio",
 ]
@@ -1135,8 +1148,10 @@ dependencies = [
 name = "dbcraft-ui"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "dbcraft-core",
+ "dbcraft-diagram",
  "dbcraft-postgres",
  "dbcraft-sqlite",
  "dbcraft-ssh",

@@ -4,6 +4,7 @@ pub mod error;
 pub mod host_keys;
 pub mod models;
 pub mod secrets;
+pub mod spill;
 mod ssh;
 pub mod store;
 
@@ -14,4 +15,5 @@ pub use models::{
     ConsoleBatch, ConsoleFile, ConsoleNotice, QueryHistoryEntry, RestoredConsoles, SavedConsole,
 };
 pub use secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
-pub use store::AppStore;
+pub use spill::SpillDir;
+pub use store::{AppStore, DiagramPosition};

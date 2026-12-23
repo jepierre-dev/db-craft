@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::app::editing::place_cursor;
 use crate::app::DbCraftApp;
-use crate::runtime::{ConsoleEvent, ConsoleSaver};
+use crate::runtime::{ConsoleEvent, ConsoleRequest, ConsoleSaver};
 use crate::state::autosave::Debounce;
 use crate::state::{Level, MessageLog, QueryTab, TabMark};
 use crate::views::count;
@@ -14,7 +14,7 @@ use crate::views::count;
 /// What the UI needs to know to send the changes of the consoles to the thread that saves them.
 #[derive(Default)]
 pub(super) struct Autosave {
-    saver: Option<ConsoleSaver>,
+    pub(super) saver: Option<ConsoleSaver>,
     /// Nothing is written until the previous session has been read.
     pub(super) restored: bool,
     pub(super) debounce: Debounce,
@@ -23,6 +23,8 @@ pub(super) struct Autosave {
     pub(super) sent: HashMap<Uuid, TabMark>,
     withheld: Vec<Uuid>,
     failing: bool,
+    /// Saved consoles that can only be given up, because their key is lost.
+    pub(super) discardable: usize,
 }
 
 impl Autosave {
@@ -63,15 +65,19 @@ impl DbCraftApp {
                         ),
                     );
                 }
-                ConsoleEvent::Saved { notices, withheld } => {
+                ConsoleEvent::Saved {
+                    notices,
+                    withheld,
+                    discardable,
+                } => {
                     self.autosave.failing = false;
+                    self.autosave.discardable = discardable;
                     self.autosave.withheld = withheld;
                     self.show_console_notices(notices);
                 }
                 ConsoleEvent::SaveFailed(err) => {
                     // Everything is sent again, without repeating the notice each time.
-                    self.autosave.sent.clear();
-                    self.autosave.debounce.changed(Instant::now());
+                    self.resend_consoles();
                     if !std::mem::replace(&mut self.autosave.failing, true) {
                         self.messages.notify(
                             Level::Error,
@@ -79,13 +85,31 @@ impl DbCraftApp {
                         );
                     }
                 }
+                ConsoleEvent::Copied { path, result } => self.unreadable_copied(&path, result),
+                ConsoleEvent::Discarded {
+                    result,
+                    discardable,
+                } => {
+                    self.autosave.discardable = discardable;
+                    self.consoles_discarded(result);
+                }
             }
         }
+    }
+
+    /// Saves every open console again. Those already closed stay, so their rows get deleted.
+    pub(super) fn resend_consoles(&mut self) {
+        let tabs = &self.tabs;
+        self.autosave
+            .sent
+            .retain(|id, _| !tabs.iter().any(|t| t.id == *id));
+        self.autosave.debounce.changed(Instant::now());
     }
 
     /// Puts back the consoles of the last session. It neither connects nor runs anything.
     fn restore_consoles(&mut self, restored: RestoredConsoles) {
         self.autosave.restored = true;
+        self.autosave.discardable = restored.discardable;
         self.show_console_notices(restored.notices);
         if restored.consoles.is_empty() {
             return;
@@ -176,12 +200,12 @@ impl DbCraftApp {
             .filter(|id| !sent.contains_key(id))
             .copied()
             .collect();
-        saver.save(ConsoleBatch {
+        saver.send(ConsoleRequest::Save(ConsoleBatch {
             changed,
             closed,
             order: worth.iter().map(|t| t.id).collect(),
             active: self.active_tab().map(|t| t.id),
-        });
+        }));
         self.autosave.sent = sent;
     }
 
@@ -213,6 +237,11 @@ impl DbCraftApp {
     }
 
     fn show_console_notices(&mut self, notices: Vec<ConsoleNotice>) {
+        let way_out = if self.autosave.discardable > 0 {
+            " Si no vas a recuperar la clave, puedes descartarlas desde el menú SQL."
+        } else {
+            ""
+        };
         for notice in notices {
             let (level, text) = match notice {
                 ConsoleNotice::NotEncrypted => {
@@ -239,7 +268,7 @@ impl DbCraftApp {
                     Level::Warning,
                     format!(
                         "No se pudo leer del llavero la clave de {}. Siguen guardadas y volverán \
-                         cuando la clave esté disponible.",
+                         cuando la clave esté disponible.{way_out}",
                         count(consoles, "consola")
                     ),
                 ),
@@ -247,7 +276,7 @@ impl DbCraftApp {
                     Level::Warning,
                     format!(
                         "No se pudieron descifrar {}: están dañadas o se cifraron con otra \
-                         clave. No se han borrado.",
+                         clave. No se han borrado.{way_out}",
                         count(consoles, "consola")
                     ),
                 ),

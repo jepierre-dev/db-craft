@@ -46,7 +46,8 @@ impl DbCraftApp {
         if open_file {
             self.open_sql_file();
         }
-        if save || save_as {
+        // With the diagram in front it would write a console that is not in sight.
+        if (save || save_as) && !self.diagram_in_front() {
             self.save_active_tab(save_as);
         }
         if close_tab {
@@ -91,6 +92,9 @@ impl DbCraftApp {
         match action {
             ConfirmedAction::RunStatements { tab_id, statements } => {
                 self.start_statements(tab_id, statements, None);
+            }
+            ConfirmedAction::RunTableQuery { tab_id, listing } => {
+                self.run_table_query(tab_id, *listing);
             }
             ConfirmedAction::CloseTab(id) => self.close_tab(id),
             ConfirmedAction::OverwriteFile(id) => self.save_tab(id, true),

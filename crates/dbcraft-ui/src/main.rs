@@ -6,13 +6,16 @@ mod views;
 
 use std::sync::Arc;
 
-use dbcraft_core::{DriverRegistry, HostKeyStore};
+use dbcraft_core::{DriverRegistry, HostKeyStore, RowPool, SpillStorage};
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
 use dbcraft_ssh::{default_known_hosts, HostTrust, SshTunnels, TunnelOptions};
-use dbcraft_storage::AppStore;
+use dbcraft_storage::{AppStore, SpillDir};
 
 use crate::app::DbCraftApp;
+
+/// Memory for the rows of every open result. Past it, they go to a private temporary file.
+const RESULTS_MEMORY: usize = 256 * 1024 * 1024;
 
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt()
@@ -31,6 +34,12 @@ fn main() -> eframe::Result<()> {
     let host_keys = host_keys.map(|keys| Arc::new(keys) as Arc<dyn HostKeyStore>);
     let trust = HostTrust::new(default_known_hosts().into_iter().collect(), host_keys);
     registry.set_tunnels(Arc::new(SshTunnels::new(trust, TunnelOptions::default())));
+    // Next to the local database, in a folder that only the user can read.
+    let folder = store.as_ref().ok().and_then(AppStore::db_path);
+    let spill = folder
+        .and_then(|path| path.parent())
+        .map(|dir| Box::new(SpillDir::open(dir.join("results"))) as Box<dyn SpillStorage>);
+    let pool = RowPool::new(RESULTS_MEMORY, spill);
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("DB Craft")
@@ -53,6 +62,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "DB Craft",
         native_options,
-        Box::new(move |cc| Ok(Box::new(DbCraftApp::new(cc, registry, store)))),
+        Box::new(move |cc| Ok(Box::new(DbCraftApp::new(cc, registry, store, pool)))),
     )
 }

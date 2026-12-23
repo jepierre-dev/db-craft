@@ -3,10 +3,12 @@ name = "dbcraft-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 chrono.workspace = true
 dbcraft-core.workspace = true
+dbcraft-diagram.workspace = true
 dbcraft-postgres.workspace = true
 dbcraft-sqlite.workspace = true
 dbcraft-ssh.workspace = true
@@ -19,3 +21,6 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true

@@ -1,9 +1,10 @@
 use std::ops::Range;
 
-use egui::text::CCursor;
+use egui::text::{CCursor, LayoutJob};
 use egui::{FontId, Galley, Margin, Pos2, Rect, Sense, Stroke, TextEdit, Vec2};
 
 use crate::app::editing::{editor_id, EditorCommand};
+use crate::app::undo_memory::limit_undo;
 use crate::app::DbCraftApp;
 use crate::state::text_edit::{byte_offset, char_range, line_and_column};
 use crate::state::RunScope;
@@ -11,7 +12,8 @@ use crate::theme::{self, sql_highlight, Palette};
 use crate::views::editor_input::{self, EditorAction};
 use crate::views::find_bar;
 
-/// SQL editor with line numbers and a mark over the statement `Ctrl+Enter` would run.
+/// SQL editor with line numbers and a mark over the statement `Ctrl+Enter` would run. A large text
+/// goes without colors nor mark, which would be worked out again on every frame.
 pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, height: f32) {
     let can_run =
         app.active_connection.is_some() && app.active_tab().is_some_and(|t| !t.is_running());
@@ -37,6 +39,8 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
         return;
     };
     let editor_id = editor_id(tab.id);
+    limit_undo(ui.ctx(), tab.id, &tab.sql);
+    let large = tab.large;
 
     egui::Frame::new()
         .fill(p.bg_canvas)
@@ -56,8 +60,12 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                         let (gutter, _) = ui.allocate_exact_size(gutter_size, Sense::hover());
 
                         let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
-                            let job =
-                                sql_highlight::highlight_sql(text, font_id.clone(), p, wrap_width);
+                            let font = font_id.clone();
+                            let job = if large {
+                                LayoutJob::simple(text.to_owned(), font, p.text_primary, wrap_width)
+                            } else {
+                                sql_highlight::highlight_sql(text, font, p, wrap_width)
+                            };
                             ui.fonts(|f| f.layout_job(job))
                         };
                         let width = ui.available_width();
@@ -112,7 +120,9 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                             &output.galley,
                             output.galley_pos,
                             tab.cursor_line,
-                            tab.current_statement()
+                            (!large)
+                                .then(|| tab.current_statement())
+                                .flatten()
                                 .filter(|r| r.len() < tab.sql.trim().len())
                                 .map(|r| char_range(&tab.sql, r)),
                         );

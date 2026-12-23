@@ -3,6 +3,7 @@ name = "dbcraft-postgres"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 async-trait.workspace = true
@@ -20,4 +21,5 @@ uuid.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
+dbcraft-schema.workspace = true
 tokio-rustls = { version = "0.26", default-features = false }

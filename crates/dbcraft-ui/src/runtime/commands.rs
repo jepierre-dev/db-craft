@@ -1,13 +1,24 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
-use dbcraft_core::{ConnectionConfig, ObjectPath};
+use dbcraft_core::{
+    ConnectionConfig, ExportFormat, InsertTarget, ObjectPath, PendingRows, ResultSet, Selection,
+};
 use uuid::Uuid;
 
 use crate::runtime::FileCommand;
+use crate::state::SummaryKey;
 
 /// Number of a connection within this run of the app. Commands carry the one the user was
 /// looking at, so nothing meant for a database can ever run on the next one.
 pub type Epoch = u64;
+
+/// Text formats of the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyFormat {
+    Tsv { headers: bool },
+    Json,
+}
 
 /// Commands dispatched from the egui main thread to the background Tokio runtime.
 pub enum UiCommand {
@@ -27,12 +38,26 @@ pub enum UiCommand {
         epoch: Epoch,
         path: ObjectPath,
     },
+    /// Reads the whole schema for a diagram.
+    ReadDiagram {
+        epoch: Epoch,
+        read_id: u64,
+    },
+    CancelDiagramRead {
+        read_id: u64,
+    },
+    SaveDiagram {
+        path: PathBuf,
+        content: String,
+    },
     ExecuteQuery {
         epoch: Epoch,
         tab_id: Uuid,
         run_id: u64,
         sql: String,
         max_rows: usize,
+        /// Idle time after which the driver ends the read of the remaining rows.
+        keep_open: Duration,
         /// When the rows come straight from a table, its keys are added to the result.
         source_table: Option<ObjectPath>,
     },
@@ -42,6 +67,29 @@ pub enum UiCommand {
         run_id: u64,
         statements: Vec<String>,
     },
+    /// Reads the next page of the result of a tab.
+    FetchMore {
+        epoch: Epoch,
+        tab_id: Uuid,
+        request: u64,
+        read_id: u64,
+        max_rows: usize,
+    },
+    EndRead {
+        epoch: Epoch,
+        tab_id: Uuid,
+    },
+    /// Brings from disk rows that are about to be shown.
+    LoadRows(PendingRows),
+    CopySelection {
+        selection: Selection,
+        format: CopyFormat,
+    },
+    Summarize {
+        tab_id: Uuid,
+        key: SummaryKey,
+        selection: Selection,
+    },
     CancelQuery {
         tab_id: Uuid,
     },
@@ -49,10 +97,10 @@ pub enum UiCommand {
         tab_id: Uuid,
     },
     SqlFile(FileCommand),
-    SaveTextFile {
+    ExportResult {
+        result: ResultSet,
+        format: ExportFormat,
+        target: InsertTarget,
         path: PathBuf,
-        content: String,
-        /// Extra detail for the confirmation, e.g. that the exported result was partial.
-        note: Option<String>,
     },
 }
