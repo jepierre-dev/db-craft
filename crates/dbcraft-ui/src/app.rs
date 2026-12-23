@@ -9,6 +9,9 @@ mod discard;
 pub(crate) mod editing;
 mod events;
 mod files;
+mod held_input;
+#[cfg(test)]
+mod held_input_tests;
 mod parameters;
 mod queries;
 pub(crate) mod results;
@@ -27,6 +30,7 @@ use dbcraft_core::{RowPool, ServerInfo, TableDetails};
 use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
 
 use crate::app::consoles::Autosave;
+use crate::app::held_input::HeldInput;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::{
     BottomTab, Confirmation, ConnectionForm, DiagramState, DiscardPrompt, FindBar, Level,
@@ -99,6 +103,7 @@ pub struct DbCraftApp {
     pub(crate) command_palette_query: String,
     pub(crate) command_palette_selected: usize,
     pub(crate) close_confirmed: bool,
+    held_input: HeldInput,
 
     // Appearance & layout, remembered between sessions
     pub(crate) theme_mode: ThemeMode,
@@ -227,6 +232,7 @@ impl DbCraftApp {
             command_palette_query: String::new(),
             command_palette_selected: 0,
             close_confirmed: false,
+            held_input: HeldInput::default(),
             theme_mode,
             explorer_open,
             editor_ratio,
@@ -300,6 +306,10 @@ impl DbCraftApp {
 }
 
 impl eframe::App for DbCraftApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.filter_held_input(ctx, input);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events(ctx);
         self.process_console_events();
