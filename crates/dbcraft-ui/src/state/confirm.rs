@@ -1,0 +1,28 @@
+use dbcraft_core::ConnectionConfig;
+use uuid::Uuid;
+
+/// What happens once the user accepts a confirmation dialog.
+pub enum ConfirmedAction {
+    RunStatements {
+        tab_id: Uuid,
+        statements: Vec<String>,
+    },
+    CloseTab(Uuid),
+    Connect(Box<ConnectionConfig>),
+    Disconnect,
+    DeleteConnection(Uuid),
+    ClearHistory,
+    CloseApp,
+}
+
+/// Question shown before an action that destroys data or discards unsaved work.
+pub struct Confirmation {
+    pub title: String,
+    /// One reason per line, already phrased as consequences.
+    pub reasons: Vec<String>,
+    /// SQL about to run, when there is any.
+    pub sql: Option<String>,
+    /// Verb of the action ("Eliminar", "Ejecutar"...), never a bare "OK".
+    pub accept_label: &'static str,
+    pub action: ConfirmedAction,
+}

@@ -11,3 +11,9 @@ If you discover a security vulnerability (for example, credential leakage, SQL i
 3. Include steps to reproduce, affected version, and potential impact.
 
 We will acknowledge your report within 72 hours and coordinate a fix and disclosure timeline.
+
+## Known Limitations
+
+- PostgreSQL connections do not support TLS yet, so credentials and data travel in clear text. Use a VPN or an SSH tunnel for any server outside your own computer.
+- The query history is stored unencrypted in the local application database. Passwords found in statements such as `ALTER ROLE ... PASSWORD` are redacted, but other data written in a query is kept as is.
+- The read-only mode prevents mistakes. It is not a security boundary: use a database role without write permissions for that.

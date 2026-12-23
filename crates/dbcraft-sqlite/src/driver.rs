@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use async_trait::async_trait;
 use dbcraft_core::{
     ConnectionConfig, ConnectionMode, DatabaseDriver, DatabaseSession, DbError, EngineCapabilities,
@@ -42,8 +44,21 @@ pub(crate) fn open_sqlite_connection(config: &ConnectionConfig) -> Result<Connec
     }
     .map_err(|e| DbError::Connection(e.to_string()))?;
 
-    let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    // `trusted_schema = OFF` stops views and triggers of a file received from someone else from
+    // calling functions with side effects.
+    let _ = conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;");
     Ok(conn)
+}
+
+/// Testing a connection must never create the file: a typo in the path would look like success.
+fn ensure_file_exists(config: &ConnectionConfig) -> Result<(), DbError> {
+    let path = config.database.trim();
+    if path.is_empty() || path == ":memory:" || Path::new(path).is_file() {
+        return Ok(());
+    }
+    Err(DbError::Connection(format!(
+        "el archivo '{path}' no existe (al conectar se creará una base de datos vacía)"
+    )))
 }
 
 pub(crate) fn read_server_info(conn: &Connection, database: &str) -> Result<ServerInfo, DbError> {
@@ -71,6 +86,7 @@ impl DatabaseDriver for SqliteDriver {
             supports_transactions: true,
             supports_server_cancel: true,
             supports_explain: true,
+            supports_tls: false,
             identifier_quote: '"',
             connection_mode: ConnectionMode::LocalFile {
                 extensions: vec![
@@ -85,6 +101,7 @@ impl DatabaseDriver for SqliteDriver {
     async fn test_connection(&self, config: &ConnectionConfig) -> Result<ServerInfo, DbError> {
         let cfg = config.clone();
         tokio::task::spawn_blocking(move || {
+            ensure_file_exists(&cfg)?;
             let conn = open_sqlite_connection(&cfg)?;
             read_server_info(&conn, &cfg.database)
         })

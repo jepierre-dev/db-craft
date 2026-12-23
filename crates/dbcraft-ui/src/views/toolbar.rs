@@ -1,9 +1,9 @@
 use dbcraft_core::EngineKind;
-use egui::{Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use egui::{Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::app::DbCraftApp;
-use crate::runtime::UiCommand;
 use crate::theme::{self, icons, Icon, Palette};
+use crate::views::{database_label, engine_tag};
 
 /// Integrated 38px frameless JetBrains New UI Titlebar + Main Header Bar.
 /// Supports window drag, double-click maximize/restore, and custom vector window controls.
@@ -61,7 +61,11 @@ pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
                 ui.separator();
 
                 // Active Connection Pill (with environment color strip) + Ghost Disconnect
-                if let Some((cfg, info)) = &app.active_connection {
+                let mut disconnect = false;
+                if let Some(active) = &app.active_connection {
+                    let cfg = &active.config;
+                    // Whatever the name or path, search and window buttons keep their place.
+                    let max_text = ((ui.available_width() - 490.0) * 0.5).clamp(50.0, 220.0);
                     let env_color = Palette::env_tag_color(cfg.color_tag.as_deref());
                     let pill_resp = egui::Frame::new()
                         .fill(p.bg_elevated)
@@ -79,27 +83,27 @@ pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
                                     env_color.unwrap_or(p.success),
                                 );
 
-                                let (tag, fg, bg) = match cfg.engine {
-                                    EngineKind::Postgres => ("PG", p.pg_fg, p.pg_bg),
-                                    EngineKind::Sqlite => ("SQLite", p.sqlite_fg, p.sqlite_bg),
-                                };
+                                let (tag, fg, bg) = engine_tag(cfg.engine, &p);
                                 theme::compact_tag(ui, tag, fg, bg);
 
-                                ui.label(
-                                    RichText::new(&cfg.name)
-                                        .color(p.text_primary)
-                                        .size(12.5)
-                                        .strong(),
+                                theme::elided_label(
+                                    ui,
+                                    &cfg.name,
+                                    FontId::proportional(12.5),
+                                    p.text_primary,
+                                    max_text,
                                 );
-
-                                if !info.database.is_empty() {
+                                let database = database_label(active);
+                                if !database.is_empty() {
                                     ui.label(RichText::new("/").color(p.text_muted).small());
-                                    ui.label(
-                                        RichText::new(&info.database)
-                                            .color(p.text_secondary)
-                                            .monospace()
-                                            .size(11.5),
-                                    );
+                                    theme::elided_label(
+                                        ui,
+                                        database,
+                                        FontId::monospace(11.5),
+                                        p.text_secondary,
+                                        max_text,
+                                    )
+                                    .on_hover_text(&active.info.database);
                                 }
                             });
                         })
@@ -116,7 +120,7 @@ pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
                         );
                     }
 
-                    if theme::icon_button(
+                    disconnect = theme::icon_button(
                         ui,
                         &p,
                         Icon::Disconnect,
@@ -124,19 +128,17 @@ pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
                         "Desconectar",
                         true,
                     )
-                    .clicked()
-                    {
-                        app.worker.send(UiCommand::Disconnect);
-                    }
-                } else if app.connecting {
+                    .clicked();
+                } else if let Some(name) = &app.connecting {
                     ui.spinner();
-                    ui.label(
-                        RichText::new("Conectando...")
-                            .color(p.text_secondary)
-                            .small(),
-                    );
+                    let text = format!("Conectando a {name}...");
+                    let font = FontId::proportional(12.0);
+                    theme::elided_label(ui, &text, font, p.text_secondary, 260.0);
                 } else {
                     ui.label(RichText::new("Sin conexión").color(p.text_muted).small());
+                }
+                if disconnect {
+                    app.request_disconnect();
                 }
 
                 // Right: Window Controls (─, □, ×) + '+' + Search Everywhere Pill
@@ -243,11 +245,12 @@ pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
                             egui::Align2::CENTER_CENTER,
                             "Ctrl+K",
                             egui::FontId::monospace(10.0),
-                            p.text_muted,
+                            p.text_secondary,
                         );
                     }
+                    theme::as_button(ui, &p, &pill_resp, true, "Buscar en todo");
                     if pill_resp
-                        .on_hover_text("Search Everywhere (Ctrl+K)")
+                        .on_hover_text("Buscar tablas, conexiones y acciones (Ctrl+K)")
                         .clicked()
                     {
                         app.open_command_palette();
@@ -344,5 +347,6 @@ fn window_control_btn(
             }
         }
     }
+    theme::as_button(ui, p, &resp, true, tooltip);
     resp.on_hover_text(tooltip)
 }

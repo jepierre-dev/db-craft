@@ -1,0 +1,145 @@
+mod connections;
+mod tree;
+
+use dbcraft_core::{ConnectionConfig, EngineKind, ObjectPath};
+use egui::{CornerRadius, Margin, RichText, Stroke, TextEdit};
+use uuid::Uuid;
+
+use crate::app::DbCraftApp;
+use crate::theme::{self, icons, Icon, Palette};
+
+enum ExplorerAction {
+    Connect(ConnectionConfig),
+    Disconnect,
+    NewConnection(EngineKind),
+    EditConnection(ConnectionConfig),
+    DuplicateConnection(ConnectionConfig),
+    MoveToGroup(Uuid, Option<String>),
+    DeleteConnection(Uuid),
+    NewConsole,
+    RefreshSchema,
+    LoadChildren(ObjectPath),
+    OpenTable(ObjectPath),
+    CountRows(ObjectPath),
+    InspectTable(ObjectPath),
+    InsertText(String),
+}
+
+pub fn render_explorer_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
+    let p = app.palette();
+    let mut actions = Vec::new();
+    // On a small window the explorer must leave room for the console.
+    let max_width = (ctx.screen_rect().width() * 0.45).clamp(205.0, 520.0);
+
+    egui::SidePanel::left("explorer_panel")
+        .resizable(true)
+        .default_width(270.0)
+        .width_range(205.0..=max_width)
+        .frame(
+            egui::Frame::new()
+                .fill(p.bg_panel)
+                .inner_margin(Margin::same(8)),
+        )
+        .show(ctx, |ui| {
+            header(app, ui, &p, &mut actions);
+            ui.add_space(8.0);
+            connections::render_connections(app, ui, &p, &mut actions);
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+            filter_box(app, ui, &p);
+            ui.add_space(6.0);
+            tree::render_tree(app, ui, &p, &mut actions);
+        });
+
+    for action in actions {
+        match action {
+            ExplorerAction::Connect(cfg) => app.connect_to_saved(cfg),
+            ExplorerAction::Disconnect => app.request_disconnect(),
+            ExplorerAction::NewConnection(engine) => app.conn_form.open_new(engine),
+            ExplorerAction::EditConnection(cfg) => app.conn_form.open_edit(&cfg),
+            ExplorerAction::DuplicateConnection(cfg) => app.duplicate_connection(&cfg),
+            ExplorerAction::MoveToGroup(id, group) => app.move_connection_to_group(id, group),
+            ExplorerAction::DeleteConnection(id) => app.request_delete_connection(id),
+            ExplorerAction::NewConsole => app.open_new_tab(),
+            ExplorerAction::RefreshSchema => app.refresh_schema(),
+            ExplorerAction::LoadChildren(path) => app.load_children(path),
+            ExplorerAction::OpenTable(path) => app.open_table_preview(path),
+            ExplorerAction::CountRows(path) => app.count_table_rows(path),
+            ExplorerAction::InspectTable(path) => app.inspect_table(path),
+            ExplorerAction::InsertText(text) => app.insert_text_into_editor(&text),
+        }
+    }
+}
+
+fn header(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<ExplorerAction>) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(theme::ICON_BUTTON_SIZE);
+        ui.label(
+            RichText::new("Explorador")
+                .color(p.text_primary)
+                .size(13.0)
+                .strong(),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let connected = app.active_connection.is_some();
+            if theme::icon_button(
+                ui,
+                p,
+                Icon::Refresh,
+                p.text_secondary,
+                "Refrescar esquema (F5)",
+                connected,
+            )
+            .clicked()
+            {
+                actions.push(ExplorerAction::RefreshSchema);
+            }
+            if theme::icon_button(ui, p, Icon::Plus, p.text_secondary, "Nueva conexión", true)
+                .clicked()
+            {
+                actions.push(ExplorerAction::NewConnection(EngineKind::Postgres));
+            }
+        });
+    });
+}
+
+fn filter_box(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
+    if app.active_connection.is_none() {
+        return;
+    }
+    egui::Frame::new()
+        .fill(p.bg_input)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(7, 0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.set_height(theme::ICON_BUTTON_SIZE);
+                icons::draw_inline_icon(ui, 13.0, Icon::Search, p.text_muted);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let tip = "Quitar el filtro";
+                    let icon = Icon::Close;
+                    if !app.explorer_filter.is_empty()
+                        && theme::icon_button(ui, p, icon, p.text_secondary, tip, true).clicked()
+                    {
+                        app.explorer_filter.clear();
+                    }
+                    let input = ui.add(
+                        TextEdit::singleline(&mut app.explorer_filter)
+                            // Fixed: the button that appears before it would shift an automatic id
+                            // and take the focus after the first letter.
+                            .id(egui::Id::new("explorer_filter"))
+                            .frame(false)
+                            .hint_text(theme::placeholder("Filtrar tablas y columnas...", p))
+                            .desired_width(f32::INFINITY),
+                    );
+                    if input.changed() {
+                        app.load_for_filter();
+                    }
+                });
+            });
+        });
+}

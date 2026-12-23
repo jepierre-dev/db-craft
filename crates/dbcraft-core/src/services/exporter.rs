@@ -1,9 +1,12 @@
-use crate::domain::{ColumnMeta, DbValue, ResultSet};
+use crate::domain::{ColumnMeta, DbValue, EngineKind, ResultSet};
+use crate::services::sql_literal::{quote_identifier, sql_literal};
 
 /// Supported result export formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
     Csv,
+    /// CSV whose text cells can never be evaluated as formulas by a spreadsheet.
+    CsvSpreadsheet,
     Json,
     SqlInsert,
 }
@@ -11,22 +14,38 @@ pub enum ExportFormat {
 impl ExportFormat {
     pub fn extension(self) -> &'static str {
         match self {
-            ExportFormat::Csv => "csv",
+            ExportFormat::Csv | ExportFormat::CsvSpreadsheet => "csv",
             ExportFormat::Json => "json",
             ExportFormat::SqlInsert => "sql",
         }
     }
 }
 
-/// Exports a `ResultSet` to RFC 4180 compliant CSV.
+/// Exports a `ResultSet` to RFC 4180 compliant CSV, byte-for-byte faithful to the data.
 pub fn export_csv(rs: &ResultSet) -> String {
+    write_csv(rs, |text, _| csv_escape(text))
+}
+
+/// Exports CSV meant to be opened in Excel / Sheets: text that a spreadsheet would run as a
+/// formula (`=`, `+`, `-`, `@`) is prefixed with an apostrophe. Numbers are left untouched.
+pub fn export_csv_for_spreadsheet(rs: &ResultSet) -> String {
+    write_csv(rs, |text, is_number| {
+        if !is_number && text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            csv_escape(&format!("'{text}"))
+        } else {
+            csv_escape(text)
+        }
+    })
+}
+
+fn write_csv(rs: &ResultSet, cell: impl Fn(&str, bool) -> String) -> String {
     let mut out = String::new();
 
     for (idx, col) in rs.columns.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
-        out.push_str(&csv_escape(&col.name));
+        out.push_str(&cell(&col.name, false));
     }
     out.push('\n');
 
@@ -36,7 +55,11 @@ pub fn export_csv(rs: &ResultSet) -> String {
                 out.push(',');
             }
             if !val.is_null() {
-                out.push_str(&csv_escape(&val.display_compact()));
+                let is_number = matches!(
+                    val,
+                    DbValue::Int(_) | DbValue::Float(_) | DbValue::Decimal(_)
+                );
+                out.push_str(&cell(&val.display_compact(), is_number));
             }
         }
         out.push('\n');
@@ -76,7 +99,12 @@ pub fn format_row_tsv(row: &[DbValue]) -> String {
 }
 
 /// Exports a `ResultSet` as SQL `INSERT INTO ... VALUES (...);` statements.
-pub fn export_sql_inserts(rs: &ResultSet, table_name: &str, quote: char) -> String {
+pub fn export_sql_inserts(
+    rs: &ResultSet,
+    table_name: &str,
+    quote: char,
+    engine: EngineKind,
+) -> String {
     if rs.columns.is_empty() || rs.rows.is_empty() {
         return String::new();
     }
@@ -93,7 +121,7 @@ pub fn export_sql_inserts(rs: &ResultSet, table_name: &str, quote: char) -> Stri
     for row in &rs.rows {
         let vals = row
             .iter()
-            .map(db_value_to_sql_literal)
+            .map(|v| sql_literal(v, engine))
             .collect::<Vec<_>>()
             .join(", ");
         out.push_str(&format!(
@@ -108,41 +136,6 @@ fn csv_escape(field: &str) -> String {
         format!("\"{}\"", field.replace('"', "\"\""))
     } else {
         field.to_string()
-    }
-}
-
-fn quote_identifier(ident: &str, quote: char) -> String {
-    let escaped = format!("{quote}{quote}");
-    format!("{quote}{}{quote}", ident.replace(quote, &escaped))
-}
-
-fn db_value_to_sql_literal(val: &DbValue) -> String {
-    match val {
-        DbValue::Null => "NULL".to_string(),
-        DbValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-        DbValue::Int(i) => i.to_string(),
-        DbValue::Float(f) => {
-            if f.is_finite() {
-                f.to_string()
-            } else {
-                format!("'{f}'")
-            }
-        }
-        DbValue::Decimal(s) => s.clone(),
-        DbValue::Text(s) | DbValue::Json(s) | DbValue::Uuid(s) | DbValue::DateTime(s) => {
-            format!("'{}'", s.replace('\'', "''"))
-        }
-        DbValue::Bytes(bytes) => {
-            let mut hex = String::with_capacity(bytes.len() * 2 + 4);
-            hex.push_str("X'");
-            for b in bytes {
-                use std::fmt::Write;
-                let _ = write!(&mut hex, "{b:02X}");
-            }
-            hex.push('\'');
-            hex
-        }
-        DbValue::Array(_) => format!("'{}'", val.display_compact().replace('\'', "''")),
     }
 }
 
@@ -245,7 +238,7 @@ mod tests {
     #[test]
     fn exports_escaped_sql_inserts() {
         let rs = sample_result_set();
-        let sql = export_sql_inserts(&rs, "invoices", '"');
+        let sql = export_sql_inserts(&rs, "invoices", '"', EngineKind::Postgres);
         assert!(sql.contains("INSERT INTO \"invoices\" (\"id\", \"name\", \"amount\") VALUES (1, 'O''Reilly, \"Inc\"', 1234.56);"));
         assert!(sql.contains("VALUES (2, NULL, 0.00);"));
     }
@@ -258,5 +251,18 @@ mod tests {
             DbValue::Text("hello\tworld".to_string()),
         ];
         assert_eq!(format_row_tsv(&row), "42\t\thello world");
+    }
+
+    #[test]
+    fn spreadsheet_csv_neutralizes_formulas_but_keeps_numbers() {
+        let mut rs = sample_result_set();
+        rs.rows = vec![vec![
+            DbValue::Int(-5),
+            DbValue::Text("=HYPERLINK(\"http://x\")".to_string()),
+            DbValue::Decimal("-1.50".to_string()),
+        ]];
+        let safe = export_csv_for_spreadsheet(&rs);
+        assert!(safe.contains("-5,\"'=HYPERLINK(\"\"http://x\"\")\",-1.50"));
+        assert!(!export_csv(&rs).contains("'="));
     }
 }

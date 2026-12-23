@@ -1,3 +1,6 @@
+use std::error::Error as _;
+use std::time::Duration;
+
 use async_trait::async_trait;
 use dbcraft_core::{
     ConnectionConfig, ConnectionMode, DatabaseDriver, DatabaseSession, DbError, EngineCapabilities,
@@ -8,6 +11,9 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Config, NoTls};
 
 use crate::session::PostgresSession;
+
+/// Without a limit, a host that drops packets keeps the UI in "connecting" for minutes.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// PostgreSQL driver powered by `tokio-postgres` with dedicated sessions, OID typing,
 /// bounded streaming, and native `CancelToken` cancellation.
@@ -34,14 +40,55 @@ pub(crate) fn map_pg_err(err: tokio_postgres::Error) -> DbError {
         }
         return DbError::Query(msg);
     }
-    DbError::Query(err.to_string())
+    if err.is_closed() {
+        return DbError::Connection("se perdió la conexión con el servidor".to_string());
+    }
+    DbError::Query(describe_with_causes(&err))
+}
+
+/// Explains why a connection could not be opened, including the underlying cause.
+fn map_connect_err(err: tokio_postgres::Error) -> DbError {
+    let reason = match err.code() {
+        Some(&SqlState::INVALID_PASSWORD | &SqlState::INVALID_AUTHORIZATION_SPECIFICATION) => {
+            Some("usuario o contraseña incorrectos")
+        }
+        Some(&SqlState::INVALID_CATALOG_NAME) => Some("la base de datos no existe"),
+        Some(&SqlState::TOO_MANY_CONNECTIONS) => Some("el servidor no acepta más conexiones"),
+        _ => None,
+    };
+    let detail = match err.as_db_error() {
+        Some(db_err) => db_err.message().to_string(),
+        None => describe_with_causes(&err),
+    };
+    DbError::Connection(match reason {
+        Some(reason) => format!("{reason} ({detail})"),
+        None => detail,
+    })
+}
+
+/// `tokio-postgres` keeps the useful part (e.g. "connection refused") in the source chain.
+fn describe_with_causes(err: &tokio_postgres::Error) -> String {
+    let mut text = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text.push_str(&format!(": {cause_text}"));
+        }
+        source = cause.source();
+    }
+    text
 }
 
 fn build_pg_config(cfg: &ConnectionConfig) -> Result<Config, DbError> {
     if let Some(url) = cfg.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-        return url
+        let mut pg = url
             .parse::<Config>()
-            .map_err(|e| DbError::InvalidConfig(format!("URL de PostgreSQL inválida: {e}")));
+            .map_err(|e| DbError::InvalidConfig(format!("URL de PostgreSQL inválida: {e}")))?;
+        if let (None, Some(password)) = (pg.get_password(), cfg.password.as_deref()) {
+            pg.password(password);
+        }
+        return Ok(with_defaults(pg));
     }
 
     let mut pg = Config::new();
@@ -63,18 +110,24 @@ fn build_pg_config(cfg: &ConnectionConfig) -> Result<Config, DbError> {
     if let Some(password) = cfg.password.as_deref() {
         pg.password(password);
     }
-    pg.application_name("db-craft");
-    Ok(pg)
+    Ok(with_defaults(pg))
+}
+
+fn with_defaults(mut pg: Config) -> Config {
+    if pg.get_application_name().is_none() {
+        pg.application_name("db-craft");
+    }
+    if pg.get_connect_timeout().is_none() {
+        pg.connect_timeout(CONNECT_TIMEOUT);
+    }
+    pg
 }
 
 async fn connect_client(
     cfg: &ConnectionConfig,
 ) -> Result<(Client, JoinHandle<()>, ServerInfo), DbError> {
     let pg_cfg = build_pg_config(cfg)?;
-    let (client, connection) = pg_cfg
-        .connect(NoTls)
-        .await
-        .map_err(|e| DbError::Connection(e.to_string()))?;
+    let (client, connection) = pg_cfg.connect(NoTls).await.map_err(map_connect_err)?;
 
     let conn_task = tokio::spawn(async move {
         if let Err(e) = connection.await {
@@ -121,6 +174,7 @@ impl DatabaseDriver for PostgresDriver {
             supports_transactions: true,
             supports_server_cancel: true,
             supports_explain: true,
+            supports_tls: false,
             identifier_quote: '"',
             connection_mode: ConnectionMode::Network { default_port: 5432 },
         }
@@ -141,6 +195,39 @@ impl DatabaseDriver for PostgresDriver {
             client,
             conn_task,
             server_info,
+            config.read_only,
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(url: Option<&str>, password: Option<&str>) -> Config {
+        let mut cfg = ConnectionConfig::postgres("x", "db", 5432, "app", "ana", None);
+        cfg.url = url.map(String::from);
+        cfg.password = password.map(String::from);
+        build_pg_config(&cfg).unwrap()
+    }
+
+    #[test]
+    fn url_without_password_uses_the_one_from_the_vault() {
+        let pg = config(Some("postgres://ana@db/app"), Some("vault"));
+        assert_eq!(pg.get_password(), Some(&b"vault"[..]));
+        let pg = config(Some("postgres://ana:url@db/app"), Some("vault"));
+        assert_eq!(pg.get_password(), Some(&b"url"[..]));
+    }
+
+    #[test]
+    fn connections_always_have_a_timeout() {
+        assert_eq!(
+            config(None, None).get_connect_timeout(),
+            Some(&CONNECT_TIMEOUT)
+        );
+        assert_eq!(
+            config(Some("postgres://db/app?connect_timeout=3"), None).get_connect_timeout(),
+            Some(&Duration::from_secs(3))
+        );
     }
 }

@@ -7,6 +7,7 @@ mod views;
 use dbcraft_core::DriverRegistry;
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
+use dbcraft_storage::AppStore;
 
 use crate::app::DbCraftApp;
 
@@ -43,6 +44,12 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "DB Craft",
         native_options,
-        Box::new(move |cc| Ok(Box::new(DbCraftApp::new(cc, registry)))),
+        Box::new(move |cc| {
+            Ok(Box::new(DbCraftApp::new(
+                cc,
+                registry,
+                AppStore::open_default(),
+            )))
+        }),
     )
 }

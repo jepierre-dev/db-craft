@@ -1,99 +1,117 @@
-use egui::{CornerRadius, Margin, RichText, Stroke, TextEdit};
+use chrono::{DateTime, Local, Utc};
+use egui::{CornerRadius, FontId, Pos2, RichText, Sense, TextEdit, Vec2};
 
 use crate::app::DbCraftApp;
 use crate::theme;
 
+const ROW_HEIGHT: f32 = 44.0;
+
 pub fn render_history_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
     let p = app.palette();
-    let mut filter_changed = false;
-    let mut clear_clicked = false;
-
     ui.horizontal(|ui| {
-        let resp = ui.add(
-            TextEdit::singleline(&mut app.history_filter)
-                .hint_text("Buscar en historial SQL...")
-                .desired_width(280.0),
-        );
-        if resp.changed() {
-            filter_changed = true;
+        let search = TextEdit::singleline(&mut app.history_filter)
+            .hint_text(theme::placeholder("Buscar en el historial...", &p))
+            .desired_width(280.0);
+        if ui.add(search).changed() {
+            app.reload_history();
         }
+        let can_clear = !app.history.is_empty();
         if ui
-            .add(theme::secondary_button(&p, "Limpiar historial"))
+            .add_enabled(can_clear, theme::secondary_button(&p, "Borrar historial"))
             .clicked()
         {
-            clear_clicked = true;
+            app.request_clear_history();
         }
     });
-
-    if filter_changed {
-        app.reload_history();
-    }
-    if clear_clicked {
-        if let Some(store) = &app.store {
-            let _ = store.clear_history();
-        }
-        app.history.clear();
-    }
-
     ui.add_space(6.0);
-    let mut load_sql: Option<String> = None;
 
+    if app.history.is_empty() {
+        let text = if app.history_filter.trim().is_empty() {
+            "Aquí quedarán las consultas que ejecutes, para volver a abrirlas."
+        } else {
+            "Ninguna consulta coincide con la búsqueda."
+        };
+        ui.label(RichText::new(text).color(p.text_muted));
+        return;
+    }
+
+    let mut open_sql = None;
+    let now = Local::now();
     egui::ScrollArea::vertical()
         .id_salt("history_scroll")
-        .show(ui, |ui| {
-            if app.history.is_empty() {
-                ui.add_space(8.0);
-                ui.label(RichText::new("Sin consultas en el historial.").color(p.text_muted));
-                return;
-            }
-            for entry in &app.history {
-                egui::Frame::new()
-                    .fill(p.bg_panel)
-                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if entry.success {
-                                theme::compact_tag(ui, "OK", p.success, p.success_bg);
-                            } else {
-                                theme::compact_tag(ui, "ERR", p.danger, p.danger_bg);
-                            }
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {} · {} ms",
-                                    entry.connection_name,
-                                    entry.executed_at.format("%H:%M:%S"),
-                                    entry.elapsed_ms
-                                ))
-                                .color(p.text_secondary)
-                                .size(12.5),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.add(theme::secondary_button(&p, "Cargar")).clicked() {
-                                        load_sql = Some(entry.sql.clone());
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(5.0);
-                        let preview = entry.sql.replace('\n', " ");
-                        ui.label(
-                            RichText::new(preview)
-                                .color(p.text_primary)
-                                .monospace()
-                                .size(13.0),
-                        );
-                    });
-                ui.add_space(4.0);
+        .auto_shrink([false, false])
+        .show_rows(ui, ROW_HEIGHT, app.history.len(), |ui, range| {
+            for entry in &app.history[range] {
+                let size = Vec2::new(ui.available_width(), ROW_HEIGHT);
+                let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                if resp.hovered() || resp.context_menu_opened() {
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(4), p.bg_hover);
+                }
+                let (status, color) = if entry.success {
+                    ("Correcta", p.success)
+                } else {
+                    ("Error", p.danger)
+                };
+                let center = Pos2::new(rect.left() + 12.0, rect.top() + 13.0);
+                ui.painter().circle_filled(center, 3.4, color);
+
+                let width = rect.width() - 32.0;
+                let summary = format!(
+                    "{status} · {} · {} · {} ms",
+                    entry.connection_name,
+                    local_time(entry.executed_at, now),
+                    entry.elapsed_ms
+                );
+                let font = FontId::proportional(11.5);
+                let galley = theme::elided(ui, &summary, font, p.text_secondary, width);
+                let pos = Pos2::new(rect.left() + 24.0, rect.top() + 5.0);
+                ui.painter().galley(pos, galley, p.text_secondary);
+
+                let sql = entry.sql.split_whitespace().collect::<Vec<_>>().join(" ");
+                let font = FontId::monospace(12.5);
+                let galley = theme::elided(ui, &sql, font, p.text_primary, width);
+                let pos = Pos2::new(rect.left() + 24.0, rect.top() + 22.0);
+                ui.painter().galley(pos, galley, p.text_primary);
+
+                theme::as_button(ui, &p, &resp, true, &sql);
+                if resp.clicked() {
+                    open_sql = Some(entry.sql.clone());
+                }
+                resp.context_menu(|ui| {
+                    if ui.button("Abrir en una consola").clicked() {
+                        open_sql = Some(entry.sql.clone());
+                        ui.close_menu();
+                    }
+                    if ui.button("Copiar SQL").clicked() {
+                        ui.ctx().copy_text(entry.sql.clone());
+                        ui.close_menu();
+                    }
+                });
+                resp.on_hover_ui(|ui| {
+                    ui.set_max_width(520.0);
+                    let preview: String = entry.sql.chars().take(600).collect();
+                    ui.label(RichText::new(preview).monospace().size(12.0));
+                    if let Some(error) = &entry.error_message {
+                        ui.label(RichText::new(error).color(p.danger).size(12.0));
+                    }
+                    ui.label(RichText::new("Clic para abrir en una consola").color(p.text_muted));
+                });
             }
         });
 
-    if let Some(sql) = load_sql {
-        if let Some(tab) = app.tabs.get_mut(app.active_tab_idx) {
-            tab.sql = sql;
-        }
+    if let Some(sql) = open_sql {
+        app.open_sql(None, &sql);
     }
+}
+
+/// Time in the user's zone, with the date when it was not today.
+fn local_time(at: DateTime<Utc>, now: DateTime<Local>) -> String {
+    let at = at.with_timezone(&Local);
+    let format = if at.date_naive() == now.date_naive() {
+        "%H:%M:%S"
+    } else {
+        "%d/%m/%Y %H:%M"
+    };
+    at.format(format).to_string()
 }

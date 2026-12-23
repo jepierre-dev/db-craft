@@ -1,22 +1,31 @@
 use dbcraft_core::{ConnectionConfig, EngineKind, ObjectKind, ObjectPath};
-use egui::{CornerRadius, Margin, RichText, Stroke, TextEdit};
+use egui::{Color32, CornerRadius, FontId, Key, Modifiers, Pos2, RichText, Sense, TextEdit, Vec2};
 
 use crate::app::DbCraftApp;
+use crate::state::BottomTab;
 use crate::theme::{self, icons, Icon, Palette};
+use crate::views::engine_tag;
 
-struct QuickAction {
-    name: &'static str,
-    desc: &'static str,
-    build: fn() -> PaletteAction,
-}
+const MAX_TABLES: usize = 30;
 
+#[derive(Clone)]
 enum PaletteAction {
     Connect(ConnectionConfig),
     OpenTable(ObjectPath),
     NewConnection,
     NewTab,
     Explain,
+    Refresh,
+    History,
     ToggleTheme,
+}
+
+struct Entry {
+    section: &'static str,
+    tag: (&'static str, Color32, Color32),
+    title: String,
+    hint: &'static str,
+    action: PaletteAction,
 }
 
 /// JetBrains-style "Search Everywhere" floating command palette (`Ctrl+K`).
@@ -24,249 +33,255 @@ pub fn render_command_palette(app: &mut DbCraftApp, ctx: &egui::Context) {
     if !app.command_palette_open {
         return;
     }
-
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.command_palette_open = false;
-        return;
-    }
-
     let p = app.palette();
-    let mut chosen: Option<PaletteAction> = None;
-    let mut should_close = false;
+    let mut close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let mut chosen = None;
 
-    egui::Window::new("search_everywhere")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(540.0)
-        .min_width(540.0)
-        .max_width(540.0)
-        .anchor(egui::Align2::CENTER_TOP, [0.0, 72.0])
+    // Taken before the text field, which would use them to move its own cursor.
+    let (up, down, enter) = ctx.input_mut(|i| {
+        (
+            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+            i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            i.consume_key(Modifiers::NONE, Key::Enter),
+        )
+    });
+
+    let modal = egui::Modal::new(egui::Id::new("command_palette"))
+        .area(
+            egui::Modal::default_area(egui::Id::new("command_palette"))
+                .anchor(egui::Align2::CENTER_TOP, [0.0, 72.0]),
+        )
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
-            // Search input header
+            ui.set_width(540.0);
             ui.horizontal(|ui| {
-                icons::draw_inline_icon(ui, 15.0, Icon::Search, p.accent);
+                icons::draw_inline_icon(ui, 15.0, Icon::Search, p.accent_fg);
+                let hint = "Buscar conexiones, tablas, vistas o acciones...";
                 let input = ui.add(
                     TextEdit::singleline(&mut app.command_palette_query)
                         .frame(false)
-                        .hint_text("Buscar conexiones, tablas, vistas o acciones...")
-                        .desired_width(ui.available_width() - 48.0),
+                        .hint_text(theme::placeholder(hint, &p))
+                        .desired_width(ui.available_width()),
                 );
                 input.request_focus();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("ESC").color(p.text_muted).size(10.0))
-                                .fill(p.bg_elevated)
-                                .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                                .corner_radius(CornerRadius::same(4)),
-                        )
-                        .clicked()
-                    {
-                        should_close = true;
-                    }
-                });
+                if input.changed() {
+                    app.command_palette_selected = 0;
+                }
             });
-
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.separator();
-            ui.add_space(6.0);
+            ui.add_space(4.0);
 
-            let query = app.command_palette_query.trim().to_ascii_lowercase();
-            let mut total_matches = 0usize;
+            let entries = matching_entries(app, &p);
+            if entries.is_empty() {
+                let text = if app.active_connection.is_some() {
+                    "Nada coincide con la búsqueda."
+                } else {
+                    "Nada coincide. Conéctate a una base de datos para buscar también sus tablas."
+                };
+                ui.label(RichText::new(text).color(p.text_muted));
+                return;
+            }
+
+            let last = entries.len() - 1;
+            let mut selected = app.command_palette_selected.min(last);
+            if down {
+                selected = if selected == last { 0 } else { selected + 1 };
+            }
+            if up {
+                selected = if selected == 0 { last } else { selected - 1 };
+            }
+            app.command_palette_selected = selected;
+            if enter {
+                chosen = Some(entries[selected].action.clone());
+            }
 
             egui::ScrollArea::vertical()
                 .id_salt("command_palette_scroll")
                 .max_height(340.0)
                 .show(ui, |ui| {
-                    // 1. Saved connections
-                    let matching_conns: Vec<ConnectionConfig> = app
-                        .saved_connections
-                        .iter()
-                        .filter(|c| {
-                            query.is_empty() || c.name.to_ascii_lowercase().contains(&query)
-                        })
-                        .cloned()
-                        .collect();
-
-                    if !matching_conns.is_empty() {
-                        section_header(ui, "CONEXIONES", &p);
-                        for cfg in matching_conns {
-                            total_matches += 1;
-                            let (badge, fg, bg) = match cfg.engine {
-                                EngineKind::Postgres => ("PG", p.pg_fg, p.pg_bg),
-                                EngineKind::Sqlite => ("SQLite", p.sqlite_fg, p.sqlite_bg),
-                            };
-                            if palette_row(ui, badge, fg, bg, &cfg.name, "Conectar", &p) {
-                                chosen = Some(PaletteAction::Connect(cfg));
-                            }
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let mut section = "";
+                    for (idx, entry) in entries.iter().enumerate() {
+                        if entry.section != section {
+                            section = entry.section;
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(section).color(p.text_muted).size(11.0));
                         }
-                        ui.add_space(6.0);
-                    }
-
-                    // 2. Loaded tables & views from explorer cache
-                    let mut tables: Vec<(ObjectPath, String)> = Vec::new();
-                    for node in app
-                        .root_nodes
-                        .iter()
-                        .chain(app.children_cache.values().flatten())
-                    {
-                        if matches!(
-                            node.path.kind,
-                            ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView
-                        ) {
-                            let full = node.path.segments.join(".");
-                            if query.is_empty()
-                                || node.label.to_ascii_lowercase().contains(&query)
-                                || full.to_ascii_lowercase().contains(&query)
-                            {
-                                tables.push((node.path.clone(), full));
-                            }
+                        let resp = palette_row(ui, &p, entry, idx == selected);
+                        if idx == selected && (up || down) {
+                            resp.scroll_to_me(None);
                         }
-                    }
-                    tables.sort_by(|a, b| a.1.cmp(&b.1));
-                    tables.dedup_by(|a, b| a.0 == b.0);
-
-                    if !tables.is_empty() {
-                        section_header(ui, "TABLAS Y VISTAS", &p);
-                        for (path, display) in tables.into_iter().take(20) {
-                            total_matches += 1;
-                            let (tag, fg, bg) = if path.kind == ObjectKind::Table {
-                                ("TBL", p.pg_fg, p.pg_bg)
-                            } else {
-                                ("VIEW", p.sqlite_fg, p.sqlite_bg)
-                            };
-                            if palette_row(ui, tag, fg, bg, &display, "SELECT * LIMIT 100", &p) {
-                                chosen = Some(PaletteAction::OpenTable(path));
-                            }
+                        if resp.clicked() {
+                            chosen = Some(entry.action.clone());
                         }
-                        ui.add_space(6.0);
-                    }
-
-                    // 3. Quick IDE actions
-                    const ACTIONS: &[QuickAction] = &[
-                        QuickAction {
-                            name: "Nueva conexión",
-                            desc: "Abrir modal de conexión",
-                            build: || PaletteAction::NewConnection,
-                        },
-                        QuickAction {
-                            name: "Nueva consola SQL",
-                            desc: "Abrir pestaña SQL",
-                            build: || PaletteAction::NewTab,
-                        },
-                        QuickAction {
-                            name: "Ejecutar EXPLAIN",
-                            desc: "Mostrar plan de ejecución",
-                            build: || PaletteAction::Explain,
-                        },
-                        QuickAction {
-                            name: "Cambiar tema Dark / Light",
-                            desc: "Alternar apariencia",
-                            build: || PaletteAction::ToggleTheme,
-                        },
-                    ];
-
-                    let matching_actions: Vec<&QuickAction> = ACTIONS
-                        .iter()
-                        .filter(|a| {
-                            query.is_empty()
-                                || a.name.to_ascii_lowercase().contains(&query)
-                                || a.desc.to_ascii_lowercase().contains(&query)
-                        })
-                        .collect();
-
-                    if !matching_actions.is_empty() {
-                        section_header(ui, "ACCIONES", &p);
-                        for action in matching_actions {
-                            total_matches += 1;
-                            if palette_row(
-                                ui,
-                                "CMD",
-                                p.accent,
-                                p.accent_bg,
-                                action.name,
-                                action.desc,
-                                &p,
-                            ) {
-                                chosen = Some((action.build)());
-                            }
-                        }
-                    }
-
-                    if total_matches == 0 {
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("Sin coincidencias para tu búsqueda.")
-                                .color(p.text_muted)
-                                .small(),
-                        );
                     }
                 });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Flechas para moverte · Enter para abrir · Esc para cerrar")
+                    .color(p.text_muted)
+                    .size(11.0),
+            );
         });
 
-    if should_close || chosen.is_some() {
+    close |= modal.backdrop_response.clicked();
+    if close || chosen.is_some() {
         app.command_palette_open = false;
     }
-
-    if let Some(action) = chosen {
-        match action {
-            PaletteAction::Connect(cfg) => app.connect_to_saved(cfg),
-            PaletteAction::OpenTable(path) => app.open_table_preview(path),
-            PaletteAction::NewConnection => {
-                app.conn_form.open_new(EngineKind::Postgres);
-            }
-            PaletteAction::NewTab => app.open_new_tab(),
-            PaletteAction::Explain => app.explain_active_tab(),
-            PaletteAction::ToggleTheme => app.toggle_theme(ctx),
-        }
+    match chosen {
+        Some(PaletteAction::Connect(cfg)) => app.connect_to_saved(cfg),
+        Some(PaletteAction::OpenTable(path)) => app.open_table_preview(path),
+        Some(PaletteAction::NewConnection) => app.conn_form.open_new(EngineKind::Postgres),
+        Some(PaletteAction::NewTab) => app.open_new_tab(),
+        Some(PaletteAction::Explain) => app.explain_active_tab(),
+        Some(PaletteAction::Refresh) => app.refresh_schema(),
+        Some(PaletteAction::History) => app.bottom_tab = BottomTab::History,
+        Some(PaletteAction::ToggleTheme) => app.toggle_theme(ctx),
+        None => {}
     }
 }
 
-fn section_header(ui: &mut egui::Ui, title: &str, p: &Palette) {
-    ui.label(RichText::new(title).color(p.text_muted).size(10.5).strong());
-    ui.add_space(3.0);
-}
+fn matching_entries(app: &DbCraftApp, p: &Palette) -> Vec<Entry> {
+    let query = app.command_palette_query.trim().to_lowercase();
+    let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
+    let mut entries = Vec::new();
 
-fn palette_row(
-    ui: &mut egui::Ui,
-    tag: &str,
-    tag_fg: egui::Color32,
-    tag_bg: egui::Color32,
-    title: &str,
-    hint: &str,
-    p: &Palette,
-) -> bool {
-    let mut clicked = false;
-    let resp = egui::Frame::new()
-        .fill(egui::Color32::TRANSPARENT)
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(6, 5))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                theme::compact_tag(ui, tag, tag_fg, tag_bg);
-                let btn = ui.add(
-                    egui::Button::new(RichText::new(title).color(p.text_primary)).frame(false),
-                );
-                if btn.clicked() {
-                    clicked = true;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(hint).color(p.text_muted).small());
-                });
-            });
+    let mut tables: Vec<(String, &ObjectPath)> = app
+        .root_nodes
+        .iter()
+        .chain(app.children_cache.values().flatten())
+        .filter(|n| {
+            matches!(
+                n.path.kind,
+                ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView
+            )
         })
-        .response;
+        .map(|n| (n.path.segments.join("."), &n.path))
+        .filter(|(name, _)| matches(name))
+        .collect();
+    // Names that start with the query first: typing "cli" should offer "clientes".
+    tables.sort_by_key(|(name, path)| {
+        (
+            !path.name().to_lowercase().starts_with(&query),
+            name.clone(),
+        )
+    });
+    let tables = tables.into_iter().take(MAX_TABLES).map(|(name, path)| {
+        let is_table = path.kind == ObjectKind::Table;
+        Entry {
+            section: "Tablas y vistas",
+            tag: if is_table {
+                ("TABLA", p.pg_fg, p.pg_bg)
+            } else {
+                ("VISTA", p.sqlite_fg, p.sqlite_bg)
+            },
+            title: name,
+            hint: "Ver datos",
+            action: PaletteAction::OpenTable(path.clone()),
+        }
+    });
 
-    if resp.hovered() {
-        ui.painter().rect_stroke(
-            resp.rect,
-            CornerRadius::same(5),
-            Stroke::new(1.0_f32, p.border),
-            egui::StrokeKind::Inside,
-        );
+    let connections = app
+        .saved_connections
+        .iter()
+        .filter(|c| matches(&c.name) && !app.is_active(c.id))
+        .map(|c| Entry {
+            section: "Conexiones",
+            tag: engine_tag(c.engine, p),
+            title: c.name.clone(),
+            hint: "Conectar",
+            action: PaletteAction::Connect(c.clone()),
+        });
+
+    let command = ("CMD", p.accent_fg, p.accent_bg);
+    let connected = app.active_connection.is_some();
+    let actions = [
+        ("Nueva consola SQL", "Ctrl+T", PaletteAction::NewTab, true),
+        ("Nueva conexión", "", PaletteAction::NewConnection, true),
+        (
+            "Ver plan de ejecución (EXPLAIN)",
+            "",
+            PaletteAction::Explain,
+            connected,
+        ),
+        ("Refrescar esquema", "F5", PaletteAction::Refresh, connected),
+        ("Ver historial", "", PaletteAction::History, true),
+        (
+            "Cambiar entre tema claro y oscuro",
+            "",
+            PaletteAction::ToggleTheme,
+            true,
+        ),
+    ]
+    .into_iter()
+    .filter(|(title, _, _, available)| *available && matches(title))
+    .map(|(title, hint, action, _)| Entry {
+        section: "Acciones",
+        tag: command,
+        title: title.to_string(),
+        hint,
+        action,
+    });
+
+    // Connected, the user is most likely after a table, and a reflex Enter must not switch to
+    // another database.
+    if !connected {
+        entries.extend(connections);
+        entries.extend(tables);
+    } else {
+        entries.extend(tables);
+        entries.extend(connections);
     }
+    entries.extend(actions);
+    entries
+}
 
-    clicked
+fn palette_row(ui: &mut egui::Ui, p: &Palette, entry: &Entry, selected: bool) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = match (selected, resp.hovered()) {
+            (true, _) => p.bg_selected,
+            (false, true) => p.bg_hover,
+            _ => Color32::TRANSPARENT,
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+
+        let (tag, fg, bg) = entry.tag;
+        let tag = theme::elided(ui, tag, FontId::monospace(10.5), fg, 60.0);
+        let tag_rect = egui::Rect::from_center_size(
+            Pos2::new(rect.left() + 32.0, rect.center().y),
+            Vec2::new(48.0, 16.0),
+        );
+        ui.painter()
+            .rect_filled(tag_rect, CornerRadius::same(4), bg);
+        ui.painter()
+            .galley(tag_rect.center() - tag.size() * 0.5, tag, fg);
+
+        let hint = theme::elided(
+            ui,
+            entry.hint,
+            FontId::proportional(11.5),
+            p.text_secondary,
+            120.0,
+        );
+        let hint_pos = Pos2::new(
+            rect.right() - 10.0 - hint.size().x,
+            rect.center().y - hint.size().y * 0.5,
+        );
+        let title_left = rect.left() + 66.0;
+        let title = theme::elided(
+            ui,
+            &entry.title,
+            FontId::proportional(13.0),
+            p.text_primary,
+            hint_pos.x - title_left - 10.0,
+        );
+        let title_pos = Pos2::new(title_left, rect.center().y - title.size().y * 0.5);
+        ui.painter().galley(title_pos, title, p.text_primary);
+        ui.painter().galley(hint_pos, hint, p.text_secondary);
+    }
+    theme::as_button(ui, p, &resp, true, &entry.title);
+    resp
 }
