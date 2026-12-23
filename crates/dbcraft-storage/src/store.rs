@@ -7,6 +7,7 @@ use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
+use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
 use crate::error::StorageError;
 use crate::models::QueryHistoryEntry;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
@@ -67,6 +68,15 @@ impl AppStore {
         self.db_path.as_deref()
     }
 
+    /// What another thread needs to open its own `ConsoleStore` over this database. `None` when
+    /// the store is in memory.
+    pub fn console_source(&self) -> Option<ConsoleSource> {
+        Some(ConsoleSource {
+            path: self.db_path.clone()?,
+            secrets: Arc::clone(&self.secrets),
+        })
+    }
+
     fn init_schema(&self) -> Result<(), StorageError> {
         self.conn.execute_batch(
             r#"
@@ -114,6 +124,7 @@ impl AppStore {
             );
             "#,
         )?;
+        self.conn.execute_batch(CONSOLES_SCHEMA)?;
         // Lightweight forward migrations for existing local databases.
         let _ = self
             .conn
