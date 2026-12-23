@@ -4,7 +4,7 @@ use crate::layout::{layout, Layout};
 use crate::route;
 use crate::spatial::GridIndex;
 
-const CELL: f32 = 400.0;
+pub(crate) const CELL: f32 = 400.0;
 
 /// A diagram ready to be drawn: every table and line has its place and can be found by area.
 #[derive(Clone, Debug)]
@@ -22,8 +22,12 @@ pub struct DiagramScene {
 impl DiagramScene {
     /// Runs the automatic layout. Keep it out of the UI thread.
     pub fn build(graph: DiagramGraph) -> Self {
-        let Layout { tables, routes } = layout(&graph);
+        let arranged = layout(&graph);
+        Self::from_layout(graph, arranged)
+    }
 
+    pub(crate) fn from_layout(graph: DiagramGraph, arranged: Layout) -> Self {
+        let Layout { tables, routes } = arranged;
         let mut table_index = GridIndex::new(CELL);
         for (i, rect) in tables.iter().enumerate() {
             table_index.insert(i as u32, *rect);
@@ -136,6 +140,6 @@ impl DiagramScene {
 }
 
 /// Rectangles, without area, of each straight stretch.
-fn pieces(points: &[Point]) -> impl Iterator<Item = Rect> + '_ {
+pub(crate) fn pieces(points: &[Point]) -> impl Iterator<Item = Rect> + '_ {
     points.windows(2).map(|w| Rect::from_corners(w[0], w[1]))
 }

@@ -1,0 +1,220 @@
+//! Diagrams that already have an arrangement worth keeping: positions chosen by the user, or a
+//! drawing whose schema has changed.
+
+use std::collections::HashMap;
+
+use crate::geometry::{Point, Rect};
+use crate::graph::DiagramGraph;
+use crate::layout::{layout, Layout, TABLE_GAP};
+use crate::scene::{pieces, DiagramScene, CELL};
+use crate::spatial::GridIndex;
+use crate::{metrics, route};
+
+/// Room for the lines between a new table and the one it is placed next to.
+const SIDE_GAP: f32 = 96.0;
+/// Attempts above and below, before trying one column further.
+const ROWS: i32 = 12;
+const COLUMNS: i32 = 6;
+const MIN_ROW: f32 = 1_600.0;
+
+impl DiagramScene {
+    /// Automatic layout, except for the tables with a position of their own.
+    pub fn build_at(graph: DiagramGraph, corners: &[Option<Point>]) -> Self {
+        let mut scene = Self::build(graph);
+        for (table, corner) in corners.iter().enumerate() {
+            if let Some(corner) = corner {
+                scene.move_table(table, *corner);
+            }
+        }
+        scene
+    }
+
+    /// The same diagram with another version of its graph. `previous` says which table of this
+    /// scene each new one was, if any: those stay where they are, and the others go to free room
+    /// next to what they are related to.
+    pub fn updated(&self, graph: DiagramGraph, previous: &[Option<usize>]) -> Self {
+        if previous.iter().all(Option::is_none) {
+            return Self::build(graph);
+        }
+        let mut tables: Vec<Option<Rect>> = graph
+            .tables
+            .iter()
+            .zip(previous)
+            .map(|(table, old)| {
+                let corner = self.table_rects()[(*old)?].min;
+                let (width, height) = metrics::table_size(table);
+                Some(Rect::new(corner.x, corner.y, width, height))
+            })
+            .collect();
+        let kept = self.kept_routes(&graph, previous, &tables);
+
+        let mut room = Room::default();
+        tables.iter().flatten().for_each(|rect| room.take(*rect));
+        for area in kept.iter().flatten().flat_map(|route| pieces(route)) {
+            room.block(area);
+        }
+        for (table, rect) in new_tables(&graph, &tables) {
+            let near = neighbour(&graph, table, &tables);
+            let rect = room.find(rect, near);
+            room.take(rect);
+            tables[table] = Some(rect);
+        }
+
+        let tables: Vec<Rect> = tables.into_iter().flatten().collect();
+        let routes = graph.relations.iter().zip(kept).map(|(relation, kept)| {
+            kept.unwrap_or_else(|| match graph.is_valid(relation) {
+                true => route::direct(&graph, relation, &tables),
+                false => Vec::new(),
+            })
+        });
+        let routes = routes.collect();
+        Self::from_layout(graph, Layout { tables, routes })
+    }
+
+    /// Lines that are still right: same tables, and both ends at the same column.
+    fn kept_routes(
+        &self,
+        graph: &DiagramGraph,
+        previous: &[Option<usize>],
+        tables: &[Option<Rect>],
+    ) -> Vec<Option<Vec<Point>>> {
+        let mut old: HashMap<(usize, usize, &str), usize> = HashMap::new();
+        for (i, relation) in self.graph().relations.iter().enumerate() {
+            old.insert((relation.source, relation.target, &relation.name), i);
+        }
+        let keep = |relation: &crate::Relation| {
+            let ends = (previous[relation.source]?, previous[relation.target]?);
+            let route = self.route(*old.get(&(ends.0, ends.1, relation.name.as_str()))?);
+            let (from, to) = route::anchor_offsets(graph, relation);
+            let touches = |point: Point, table: usize, offset: f32| {
+                tables[table].is_some_and(|rect| {
+                    let side = point.x == rect.min.x || point.x == rect.max.x;
+                    side && (point.y - rect.min.y - offset).abs() < 0.5
+                })
+            };
+            let attached = touches(*route.first()?, relation.source, from)
+                && touches(*route.last()?, relation.target, to);
+            attached.then(|| route.to_vec())
+        };
+        let relations = graph.relations.iter();
+        relations
+            .map(|r| graph.is_valid(r).then(|| keep(r)).flatten())
+            .collect()
+    }
+}
+
+/// Tables without a place, referenced ones first so that each finds its neighbours placed.
+fn new_tables(graph: &DiagramGraph, tables: &[Option<Rect>]) -> Vec<(usize, Rect)> {
+    let new: Vec<usize> = (0..tables.len()).filter(|&i| tables[i].is_none()).collect();
+    // The automatic layout already goes from the referenced tables to the others.
+    let rects = layout(&graph.subset(&new)).tables;
+    let mut new: Vec<(usize, Rect)> = new.into_iter().zip(rects).collect();
+    new.sort_by(|(_, a), (_, b)| {
+        a.min
+            .x
+            .total_cmp(&b.min.x)
+            .then(a.min.y.total_cmp(&b.min.y))
+    });
+    new
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    /// Of a table that it references.
+    Right(Rect),
+    /// Of a table that references it.
+    Left(Rect),
+}
+
+fn neighbour(graph: &DiagramGraph, table: usize, tables: &[Option<Rect>]) -> Option<Side> {
+    let related = graph.relations.iter().filter(|r| graph.is_valid(r));
+    let mut left = None;
+    for relation in related {
+        if relation.source == table {
+            if let Some(rect) = tables[relation.target] {
+                return Some(Side::Right(rect));
+            }
+        } else if relation.target == table && left.is_none() {
+            left = tables[relation.source].map(Side::Left);
+        }
+    }
+    left
+}
+
+/// What is taken, to find where a new table fits.
+struct Room {
+    index: GridIndex,
+    taken: Vec<Rect>,
+    bounds: Option<Rect>,
+    /// Where the next table without neighbours goes.
+    row: Option<(f32, f32)>,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            index: GridIndex::new(CELL),
+            taken: Vec::new(),
+            bounds: None,
+            row: None,
+        }
+    }
+}
+
+impl Room {
+    fn take(&mut self, table: Rect) {
+        self.block(table.expanded(TABLE_GAP * 0.5));
+    }
+
+    fn block(&mut self, area: Rect) {
+        self.index.insert(self.taken.len() as u32, area);
+        self.taken.push(area);
+        self.bounds = Some(self.bounds.map_or(area, |b| b.union(&area)));
+    }
+
+    fn is_free(&self, table: Rect) -> bool {
+        let area = table.expanded(TABLE_GAP * 0.5);
+        let near = self.index.query(area);
+        !near.iter().any(|&i| self.taken[i as usize].touches(&area))
+    }
+
+    fn find(&mut self, table: Rect, near: Option<Side>) -> Rect {
+        let (width, height) = (table.width(), table.height());
+        let at = |x: f32, y: f32| Rect::new(x.round(), y.round(), width, height);
+        if let Some(side) = near {
+            let (start, top, step) = match side {
+                Side::Right(r) => (r.max.x + SIDE_GAP, r.min.y, width + SIDE_GAP),
+                Side::Left(r) => (r.min.x - SIDE_GAP - width, r.min.y, -width - SIDE_GAP),
+            };
+            for column in 0..COLUMNS {
+                let x = start + step * column as f32;
+                for row in 0..ROWS {
+                    let drop = (height + TABLE_GAP) * 0.5 * row as f32;
+                    let tried = [at(x, top + drop), at(x, top - drop)];
+                    if let Some(free) = tried.into_iter().find(|r| self.is_free(*r)) {
+                        return free;
+                    }
+                }
+            }
+        }
+        self.under_everything(width, height)
+    }
+
+    /// There is always room there. In rows as wide as the diagram, not in one endless column.
+    fn under_everything(&mut self, width: f32, height: f32) -> Rect {
+        let bounds = self.bounds.unwrap_or_default();
+        let right = bounds.max.x.max(bounds.min.x + MIN_ROW);
+        let (mut x, mut y) = self.row.unwrap_or((bounds.min.x, bounds.max.y + TABLE_GAP));
+        loop {
+            if x > bounds.min.x && x + width > right {
+                (x, y) = (bounds.min.x, bounds.max.y + TABLE_GAP);
+            }
+            let rect = Rect::new(x.round(), y.round(), width, height);
+            if self.is_free(rect) {
+                self.row = Some((x + width + TABLE_GAP, y));
+                return rect;
+            }
+            x += width + TABLE_GAP;
+        }
+    }
+}

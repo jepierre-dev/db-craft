@@ -11,6 +11,8 @@ mod route;
 pub mod sample;
 mod scene;
 mod spatial;
+mod subset;
+mod update;
 
 pub use export::{to_mermaid, to_svg, SvgTheme};
 pub use geometry::{Point, Rect};
