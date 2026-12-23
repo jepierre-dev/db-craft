@@ -112,11 +112,24 @@ pub struct DiagramState {
     /// Table moved by the current drag.
     pub moved: Option<usize>,
     pub minimap: bool,
+    /// Whether there is anything for it to show, as of the last frame.
+    pub minimap_use: MinimapUse,
     /// Width of the panel to edit.
     pub panel_width: f32,
     pub search: String,
     pub search_open: bool,
     pub search_index: usize,
+}
+
+/// What a map of the whole diagram would be good for now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MinimapUse {
+    Useful,
+    /// Everything is already in view.
+    #[default]
+    AllInView,
+    /// It would cover too much of a canvas this small.
+    NoRoom,
 }
 
 impl DiagramState {
@@ -161,6 +174,7 @@ impl DiagramState {
             canvas: Point::default(),
             moved: None,
             minimap: true,
+            minimap_use: MinimapUse::default(),
             panel_width: PANEL_WIDTH,
             search: String::new(),
             search_open: false,

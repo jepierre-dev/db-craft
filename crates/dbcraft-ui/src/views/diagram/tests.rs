@@ -305,3 +305,43 @@ fn measure_frame() {
         }
     }
 }
+
+#[test]
+fn the_minimap_is_only_offered_when_there_is_one_to_show() {
+    let mut window = Window::new(sample::workshop(), Vec2::new(1_200.0, 800.0));
+    let press = |window: &mut Window, label: &str| {
+        let output = window.frame(Vec::new());
+        let button = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        });
+        let pos = button.expect(label);
+        window.requests.clear();
+        window.frame(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            window.frame(vec![Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        let asked = window.requests.iter();
+        asked
+            .filter(|r| matches!(r, Request::ToggleMinimap))
+            .count()
+    };
+    // Everything is in view when it opens, so there is nothing to hide.
+    assert!(window.diagram.minimap);
+    assert_eq!(press(&mut window, "Mostrar minimapa"), 0);
+
+    window.diagram.camera.zoom = 2.0;
+    window.frame(Vec::new());
+    assert_eq!(press(&mut window, "Ocultar minimapa"), 1);
+    window.diagram.minimap = false;
+    assert_eq!(press(&mut window, "Mostrar minimapa"), 1);
+
+    window.size = Vec2::new(1_200.0, 200.0);
+    window.frame(Vec::new());
+    assert_eq!(press(&mut window, "Mostrar minimapa"), 0);
+}

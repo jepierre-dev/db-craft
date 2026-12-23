@@ -3,7 +3,7 @@ use std::time::Duration;
 use egui::{FontId, Margin, RichText, Ui};
 
 use super::Request;
-use crate::state::{DiagramState, DiagramView, LeftOut, MAX_LEVELS};
+use crate::state::{DiagramState, DiagramView, LeftOut, MinimapUse, MAX_LEVELS};
 use crate::theme::{self, Icon, Palette};
 use crate::views::count;
 
@@ -75,16 +75,26 @@ fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) 
             request = Some(Request::StartEditing);
         }
     }
-    if diagram.scene.is_some() {
-        let (label, tip) = if diagram.minimap {
-            ("Ocultar minimapa", "Quita el plano de la esquina")
-        } else {
-            (
+    // The plan of changes takes the place of the drawing.
+    let shows_plan = diagram.editing.as_ref().is_some_and(|e| e.shows_page());
+    if diagram.scene.is_some() && !shows_plan {
+        let (label, tip) = match (diagram.minimap_use, diagram.minimap) {
+            (MinimapUse::AllInView, _) => (
                 "Mostrar minimapa",
-                "Aparece en la esquina cuando el diagrama no cabe entero",
-            )
+                "No hace falta ahora: el diagrama ya se ve entero. Acércalo para usarlo.",
+            ),
+            (MinimapUse::NoRoom, _) => (
+                "Mostrar minimapa",
+                "No cabe en un espacio tan pequeño. Agranda la ventana para usarlo.",
+            ),
+            (MinimapUse::Useful, true) => ("Ocultar minimapa", "Quita el plano de la esquina"),
+            (MinimapUse::Useful, false) => (
+                "Mostrar minimapa",
+                "Pone en la esquina un plano del diagrama entero",
+            ),
         };
-        let minimap = theme::ghost_button(ui, p, label, None, true).on_hover_text(tip);
+        let ready = diagram.minimap_use == MinimapUse::Useful;
+        let minimap = theme::ghost_button(ui, p, label, None, ready).on_hover_text(tip);
         if minimap.clicked() {
             request = Some(Request::ToggleMinimap);
         }

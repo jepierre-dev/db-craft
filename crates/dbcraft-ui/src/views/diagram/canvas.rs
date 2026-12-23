@@ -113,9 +113,7 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
         linking::paint(&painter, &look, diagram, pointer);
     }
 
-    if diagram.minimap {
-        minimap::render(diagram, ui, p, rect);
-    }
+    minimap::render(diagram, ui, p, rect);
     let request = context_menu(diagram, &response).or(moved);
     if diagram.drag.is_none() && !response.context_menu_opened() {
         show_tooltip(diagram, response, rect);
