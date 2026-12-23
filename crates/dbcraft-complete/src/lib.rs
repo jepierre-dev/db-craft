@@ -10,12 +10,14 @@ mod propose;
 mod query;
 mod resolve;
 mod slot;
+mod statements;
 mod text;
 
 use std::ops::Range;
 
 pub use index::SchemaIndex;
 pub use slot::IndexSlot;
+pub use statements::Statements;
 
 /// Enough for a list nobody reads to the end.
 pub const DEFAULT_LIMIT: usize = 100;
@@ -62,7 +64,8 @@ pub struct Proposal {
     pub label: String,
     /// Text to insert.
     pub insert: String,
-    /// Where the cursor goes, in bytes from the start of `insert`.
+    /// Where the cursor goes, in bytes from the start of `insert`. It may be one more than its
+    /// length, to go past a closing quote that was already there.
     pub caret: usize,
     pub kind: ProposalKind,
     /// Type, table or whatever helps to choose, in Spanish. It may be empty.
@@ -87,7 +90,16 @@ pub enum ProposalKind {
 
 /// Proposals for the cursor. The same request always gives the same answer.
 pub fn complete(index: &SchemaIndex, request: &Request) -> Completions {
-    let Some(cursor) = cursor::locate(request.sql, request.cursor, index.engine()) else {
+    complete_known(index, request, &mut Statements::default())
+}
+
+/// The same answer as `complete`, sooner if `known` comes from a similar text.
+pub fn complete_known(
+    index: &SchemaIndex,
+    request: &Request,
+    known: &mut Statements,
+) -> Completions {
+    let Some(cursor) = cursor::locate(request.sql, request.cursor, index.engine(), known) else {
         return Completions::default();
     };
     propose::propose(index, request, &cursor)

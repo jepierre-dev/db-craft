@@ -217,6 +217,16 @@ fn enum_values() {
         => 'new' ; 'paid'
         select * from orders where total = |
         => id
+        select * from orders where state = '|'
+        => new ; paid ; it''s sent
+        select * from orders where state = 'pa|id' and id = 1
+        => paid ! new
+        select * from orders where state = 'n| and "Notes" = 'x'
+        => new' ! paid'
+        select * from orders where state in ('new', 'it''s|
+        => it''s sent'
+        insert into orders (id, state) values (1, '|')
+        => new ; paid ; it''s sent
     "#,
     );
 }
@@ -307,8 +317,12 @@ fn nothing_where_nothing_fits() {
         => nothing
         select 'ab|c'
         => nothing
-        select * from orders where state = 'n|
+        select * from orders where "Notes" = 'n|
         => nothing
+        select * from orders where state = E'n|'
+        => nothing
+        select * from orders where (total > 1 |)
+        => and ! as ; order by
         select $$ | $$
         => nothing
         select id as |

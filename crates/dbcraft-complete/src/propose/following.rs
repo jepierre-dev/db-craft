@@ -53,6 +53,11 @@ impl Site<'_> {
             "RETURNING" => ["INSERT", "UPDATE", "DELETE", "REPLACE"]
                 .iter()
                 .any(|verb| self.is_statement(verb)),
+            // Only inside `cast(` and of an aggregate.
+            "AS" if clause == Clause::Expression => {
+                self.text.keyword(self.before_group()) == "CAST"
+            }
+            "ORDER BY" if clause == Clause::Expression => self.is_call(),
             // The list of columns is already there.
             "AS" | "DEFAULT VALUES" if clause == Clause::Insert => symbol != ")",
             "AS" if self.has_alias() => false,

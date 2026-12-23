@@ -57,6 +57,15 @@ pub(crate) fn propose(index: &SchemaIndex, request: &Request, cursor: &Cursor) -
         anchor: hole,
         qualifiers: Vec::new(),
     };
+    if let Some(literal) = cursor.literal {
+        if let Some(values) = site.expected_enum() {
+            site.quoted_enum_values(values, literal, &mut found);
+        }
+        return Completions {
+            replace: cursor.replace.clone(),
+            ..found.finish(request.limit)
+        };
+    }
     if hole > 0 && text.symbol(hole - 1) == "." {
         let Some((path, anchor)) = text.path_before(hole - 1) else {
             // Something like `1.|` or `f().|`.
@@ -184,12 +193,21 @@ impl Site<'_> {
 
     /// Whether a subquery fits in the parenthesis around the cursor. It does not in a call.
     fn takes_query(&self) -> bool {
-        let open = self.frames.last().and_then(|frame| frame.open);
-        let before = open.map_or(0, |open| open.wrapping_sub(1));
+        !self.is_call() && self.text.keyword(self.before_group()) != "VALUES"
+    }
+
+    /// Whether the parenthesis around the cursor has the arguments of a function.
+    fn is_call(&self) -> bool {
+        let before = self.before_group();
         let is_list = ["any", "all", "some", "array"];
-        let is_call = self.text.name(before).is_some()
-            && !is_list.iter().any(|word| self.text.is_word(before, word));
-        !is_call && self.text.keyword(before) != "VALUES"
+        self.text.name(before).is_some()
+            && !is_list.iter().any(|word| self.text.is_word(before, word))
+    }
+
+    /// Position before the parenthesis around the cursor.
+    fn before_group(&self) -> usize {
+        let open = self.frames.last().and_then(|frame| frame.open);
+        open.map_or(usize::MAX, |open| open.wrapping_sub(1))
     }
 
     /// Inside the `VALUES` of an `INSERT`.

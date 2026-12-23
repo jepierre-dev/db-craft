@@ -1,6 +1,5 @@
-use dbcraft_core::domain::schema::{EnumType, OpaqueKind};
-use dbcraft_core::services::sql_literal::sql_literal;
-use dbcraft_core::{DbValue, EngineKind};
+use dbcraft_core::domain::schema::OpaqueKind;
+use dbcraft_core::EngineKind;
 
 use super::collector::{ready, Collector, Item};
 use super::Site;
@@ -136,23 +135,6 @@ impl Site<'_> {
             };
             found.push(&name, distance, i as u32, || {
                 ready(&name, format!("{written}."), ProposalKind::Source, detail)
-            });
-        }
-    }
-
-    pub(super) fn enum_values(&self, values: &EnumType, found: &mut Collector) {
-        for (i, value) in values.values.iter().enumerate() {
-            if found.is_quoted {
-                return;
-            }
-            let literal = sql_literal(&DbValue::Text(value.clone()), self.text.engine);
-            found.push(value, 0, i as u32, || {
-                ready(
-                    value,
-                    literal,
-                    ProposalKind::EnumValue,
-                    values.name.name.clone(),
-                )
             });
         }
     }

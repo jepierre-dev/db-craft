@@ -186,6 +186,8 @@ async fn proposals_are_valid() {
         for sql in [
             "select * from \"order\" where state = |",
             "update \"order\" set odd = |",
+            "select * from \"order\" where state = '|'",
+            "select * from \"order\" where state = '|",
         ] {
             let whole = Whole::Only(ProposalKind::EnumValue);
             results.check(s, &index, &path, sql, &whole).await;

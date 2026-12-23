@@ -1,10 +1,61 @@
 use dbcraft_core::domain::schema::EnumType;
+use dbcraft_core::services::sql_literal::sql_literal;
+use dbcraft_core::DbValue;
 
+use super::collector::{ready, Collector, Item};
 use super::Site;
 use crate::context::{clause, Clause};
+use crate::cursor::Literal;
 use crate::resolve::Col;
+use crate::{Proposal, ProposalKind};
 
 impl Site<'_> {
+    pub(super) fn enum_values(&self, values: &EnumType, found: &mut Collector) {
+        for (i, value) in values.values.iter().enumerate() {
+            if found.is_quoted {
+                return;
+            }
+            let literal = sql_literal(&DbValue::Text(value.clone()), self.text.engine);
+            found.push(value, 0, i as u32, || {
+                ready(
+                    value,
+                    literal,
+                    ProposalKind::EnumValue,
+                    values.name.name.clone(),
+                )
+            });
+        }
+    }
+
+    /// The same values when the opening quote is already written, and maybe the closing one.
+    pub(super) fn quoted_enum_values(
+        &self,
+        values: &EnumType,
+        literal: Literal,
+        found: &mut Collector,
+    ) {
+        for (i, value) in values.values.iter().enumerate() {
+            // It would need an `E` before the quote.
+            if value.contains('\\') {
+                continue;
+            }
+            let mut insert = value.replace('\'', "''");
+            let caret = insert.len() + 1;
+            if !literal.is_closed {
+                insert.push('\'');
+            }
+            found.push(value, 0, i as u32, || {
+                Item::Ready(Box::new(Proposal {
+                    label: value.clone(),
+                    insert,
+                    caret,
+                    kind: ProposalKind::EnumValue,
+                    detail: values.name.name.clone(),
+                }))
+            });
+        }
+    }
+
     /// The enum whose values fit where the cursor is, because of what it is compared with.
     pub(super) fn expected_enum(&self) -> Option<&EnumType> {
         let column = self.compared_column()?;

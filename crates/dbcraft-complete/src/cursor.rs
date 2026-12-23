@@ -1,8 +1,9 @@
 use std::ops::Range;
 
-use dbcraft_core::services::sql_lexer::{tokenize, tokens, Token, TokenKind};
+use dbcraft_core::services::sql_lexer::{tokenize, Token, TokenKind};
 use dbcraft_core::EngineKind;
 
+use crate::statements::Statements;
 use crate::text::{unquote, Text};
 
 /// The statement being written, with an empty token where the cursor is.
@@ -13,22 +14,36 @@ pub(crate) struct Cursor<'a> {
     /// What has been written so far of the name under the cursor, without quotes.
     pub(crate) partial: String,
     pub(crate) is_quoted: bool,
+    pub(crate) literal: Option<Literal>,
     /// Bytes of the whole word under the cursor.
     pub(crate) replace: Range<usize>,
 }
 
-/// Finds the statement and the word under the cursor. `None` inside comments, strings and
-/// numbers, where there is nothing to complete.
-pub(crate) fn locate(sql: &str, cursor: usize, engine: EngineKind) -> Option<Cursor<'_>> {
+/// The cursor is inside a text in single quotes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Literal {
+    /// Its closing quote is already there.
+    pub(crate) is_closed: bool,
+}
+
+/// Finds the statement and the word under the cursor. `None` inside comments, numbers and the
+/// strings that are not a plain `'...'`, where there is nothing to complete.
+pub(crate) fn locate<'a>(
+    sql: &'a str,
+    cursor: usize,
+    engine: EngineKind,
+    known: &mut Statements,
+) -> Option<Cursor<'a>> {
     let mut cursor = cursor.min(sql.len());
     while !sql.is_char_boundary(cursor) {
         cursor -= 1;
     }
-    let (mut tokens, before) = statement(sql, cursor);
+    let (mut tokens, before) = known.around(sql, cursor);
     // First token that is not completely behind the cursor.
     let mut at = tokens.partition_point(|t| t.end < cursor);
     let mut word = cursor..cursor;
     let mut is_quoted = false;
+    let mut literal = None;
     match tokens.get(at).filter(|t| t.start < cursor).copied() {
         None => {
             if is_comment(
@@ -41,10 +56,25 @@ pub(crate) fn locate(sql: &str, cursor: usize, engine: EngineKind) -> Option<Cur
         }
         Some(token) => match token.kind {
             TokenKind::StringLiteral => {
-                if cursor < token.end || !is_closed(token.text(sql)) {
+                let is_closed = is_closed(token.text(sql));
+                if cursor == token.end && is_closed {
+                    at += 1;
+                } else if token.text(sql).starts_with('\'') {
+                    let is_whole = is_closed && ends_here(&sql[cursor..token.end]);
+                    let start = token.start + 1;
+                    word = if is_whole {
+                        tokens.remove(at);
+                        start..token.end - 1
+                    } else {
+                        cut(sql, &mut tokens, at, cursor);
+                        start..cursor
+                    };
+                    literal = Some(Literal {
+                        is_closed: is_whole,
+                    });
+                } else {
                     return None;
                 }
-                at += 1;
             }
             TokenKind::Word => {
                 if token.text(sql).starts_with(|c: char| c.is_ascii_digit()) {
@@ -59,24 +89,12 @@ pub(crate) fn locate(sql: &str, cursor: usize, engine: EngineKind) -> Option<Cur
                     at += 1;
                 } else {
                     is_quoted = true;
-                    let rest = &sql[cursor..token.end];
-                    if is_closed
-                        && !rest.contains('\n')
-                        && looks_like_a_name(&rest[..rest.len() - 1])
-                    {
+                    if is_closed && ends_here(&sql[cursor..token.end]) {
                         word = token.start..token.end;
                         tokens.remove(at);
                     } else {
-                        // The closing quote has not been written yet, so the one that was found
-                        // opens something else.
                         word = token.start..cursor;
-                        tokens.truncate(at);
-                        let rest = statement(&sql[cursor..], 0).0.into_iter();
-                        tokens.extend(rest.map(|t| Token {
-                            start: t.start + cursor,
-                            end: t.end + cursor,
-                            ..t
-                        }));
+                        cut(sql, &mut tokens, at, cursor);
                     }
                 }
             }
@@ -103,11 +121,12 @@ pub(crate) fn locate(sql: &str, cursor: usize, engine: EngineKind) -> Option<Cur
     );
     let written = &sql[word.start..cursor];
     Some(Cursor {
-        partial: if is_quoted {
-            unquote(written)
-        } else {
-            written.to_string()
+        partial: match literal {
+            Some(_) => written.replace("''", "'"),
+            None if is_quoted => unquote(written),
+            None => written.to_string(),
         },
+        literal,
         text: Text::from_tokens(sql, tokens, engine),
         hole,
         is_quoted,
@@ -115,22 +134,16 @@ pub(crate) fn locate(sql: &str, cursor: usize, engine: EngineKind) -> Option<Cur
     })
 }
 
-/// The tokens of the statement around `cursor`, and where the previous one ends. It does not read
-/// further than it needs.
-fn statement(sql: &str, cursor: usize) -> (Vec<Token>, usize) {
-    let mut found = Vec::new();
-    let mut before = 0;
-    for token in tokens(sql) {
-        match token.is_symbol(sql, ";") {
-            false => found.push(token),
-            true if token.end <= cursor => {
-                found.clear();
-                before = token.end;
-            }
-            true => break,
-        }
-    }
-    (found, before)
+/// Replaces the token at `at`, which nobody has closed yet, and what follows with what is after
+/// the cursor: the closing quote that was found opens something else.
+fn cut(sql: &str, tokens: &mut Vec<Token>, at: usize, cursor: usize) {
+    tokens.truncate(at);
+    let rest = Statements::default().around(&sql[cursor..], 0).0;
+    tokens.extend(rest.into_iter().map(|t| Token {
+        start: t.start + cursor,
+        end: t.end + cursor,
+        ..t
+    }));
 }
 
 /// Joins the names in backticks or brackets, which the lexer splits. Returns the bytes of the
@@ -200,7 +213,10 @@ fn is_comment(sql: &str, from: usize, cursor: usize) -> bool {
     !gap.trim_start().is_empty() && tokenize(&format!("{gap}x")).len() != 1
 }
 
-fn looks_like_a_name(text: &str) -> bool {
+/// Whether the quote at the end of `rest` closes what is before the cursor. If it had not been
+/// closed yet, that quote would be the one that opens something else.
+fn ends_here(rest: &str) -> bool {
+    let text = &rest[..rest.len() - 1];
     text.chars()
         .all(|c| c.is_alphanumeric() || "_ -$".contains(c))
         && !text.starts_with(' ')
@@ -215,7 +231,7 @@ mod tests {
     fn at(marked: &str, engine: EngineKind) -> Option<(String, String, Range<usize>)> {
         let cursor = marked.find('|').unwrap();
         let sql = marked.replacen('|', "", 1);
-        let found = locate(&sql, cursor, engine)?;
+        let found = locate(&sql, cursor, engine, &mut Statements::default())?;
         let words: Vec<_> = (0..found.text.len())
             .map(|i| match i == found.hole {
                 true => "^",
@@ -243,6 +259,10 @@ mod tests {
             ("\"Or| from \"T\"", "^ from \"T\"", "Or", 0..3),
             ("\"a\"|", "\"a\" ^", "", 3..3),
             ("se|", "^", "se", 0..2),
+            ("a = '|' b", "a = ^ b", "", 5..5),
+            ("a = 'x|y' b", "a = ^ b", "x", 5..7),
+            ("a = 'it''s|", "a = ^", "it's", 5..10),
+            ("a = 'x| or b = 'c'", "a = ^ or b = 'c'", "x", 5..6),
         ] {
             let expected = (words.to_string(), partial.to_string(), range);
             assert_eq!(at(marked, EngineKind::Postgres), Some(expected), "{marked}");
@@ -257,8 +277,6 @@ mod tests {
             "/* | */",
             "/* |",
             "/|* */",
-            "'|'",
-            "'a|",
             "$$ a| $$",
             "$$|",
             "E'\\'|",

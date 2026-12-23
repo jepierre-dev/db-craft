@@ -2,7 +2,7 @@
 mod common;
 
 use common::{index, postgres, sqlite};
-use dbcraft_complete::{complete, Request, SchemaIndex};
+use dbcraft_complete::{complete, complete_known, Request, SchemaIndex, Statements};
 
 const TEXTS: &[&str] = &[
     "",
@@ -49,7 +49,8 @@ fn check(index: &SchemaIndex, sql: &str) -> usize {
         }
         assert!(result.items.len() <= request.limit);
         for item in &result.items {
-            assert!(item.insert.is_char_boundary(item.caret) && !item.insert.is_empty());
+            let after = format!("{}{}", item.insert, &sql[range.end..]);
+            assert!(after.is_char_boundary(item.caret) && !item.insert.is_empty());
         }
         if cursor % 7 == 0 {
             assert_eq!(result, complete(index, &request), "{cursor}\n{sql}");
@@ -68,17 +69,86 @@ fn no_position_fails() {
     }
 }
 
-/// The same texts with pieces removed, repeated and swapped. The sequence is always the same.
-#[test]
-fn broken_texts_do_not_fail_either() {
-    let indexes = [index(postgres()), index(sqlite())];
-    let mut seed: u64 = 7;
-    let mut random = |limit: usize| {
+/// Always the same sequence.
+fn random(seed: u64) -> impl FnMut(usize) -> usize {
+    let mut seed = seed;
+    move |limit| {
         seed = seed
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as usize % limit.max(1)
-    };
+    }
+}
+
+/// Texts that are edited over and over: what is remembered of the previous version never changes
+/// the answer.
+#[test]
+fn what_is_remembered_gives_the_same_as_reading_everything() {
+    let indexes = [index(postgres()), index(sqlite())];
+    let pieces = [
+        "'",
+        "''",
+        "\"",
+        "--",
+        "/*",
+        "*/",
+        "$$",
+        "$a$",
+        "$",
+        "a",
+        "\n",
+        ";",
+        "; ",
+        "-",
+        "*",
+        "/",
+        "E",
+        "\\",
+        "ñ",
+        "🦀",
+        "[",
+        "`",
+        "select ",
+        "from orders",
+        "(",
+        ")",
+        " ",
+    ];
+    let mut random = random(11);
+    let mut used = 0;
+    for round in 0..60 {
+        let mut chars: Vec<char> = Vec::new();
+        for _ in 0..1 + random(5) {
+            chars.extend(TEXTS[random(TEXTS.len())].chars().chain(['\n', ';']));
+        }
+        let mut known = Statements::default();
+        for _ in 0..80 {
+            let at = random(chars.len() + 1);
+            // Most of the time something is typed; sometimes, a piece is removed.
+            if random(4) == 0 {
+                chars.drain(at..(at + 1 + random(9)).min(chars.len()));
+            } else {
+                chars.splice(at..at, pieces[random(pieces.len())].chars());
+            }
+            let sql: String = chars.iter().collect();
+            for cursor in [random(sql.len() + 1), random(sql.len() + 1)] {
+                let request = Request::new(&sql, cursor);
+                let index = &indexes[round % 2];
+                let expected = complete(index, &request);
+                let found = complete_known(index, &request, &mut known);
+                assert_eq!(found, expected, "{cursor}\n{sql}");
+                used += usize::from(!found.items.is_empty());
+            }
+        }
+    }
+    assert!(used > 1_000, "{used}");
+}
+
+/// The same texts with pieces removed, repeated and swapped.
+#[test]
+fn broken_texts_do_not_fail_either() {
+    let indexes = [index(postgres()), index(sqlite())];
+    let mut random = random(7);
     let odd = [
         "(", ")", "'", "\"", ",", ".", ";", "[", "]", "`", "--", "/*", "$$", "\n", "🦀", "from",
         "with",
