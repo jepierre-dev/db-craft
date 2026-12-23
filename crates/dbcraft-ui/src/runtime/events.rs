@@ -28,6 +28,11 @@ pub enum AppEvent {
         result: Result<(), String>,
     },
     Disconnected,
+    /// Whether the last thing asked of the database got through.
+    Reached {
+        epoch: Epoch,
+        reached: bool,
+    },
     ChildrenLoaded {
         epoch: Epoch,
         parent: Option<ObjectPath>,

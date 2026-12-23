@@ -12,10 +12,12 @@ use std::sync::Arc;
 use dbcraft_core::{
     ConnectionConfig, DatabaseDriver, DriverRegistry, HostKeyStore, SshAuthMethod, SshConfig,
 };
+use dbcraft_sqlite::SqliteDriver;
 use dbcraft_ssh::{HostTrust, SshTunnels, TunnelOptions};
 use dbcraft_storage::{AppStore, MemorySecretStore, SshHostKeys};
 use egui::epaint::Shape;
-use egui::{Event, Modifiers, PointerButton, Pos2};
+use egui::output::OutputEvent;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use tokio::runtime::Runtime;
 
 use super::tests::{Harness, TempDir};
@@ -51,6 +53,7 @@ impl World {
 
         let mut registry = DriverRegistry::new();
         registry.register(driver);
+        registry.register(SqliteDriver::new());
         let keys = Arc::new(store.host_keys().unwrap()) as Arc<dyn HostKeyStore>;
         let trust = HostTrust::new(Vec::new(), Some(keys));
         registry.set_tunnels(Arc::new(SshTunnels::new(trust, TunnelOptions::default())));
@@ -133,6 +136,28 @@ impl World {
 
     fn shows(&mut self, text: &str) -> bool {
         self.texts().iter().any(|(t, _)| t.contains(text))
+    }
+
+    /// Moves with the Tab key to the button with that text.
+    fn focus(&mut self, label: &str) {
+        for _ in 0..60 {
+            let key = |pressed| Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let output = self.h.frame(vec![key(true), key(false)], Modifiers::NONE);
+            for event in &output.platform_output.events {
+                if let OutputEvent::FocusGained(info) = event {
+                    if info.label.as_deref() == Some(label) {
+                        return;
+                    }
+                }
+            }
+        }
+        panic!("«{label}» cannot be reached with the keyboard");
     }
 
     fn click(&mut self, label: &str) {

@@ -50,6 +50,8 @@ pub struct ActiveConnection {
     pub epoch: Epoch,
     pub config: ConnectionConfig,
     pub info: ServerInfo,
+    /// The last attempt found it cut. The next one opens it again.
+    pub lost: bool,
 }
 
 pub struct DbCraftApp {

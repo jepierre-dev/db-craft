@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::app::DbCraftApp;
 use crate::runtime::{HostKeyCommand, UiCommand};
 use crate::state::{
-    Confirmation, ConfirmedAction, Level, SshAttempt, SshPrompt, SshQuestion, SshRetry,
+    BottomTab, Confirmation, ConfirmedAction, Level, SshAttempt, SshPrompt, SshQuestion, SshRetry,
 };
 
 /// Says which half of the way failed. Without a tunnel there is only one.
@@ -55,34 +55,76 @@ impl DbCraftApp {
         let Some(config) = self.conn_form.tested.take() else {
             return;
         };
-        self.conn_form.test_status = Some(match &result {
+        match result {
             Ok(info) => {
                 let way = match config.ssh {
                     Some(_) => " por el túnel SSH",
                     None => "",
                 };
-                Ok(format!(
+                self.conn_form.test_status = Some(Ok(format!(
                     "Conexión correcta{way}: {} ({})",
                     info.version, info.database
-                ))
+                )));
             }
-            Err(err) => Err(failure_text(&config, err)),
-        });
-        if let Err(err) = result {
-            self.ask_about_ssh(config, SshRetry::Test, &err);
+            Err(err) => {
+                if let Some(err) = self.ask_about_ssh(config.clone(), SshRetry::Test, err) {
+                    self.conn_form.test_status = Some(Err(failure_text(&config, &err)));
+                }
+            }
         }
     }
 
-    /// Opens a question if the error calls for one. The one already on screen goes first: the
-    /// new problem is still explained where it happened, with a way to try again.
+    /// Opens a question if the error calls for one. Returns the error if it has to be shown
+    /// already: while an answer can still solve it, nothing has failed.
+    ///
+    /// The question already on screen goes first. The new problem is then only explained where
+    /// it happened, with a way to try again.
     pub(super) fn ask_about_ssh(
         &mut self,
         config: ConnectionConfig,
         retry: SshRetry,
-        error: &DbError,
-    ) {
-        if self.ssh_prompt.is_none() {
-            self.ssh_prompt = SshPrompt::new(config, retry, error);
+        error: DbError,
+    ) -> Option<DbError> {
+        if self.ssh_prompt.is_some() {
+            return Some(error);
+        }
+        let Some(mut prompt) = SshPrompt::new(config, retry, &error) else {
+            return Some(error);
+        };
+        let shown = if prompt.can_be_solved() {
+            prompt.unsolved = Some(error);
+            None
+        } else {
+            Some(error)
+        };
+        self.ssh_prompt = Some(prompt);
+        shown
+    }
+
+    pub(super) fn show_failed_connection(&mut self, mut config: ConnectionConfig, error: DbError) {
+        config.forget_secrets();
+        self.messages.log(
+            Level::Error,
+            format!("No se pudo conectar a «{}»: {error}", config.name),
+        );
+        self.failed_connection = Some((config, error));
+        self.bottom_tab = BottomTab::Results;
+    }
+
+    /// Without an answer, what was being done has failed.
+    pub(crate) fn close_ssh_prompt(&mut self) {
+        // Once accepted, there is nothing left to cancel.
+        let Some(prompt) = self.ssh_prompt.take_if(|prompt| !prompt.saving) else {
+            return;
+        };
+        let Some(error) = prompt.unsolved else {
+            return;
+        };
+        match prompt.retry {
+            SshRetry::Connect => self.show_failed_connection(prompt.config, error),
+            SshRetry::Test => {
+                self.conn_form.test_status = Some(Err(failure_text(&prompt.config, &error)));
+            }
         }
     }
 

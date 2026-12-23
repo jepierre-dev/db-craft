@@ -44,8 +44,7 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     match choice {
         Some(Choice::Trust) => app.trust_ssh_host(),
         Some(Choice::UsePassphrase) => app.accept_passphrase(),
-        // Once accepted, there is nothing left to cancel.
-        Some(Choice::Close) => drop(app.ssh_prompt.take_if(|prompt| !prompt.saving)),
+        Some(Choice::Close) => app.close_ssh_prompt(),
         None => {}
     }
 }
@@ -115,7 +114,7 @@ fn deliberate(button: &egui::Response) -> bool {
             }
         )
     };
-    button.clicked_by(egui::PointerButton::Primary)
+    (button.clicked_by(egui::PointerButton::Primary) && theme::clicked_once(button))
         || button.has_focus() && button.ctx.input(|i| i.events.iter().any(space))
 }
 
@@ -212,10 +211,10 @@ fn passphrase(
             SshRetry::Test => "Probar",
         };
         let use_it = ui.add_enabled(!text.is_empty(), theme::primary_button(p, label));
-        if !text.is_empty() && (entered || use_it.clicked()) {
+        if !text.is_empty() && (entered || theme::clicked_once(&use_it)) {
             choice = Some(Choice::UsePassphrase);
         }
-        if ui.add(theme::secondary_button(p, "Cancelar")).clicked() {
+        if theme::clicked_once(&ui.add(theme::secondary_button(p, "Cancelar"))) {
             choice = Some(Choice::Close);
         }
     });
@@ -264,7 +263,7 @@ fn safe_button(ui: &mut egui::Ui, p: &Palette, label: &str, appearing: bool) -> 
         button.request_focus();
     }
     show_focus(ui, p, &button);
-    button.clicked()
+    theme::clicked_once(&button)
 }
 
 /// Which button the keyboard would press matters here more than anywhere else.

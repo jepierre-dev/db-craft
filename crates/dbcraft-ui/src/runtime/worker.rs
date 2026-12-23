@@ -83,6 +83,17 @@ impl Emitter {
         self.ctx.request_repaint();
     }
 
+    /// Goes before the result, so that both reach the screen at once. Only an answer proves that
+    /// the connection works, and that includes the errors of the server.
+    pub(super) fn reached<T>(&self, epoch: Epoch, result: &Result<T, DbError>) {
+        let reached = match result {
+            Ok(_) | Err(DbError::Query(_)) => true,
+            Err(DbError::Connection(_) | DbError::Ssh(_)) => false,
+            Err(_) => return,
+        };
+        self.emit(AppEvent::Reached { epoch, reached });
+    }
+
     pub(super) fn notice(&self, level: Level, text: impl Into<String>) {
         self.emit(AppEvent::Notice {
             level,
@@ -107,6 +118,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
         }
         UiCommand::LoadTableDetails { epoch, path } => {
             let result = sessions.table_details(epoch, &path).await;
+            out.reached(epoch, &result);
             out.emit(AppEvent::TableDetailsLoaded {
                 epoch,
                 path,
@@ -115,6 +127,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
         }
         UiCommand::ReadDiagram { epoch, read_id } => {
             let result = sessions.read_schema(epoch, read_id).await;
+            out.reached(epoch, &result);
             out.emit(AppEvent::DiagramRead {
                 epoch,
                 read_id,
@@ -154,6 +167,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             let (result, tx_state) =
                 execute(epoch, tab_id, &sql, options, source_table, &sessions, &turn).await;
             sessions.finish(tab_id, &turn).await;
+            out.reached(epoch, &result);
             out.emit(AppEvent::QueryFinished {
                 run_id,
                 result: result.map_err(|e| e.to_string()),
@@ -180,6 +194,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 Err(err) => (Err(err), Some(TxState::Idle)),
             };
             sessions.finish(tab_id, &turn).await;
+            out.reached(epoch, &result);
             out.emit(AppEvent::RowEditsApplied {
                 run_id,
                 result: result.map_err(|e| e.to_string()),
@@ -210,6 +225,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             let (result, tx_state) =
                 results::fetch_more(&sessions, &turn, epoch, tab_id, read_id, max_rows).await;
             sessions.finish(tab_id, &turn).await;
+            out.reached(epoch, &result);
             out.emit(AppEvent::PageRead {
                 tab_id,
                 request,
@@ -268,6 +284,7 @@ async fn load_children(
     out: &Emitter,
 ) {
     let result = sessions.list_children(epoch, parent.as_ref()).await;
+    out.reached(epoch, &result);
     out.emit(AppEvent::ChildrenLoaded {
         epoch,
         parent,

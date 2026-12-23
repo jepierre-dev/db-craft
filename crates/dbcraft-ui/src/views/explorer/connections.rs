@@ -8,7 +8,7 @@ use super::ExplorerAction;
 use crate::app::DbCraftApp;
 use crate::state::DiagramView;
 use crate::theme::{self, Palette};
-use crate::views::engine_tag;
+use crate::views::{engine_tag, LOST_HINT};
 
 const NO_GROUP: &str = "Sin grupo";
 const GROUPS: [&str; 4] = ["Producción", "Staging", "Desarrollo", "Local"];
@@ -96,7 +96,7 @@ fn connection_row(
         theme::compact_tag(ui, tag, fg, bg);
 
         let status = if is_active {
-            64.0
+            70.0
         } else if is_connecting || (hovered && can_connect) {
             72.0
         } else {
@@ -108,7 +108,13 @@ fn connection_row(
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if is_active {
-                theme::compact_tag(ui, "ACTIVA", p.success, p.success_bg);
+                if app.active_connection.as_ref().is_some_and(|c| c.lost) {
+                    ui.scope(|ui| theme::compact_tag(ui, "PERDIDA", p.warning, p.warning_bg))
+                        .response
+                        .on_hover_text(LOST_HINT);
+                } else {
+                    theme::compact_tag(ui, "ACTIVA", p.success, p.success_bg);
+                }
             } else if is_connecting {
                 ui.spinner();
             } else if hovered && can_connect {

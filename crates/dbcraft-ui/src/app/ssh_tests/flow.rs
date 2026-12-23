@@ -1,10 +1,10 @@
 use dbcraft_core::{ConnectionConfig, HostKeyStore, SshAuthMethod};
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_storage::SecretStore;
-use egui::{Event, Key, Modifiers};
+use egui::{Key, Modifiers};
 
 use super::database::MISSING;
-use super::support::{keys, TempDir};
+use super::support::{keys, TempDir, PASSWORD};
 use super::{Setup, World};
 use crate::app::diagram_flow_tests::{check_open_read, fill, run};
 use crate::state::{SshMethod, SshPrompt, SshQuestion};
@@ -20,26 +20,14 @@ fn connected(world: &World) -> bool {
 
 /// A key held down for a while: the system repeats it.
 fn hold(world: &mut World, key: Key) {
-    for _ in 0..40 {
-        world.h.key(Modifiers::NONE, key);
+    keep_holding(world, key);
+    world.h.release(key);
+}
+
+fn keep_holding(world: &mut World, key: Key) {
+    for _ in 0..60 {
+        world.h.press(Modifiers::NONE, key);
     }
-    release(world, key);
-}
-
-fn press(world: &mut World, key: Key) {
-    world.h.key(Modifiers::NONE, key);
-    release(world, key);
-}
-
-fn release(world: &mut World, key: Key) {
-    let release = Event::Key {
-        key,
-        physical_key: None,
-        pressed: false,
-        repeat: false,
-        modifiers: Modifiers::NONE,
-    };
-    world.h.frame(vec![release], Modifiers::NONE);
 }
 
 #[test]
@@ -53,6 +41,11 @@ fn an_unknown_server_shows_its_whole_fingerprint_and_waits() {
     ));
     let fingerprint = keys::fingerprint(&w.server.host_key).sha256;
     assert!(w.shows(&fingerprint));
+    assert!(!w.shows("No se pudo conectar"), "nothing has failed yet");
+    let logged = w.h.app.messages.entries().iter();
+    assert!(!logged
+        .clone()
+        .any(|m| m.text.contains("No se pudo conectar")));
     assert!(!w.server.log().contains(&"password".to_string()));
 
     w.click("Copiar");
@@ -76,32 +69,61 @@ fn enter_never_trusts_a_server() {
     hold(&mut w, Key::Enter);
     assert!(question(&w).is_none(), "the focus was on cancelling");
     assert!(!w.trusts() && !connected(&w));
-    assert!(w.shows("Reintentar"));
+    assert!(w.shows("No se pudo conectar") && w.shows("Reintentar"));
 
-    // Not even with the focus on each of the other buttons.
-    for tabs in 1..5 {
-        w.connect(config.clone());
-        for _ in 0..tabs {
-            press(&mut w, Key::Tab);
-        }
-        hold(&mut w, Key::Enter);
-        assert!(!w.trusts() && !connected(&w), "{tabs}");
-        w.h.app.ssh_prompt = None;
-    }
+    // Not even with the focus on the button.
+    w.connect(config);
+    w.focus("Confiar y conectar");
+    hold(&mut w, Key::Enter);
+    assert!(question(&w).is_some() && !w.trusts());
     // Whoever does not use the mouse has the space bar.
-    for tabs in 1..5 {
-        w.connect(config.clone());
-        for _ in 0..tabs {
-            press(&mut w, Key::Tab);
-        }
-        press(&mut w, Key::Space);
-        if w.h.app.ssh_prompt.as_ref().is_some_and(|p| p.saving) {
-            w.h.wait_for("conectar", |app| app.active_connection.is_some());
-            return;
-        }
-        w.h.app.ssh_prompt = None;
+    w.h.key(Modifiers::NONE, Key::Space);
+    w.h.wait_for("conectar", |app| app.active_connection.is_some());
+    assert!(w.trusts());
+}
+
+/// Presses, with the keyboard, the button of another dialog that leads to the question, and
+/// does not let go of the key.
+fn holding_from_another_dialog(key: Key, lead: impl FnOnce(&mut World) -> &'static str) {
+    let mut w = World::new(Setup::default());
+    let button = lead(&mut w);
+    w.focus(button);
+    w.h.press(Modifiers::NONE, key);
+    w.h.wait_for("pregunta", |app| app.ssh_prompt.is_some());
+    keep_holding(&mut w, key);
+    assert!(question(&w).is_some() && !w.trusts(), "{button}, {key:?}");
+    w.focus("Confiar y conectar");
+    keep_holding(&mut w, key);
+    assert!(question(&w).is_some() && !w.trusts(), "{button}, {key:?}");
+
+    w.h.release(key);
+    w.h.key(Modifiers::NONE, key);
+    let accepted = w.h.app.ssh_prompt.as_ref().is_none_or(|p| p.saving);
+    assert_eq!(accepted, key == Key::Space, "a new press is another matter");
+}
+
+#[test]
+fn a_key_held_since_the_previous_dialog_trusts_nobody() {
+    for key in [Key::Space, Key::Enter] {
+        holding_from_another_dialog(key, |w| {
+            let config = w.config();
+            w.h.app.conn_form.open_edit(&config);
+            w.h.app.conn_form.ssh.secret = PASSWORD.to_string();
+            w.settle();
+            "Guardar y conectar"
+        });
+        holding_from_another_dialog(key, |w| {
+            let local = ConnectionConfig::sqlite_memory("local");
+            w.h.app.connect_to_saved(local);
+            w.h.wait_for("local", |app| app.active_connection.is_some());
+            run(&mut w.h, "BEGIN");
+            let config = w.config();
+            w.h.app.connect_to_saved(config);
+            assert!(w.h.app.confirmation.is_some());
+            w.settle();
+            "Cambiar de conexión"
+        });
     }
-    panic!("the button cannot be reached with the keyboard");
 }
 
 #[test]
@@ -181,14 +203,14 @@ fn the_passphrase_is_asked_and_only_the_right_one_is_kept() {
     assert!(!wrong(&w), "an empty one is not even tried");
 
     w.h.type_text("otra");
-    press(&mut w, Key::Enter);
+    w.h.key(Modifiers::NONE, Key::Enter);
     w.h.wait_for("rechazo", |app| app.connecting.is_none());
     w.settle();
     assert!(wrong(&w) && w.shows("no es correcta"));
     assert_eq!(w.vault.get_secret(&account).unwrap(), None);
 
     w.h.type_text("abre");
-    press(&mut w, Key::Enter);
+    w.h.key(Modifiers::NONE, Key::Enter);
     w.h.wait_for("conectar", |app| app.active_connection.is_some());
     let saved = w.vault.get_secret(&account).unwrap();
     assert_eq!(saved.as_deref(), Some("abre"));
@@ -198,13 +220,17 @@ fn the_passphrase_is_asked_and_only_the_right_one_is_kept() {
 }
 
 /// Fills in the form through its fields and presses "Probar conexión".
-fn test_form(w: &mut World, change: impl FnOnce(&mut ConnectionConfig)) -> Result<String, String> {
+fn start_test(w: &mut World, change: impl FnOnce(&mut ConnectionConfig)) {
     let mut config = w.config();
     change(&mut config);
     w.h.app.conn_form.open_edit(&config);
     w.h.app.conn_form.ssh.secret = config.ssh_secret.unwrap_or_default();
     w.settle();
     w.click("Probar conexión");
+}
+
+fn test_form(w: &mut World, change: impl FnOnce(&mut ConnectionConfig)) -> Result<String, String> {
+    start_test(w, change);
     finish_test(w)
 }
 
@@ -220,8 +246,22 @@ fn finish_test(w: &mut World) -> Result<String, String> {
 #[test]
 fn testing_says_which_half_failed() {
     let mut w = World::new(Setup::default());
-    let asked = test_form(&mut w, |_| {}).unwrap_err();
-    assert!(asked.contains("se detuvo en el servidor SSH"), "{asked}");
+    start_test(&mut w, |_| {});
+    w.h.wait_for("pregunta", |app| app.ssh_prompt.is_some());
+    w.settle();
+    assert_eq!(
+        w.h.app.conn_form.test_status, None,
+        "nothing has failed yet"
+    );
+    w.click("Cancelar");
+    let failure = finish_test(&mut w).unwrap_err();
+    assert!(
+        failure.contains("se detuvo en el servidor SSH"),
+        "{failure}"
+    );
+    w.click("Probar conexión");
+    w.h.wait_for("pregunta", |app| app.ssh_prompt.is_some());
+    w.settle();
     w.click("Confiar y probar");
     let right = finish_test(&mut w).unwrap();
     assert!(right.contains("por el túnel SSH"), "{right}");
@@ -267,11 +307,15 @@ fn a_cut_is_explained_and_nothing_runs_twice() {
     let error = w.h.app.tabs[0].last_error.clone().unwrap();
     assert!(error.contains("túnel SSH de «127.0.0.1»"), "{error}");
     assert!(error.contains("No se ha repetido nada"), "{error}");
+    // Next to the error, nothing says that it is still connected.
+    assert!(w.h.app.active_connection.as_ref().unwrap().lost);
+    assert!(w.shows("Conexión perdida") && w.shows("PERDIDA") && !w.shows("ACTIVA"));
     let sent = w.database.sent.lock().unwrap().clone();
     assert_eq!(sent, ["SELECT 1".to_string(), sql]);
 
     // Doing something else opens another tunnel, also for the explorer.
     run(&mut w.h, "SELECT 2");
+    assert!(w.shows("ACTIVA") && !w.shows("PERDIDA") && !w.shows("Conexión perdida"));
     w.h.app.refresh_schema();
     w.h.wait_for("explorador", |app| !app.loading_roots);
     assert!(connected(&w));

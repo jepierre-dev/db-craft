@@ -37,6 +37,8 @@ pub struct SshPrompt {
     /// The accepted fingerprint is being saved.
     pub saving: bool,
     pub error: Option<String>,
+    /// What to show if the user does not answer.
+    pub unsolved: Option<DbError>,
     /// When it appeared. A click already on its way must not accept anything.
     pub shown_at: Option<f64>,
 }
@@ -73,8 +75,17 @@ impl SshPrompt {
             retry,
             saving: false,
             error: None,
+            unsolved: None,
             shown_at: None,
         })
+    }
+
+    /// Whether an answer lets the connection go on.
+    pub fn can_be_solved(&self) -> bool {
+        matches!(
+            self.question,
+            SshQuestion::UnknownHost { .. } | SshQuestion::Passphrase { .. }
+        )
     }
 
     /// `host:port` of the SSH server.

@@ -27,6 +27,7 @@ fn connect(app: &mut DbCraftApp, config: ConnectionConfig, epoch: Epoch) {
         database: "tienda.sqlite".into(),
     };
     app.active_connection = Some(ActiveConnection {
+        lost: false,
         epoch,
         config,
         info,

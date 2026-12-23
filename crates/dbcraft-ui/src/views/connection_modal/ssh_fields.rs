@@ -96,8 +96,8 @@ fn fields(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) -> bool {
     let button = theme::secondary_button(p, "Olvidar la huella guardada...");
     let forget = ui
         .add_enabled(ready, button)
-        .on_hover_text("Para cuando la clave del servidor ha cambiado y es legítimo")
-        .clicked();
+        .on_hover_text("Para cuando la clave del servidor ha cambiado y es legítimo");
+    let forget = theme::clicked_once(&forget);
     ui.end_row();
     forget
 }

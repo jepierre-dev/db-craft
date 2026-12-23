@@ -35,6 +35,9 @@ use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
 use crate::app::ActiveConnection;
 use crate::theme::Palette;
 
+/// How to recover a connection that was found cut.
+pub const LOST_HINT: &str = "Se cortó. Al ejecutar o refrescar se vuelve a conectar.";
+
 /// Short engine tag and its colors: `(text, foreground, background)`.
 pub fn engine_tag(engine: EngineKind, p: &Palette) -> (&'static str, egui::Color32, egui::Color32) {
     match engine {

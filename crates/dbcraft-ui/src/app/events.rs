@@ -4,7 +4,7 @@ use dbcraft_storage::QueryHistoryEntry;
 
 use crate::app::{ActiveConnection, DbCraftApp};
 use crate::runtime::{AppEvent, Epoch};
-use crate::state::{BottomTab, Confirmation, ConfirmedAction, Level, Run, SshRetry};
+use crate::state::{Confirmation, ConfirmedAction, Level, Run, SshRetry};
 use crate::views::count;
 
 impl DbCraftApp {
@@ -42,21 +42,27 @@ impl DbCraftApp {
                     epoch,
                     config,
                     info,
+                    lost: false,
                 });
             }
             AppEvent::ConnectFailed { config, error } => {
                 self.connecting = None;
-                self.messages.log(
-                    Level::Error,
-                    format!("No se pudo conectar a «{}»: {error}", config.name),
-                );
-                if let Some(attempt) = self.ssh_attempt.take() {
-                    self.ask_about_ssh(attempt.config, SshRetry::Connect, &error);
+                let error = match self.ssh_attempt.take() {
+                    Some(attempt) => self.ask_about_ssh(attempt.config, SshRetry::Connect, error),
+                    None => Some(error),
+                };
+                if let Some(error) = error {
+                    self.show_failed_connection(config, error);
                 }
-                self.failed_connection = Some((config, error));
-                self.bottom_tab = BottomTab::Results;
             }
             AppEvent::HostTrusted { result } => self.finish_trust(result),
+            AppEvent::Reached { epoch, reached } => {
+                if let Some(active) = &mut self.active_connection {
+                    if active.epoch == epoch {
+                        active.lost = !reached;
+                    }
+                }
+            }
             AppEvent::Disconnected => {
                 self.active_connection = None;
                 self.reset_explorer();
