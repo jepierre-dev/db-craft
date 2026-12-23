@@ -1,8 +1,10 @@
+mod backup;
 mod column_parser;
 mod ddl_parser;
 mod ddl_tokens;
 mod driver;
 mod introspection;
+mod migrator;
 mod schema_reader;
 mod session;
 
