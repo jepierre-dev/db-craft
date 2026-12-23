@@ -13,7 +13,7 @@ use crate::state::{DiagramSource, Outcome, PANEL_WIDTH};
 
 const LONG_TYPE: &str = "timestamp with time zone";
 
-fn table(name: &str) -> Table {
+pub fn table(name: &str) -> Table {
     let column = |column: &str, native: &str| Column {
         id: ObjectId::from_name(&format!("{name}/{column}")),
         name: column.into(),
@@ -51,7 +51,7 @@ fn editor() -> Window {
     window
 }
 
-fn press(window: &mut Window, modifiers: Modifiers, key: Key) {
+pub fn press(window: &mut Window, modifiers: Modifiers, key: Key) {
     for pressed in [true, false] {
         window.frame(vec![Event::Key {
             key,

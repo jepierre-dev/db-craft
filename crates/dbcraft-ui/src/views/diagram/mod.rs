@@ -147,6 +147,8 @@ fn render(
 }
 
 #[cfg(test)]
+mod editing_measure;
+#[cfg(test)]
 mod editing_tests;
 #[cfg(test)]
 mod tests;
