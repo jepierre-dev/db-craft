@@ -79,6 +79,7 @@ fn a_saved_position_never_hides_another_table() {
 fn updating_without_changes_leaves_everything_as_it_was() {
     let mut scene = DiagramScene::build(sample::workshop());
     scene.move_table(4, Point::new(5_000.0, -700.0));
+    scene.settle(4);
     let graph = scene.graph().clone();
     let updated = scene
         .updated(graph.clone(), &same_tables(&graph), &[], &[])
@@ -305,6 +306,34 @@ fn in_a_dense_diagram_everything_that_grows_finds_room() {
     assert!(updated.covered.is_empty());
     assert_eq!(overlapping(updated.scene.table_rects()), []);
     assert_attached(&updated.scene);
+}
+
+#[test]
+fn what_goes_away_leaves_no_trace_and_the_rest_does_not_move() {
+    use dbcraft_diagram::Mark;
+    let mut graph = DiagramGraph {
+        tables: vec![table("a"), table("b"), table("gone")],
+        relations: vec![relation(1, 0), relation(2, 0), relation(1, 2)],
+    };
+    graph.tables[2].mark = Mark::Removed;
+    let column = |name: &str, mark| dbcraft_diagram::Column {
+        name: name.into(),
+        mark,
+        ..Default::default()
+    };
+    graph.tables[0].columns = vec![column("old", Mark::Removed), column("id", Mark::Same)];
+    graph.relations[0].target_columns = vec![1];
+    let scene = DiagramScene::build(graph);
+    let left = scene.without_removed();
+    let names: Vec<&str> = left.graph().tables.iter().map(|t| &*t.name).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(left.graph().tables[0].columns.len(), 1);
+    assert_eq!(left.graph().relations.len(), 1);
+    assert_eq!(left.graph().relations[0].target_columns, [0]);
+    for i in 0..2 {
+        assert_eq!(left.table_rects()[i].min, scene.table_rects()[i].min);
+    }
+    assert_attached(&left);
 }
 
 #[test]

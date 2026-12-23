@@ -35,6 +35,9 @@ impl DiagramScene {
             }
         }
         scene.uncover(corners);
+        if corners.iter().any(Option::is_some) {
+            scene.settle_all();
+        }
         scene
     }
 
@@ -130,10 +133,17 @@ impl DiagramScene {
             })
         });
         let routes = routes.collect();
-        Updated {
-            scene: Self::from_layout(graph, Layout { tables, routes }),
-            covered,
-        }
+        let mut scene = Self::from_layout(graph, Layout { tables, routes });
+        scene.settle_all();
+        Updated { scene, covered }
+    }
+
+    /// The drawing that will be left once everything that is going away is gone.
+    pub fn without_removed(&self) -> Self {
+        let (graph, kept) = self.graph().without_removed();
+        let previous: Vec<Option<usize>> = kept.into_iter().map(Some).collect();
+        let by_hand = vec![true; previous.len()];
+        self.updated(graph, &previous, &by_hand, &[]).scene
     }
 
     /// Lines that are still right: same tables, and both ends at the same column.

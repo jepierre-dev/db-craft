@@ -2,6 +2,7 @@
 //! exporters. It knows nothing about databases or `egui`, so everything here can run on any
 //! thread and be tested on its own.
 
+mod detour;
 pub mod export;
 mod geometry;
 mod graph;
