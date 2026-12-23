@@ -156,6 +156,17 @@ impl PostgresSession {
     }
 }
 
+impl Drop for PostgresSession {
+    /// The timer of an open read shares the client, so on its own it would keep the connection,
+    /// and the locks of the read, until it ran out.
+    fn drop(&mut self) {
+        // If it is taken, the timer is already ending the read.
+        if let Ok(mut slot) = self.cursor.try_lock() {
+            slot.take();
+        }
+    }
+}
+
 enum Output {
     Affected(u64),
     Rows {

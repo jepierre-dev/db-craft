@@ -228,3 +228,21 @@ async fn other_statements_that_return_rows_keep_working() {
     let two = s.execute("SELECT 1; SELECT 2", QueryOptions::default());
     assert!(two.await.is_err());
 }
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn dropping_a_session_does_not_wait_for_its_open_read() {
+    let (mut s, mut other) = (open().await, open().await);
+    let id = pid(&mut s).await;
+    let sql = "SELECT * FROM generate_series(1, 100)";
+    assert!(paged(&mut s, sql, 10, MINUTE).await.more.is_some());
+    drop(s);
+    let alive = format!("SELECT count(*) FROM pg_stat_activity WHERE pid = {id}");
+    for _ in 0..50 {
+        if value(&mut other, &alive).await == DbValue::Int(0) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the connection is still there");
+}

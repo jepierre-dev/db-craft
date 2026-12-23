@@ -386,14 +386,16 @@ fn postgres_forgets_the_reads_of_closed_consoles_and_programs() {
     let table = table.quoted('"');
     other.run("SET lock_timeout = '5s'");
 
+    let preview = program.app.active_tab_idx;
     program.app.open_new_tab();
+    let console = program.app.active_tab_idx;
     program.run(&format!("SELECT * FROM {table}"));
     assert!(program.rows().more.is_some());
     // The console of the preview is reading too.
-    program.app.activate_tab(0);
+    program.app.activate_tab(preview);
     assert!(program.rows().more.is_some());
     program.app.close_read();
-    let id = program.app.tabs[1].id;
+    let id = program.app.tabs[console].id;
     program.app.close_tab(id);
     program.frame();
     other.run(&format!("ALTER TABLE {table} ADD COLUMN extra int"));
