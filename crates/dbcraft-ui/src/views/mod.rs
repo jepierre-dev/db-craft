@@ -18,7 +18,7 @@ pub mod toolbar;
 pub mod welcome;
 pub mod workspace;
 
-use dbcraft_core::{ConnectionConfig, EngineKind};
+use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
 
 use crate::app::ActiveConnection;
 use crate::theme::Palette;
@@ -52,9 +52,27 @@ pub fn count(n: usize, singular: &str) -> String {
     format!("{n} {singular}{plural}")
 }
 
-/// Traffic leaves this computer without encryption.
-pub fn is_exposed(config: &ConnectionConfig, supports_tls: bool) -> bool {
-    config.engine != EngineKind::Sqlite && !supports_tls && !config.is_local()
+/// Short tag and explanation for a connection that others on the network could read or fake.
+pub fn transport_warning(
+    config: &ConnectionConfig,
+    supports_tls: bool,
+) -> Option<(&'static str, &'static str)> {
+    if config.is_local() {
+        return None;
+    }
+    match config.required_tls() {
+        Some(TlsMode::Verify) if supports_tls => None,
+        Some(TlsMode::Encrypt) if supports_tls => Some((
+            "SIN VERIFICAR",
+            "Conexión cifrada, pero sin comprobar quién es el servidor: alguien podría hacerse \
+             pasar por él y leer la contraseña.",
+        )),
+        _ => Some((
+            "SIN CIFRAR",
+            "Conexión sin cifrar: alguien en la red podría leer la contraseña y los datos. \
+             Úsala solo por VPN o túnel SSH.",
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -73,5 +91,26 @@ mod tests {
     fn counts_agree_with_their_noun() {
         assert_eq!(count(1, "fila"), "1 fila");
         assert_eq!(count(0, "columna"), "0 columnas");
+    }
+
+    #[test]
+    fn warns_only_when_someone_else_could_read_the_traffic() {
+        let tag = |host: &str, tls| {
+            let mut cfg = ConnectionConfig::postgres("x", host, 5432, "db", "u", None);
+            cfg.tls = tls;
+            transport_warning(&cfg, true).map(|(tag, _)| tag)
+        };
+        assert_eq!(tag("db.internal", None), None);
+        assert_eq!(
+            tag("db.internal", Some(TlsMode::Encrypt)),
+            Some("SIN VERIFICAR")
+        );
+        assert_eq!(
+            tag("db.internal", Some(TlsMode::Disable)),
+            Some("SIN CIFRAR")
+        );
+        assert_eq!(tag("localhost", Some(TlsMode::Disable)), None);
+        let sqlite = ConnectionConfig::sqlite_memory("x");
+        assert_eq!(transport_warning(&sqlite, false), None);
     }
 }

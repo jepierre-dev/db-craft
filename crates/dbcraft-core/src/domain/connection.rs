@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::domain::transport::TlsMode;
 use crate::services::connection_url::{redact_url_credentials, split_url_password};
 
 /// Supported database engines.
@@ -77,6 +78,9 @@ pub struct ConnectionConfig {
     /// Optional environment color tag ("prod", "staging", "dev", "local").
     #[serde(default)]
     pub color_tag: Option<String>,
+    /// Encryption chosen by the user. `None` leaves it to `required_tls`.
+    #[serde(default)]
+    pub tls: Option<TlsMode>,
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -92,6 +96,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("password", &self.password.as_ref().map(|_| "***"))
             .field("url", &self.url.as_deref().map(redact_url_credentials))
             .field("read_only", &self.read_only)
+            .field("tls", &self.tls)
             .finish_non_exhaustive()
     }
 }
@@ -108,44 +113,6 @@ impl ConnectionConfig {
         true
     }
 
-    /// Host the connection will actually reach, whether it comes from the fields or the URL.
-    pub fn effective_host(&self) -> Option<String> {
-        let url = self.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
-        let Some(url) = url else {
-            return self.host.clone();
-        };
-        match url.split_once("://") {
-            Some((_, rest)) => {
-                let authority = rest.split(['/', '?']).next().unwrap_or_default();
-                let host_port = authority.rsplit('@').next().unwrap_or_default();
-                let host = match host_port.strip_prefix('[') {
-                    Some(v6) => v6.split(']').next().unwrap_or_default(),
-                    None => host_port.split(':').next().unwrap_or_default(),
-                };
-                Some(host.to_string())
-            }
-            None => url
-                .split_whitespace()
-                .find_map(|kv| kv.strip_prefix("host="))
-                .map(|h| h.trim_matches('\'').to_string()),
-        }
-        .filter(|h| !h.is_empty())
-    }
-
-    /// True when traffic never leaves this machine.
-    pub fn is_local(&self) -> bool {
-        match self.effective_host().as_deref().map(str::trim) {
-            None | Some("") => true,
-            Some(host) if host.starts_with('/') => true,
-            Some(host) => {
-                host.eq_ignore_ascii_case("localhost")
-                    || host
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-            }
-        }
-    }
-
     pub fn sqlite_file(name: impl Into<String>, path: impl Into<String>) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -160,6 +127,7 @@ impl ConnectionConfig {
             read_only: false,
             group: Some("Local".to_string()),
             color_tag: Some("local".to_string()),
+            tls: None,
         }
     }
 
@@ -188,6 +156,7 @@ impl ConnectionConfig {
             read_only: false,
             group: None,
             color_tag: None,
+            tls: None,
         }
     }
 }
@@ -227,14 +196,5 @@ mod tests {
         cfg.move_url_password_to_secret();
         assert_eq!(cfg.password.as_deref(), Some("url-secret"));
         assert!(!serde_json::to_string(&cfg).unwrap().contains("secret"));
-    }
-
-    #[test]
-    fn locality_follows_the_url_when_present() {
-        assert!(ConnectionConfig::postgres("x", "127.0.0.1", 1, "d", "u", None).is_local());
-        assert!(!ConnectionConfig::postgres("x", "db.internal", 1, "d", "u", None).is_local());
-        assert!(!with_url("postgres://u@db.internal:5432/app").is_local());
-        assert!(with_url("postgres://u@[::1]:5432/app").is_local());
-        assert!(!with_url("host=10.0.0.5 user=u").is_local());
     }
 }

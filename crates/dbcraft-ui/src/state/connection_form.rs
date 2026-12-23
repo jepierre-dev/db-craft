@@ -1,4 +1,4 @@
-use dbcraft_core::{ConnectionConfig, EngineKind};
+use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub struct ConnectionForm {
     pub read_only: bool,
     pub group: String,
     pub color_tag: Option<String>,
+    /// `None` lets the connection decide from its host and URL.
+    pub tls: Option<TlsMode>,
     pub error: Option<(FormField, &'static str)>,
     pub test_status: Option<Result<String, String>>,
     /// Identifies the test in progress, so an answer for a form already closed is ignored.
@@ -51,6 +53,7 @@ impl Default for ConnectionForm {
             read_only: false,
             group: "Local".to_string(),
             color_tag: Some("local".to_string()),
+            tls: None,
             error: None,
             test_status: None,
             test_id: None,
@@ -88,6 +91,7 @@ impl ConnectionForm {
             read_only: cfg.read_only,
             group: cfg.group.clone().unwrap_or_default(),
             color_tag: cfg.color_tag.clone(),
+            tls: cfg.tls,
             ..Self::default()
         };
     }
@@ -152,6 +156,7 @@ impl ConnectionForm {
                     c.url = Some(self.url.trim().to_string());
                     c.move_url_password_to_secret();
                 }
+                c.tls = self.tls;
                 c
             }
         };

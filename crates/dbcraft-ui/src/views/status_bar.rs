@@ -3,7 +3,7 @@ use egui::{FontId, Margin, RichText, Stroke};
 
 use crate::app::DbCraftApp;
 use crate::theme;
-use crate::views::{database_label, is_exposed};
+use crate::views::{database_label, transport_warning};
 
 pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
     let p = app.palette();
@@ -37,14 +37,10 @@ pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
                         .registry
                         .capabilities(active.config.engine)
                         .is_some_and(|c| c.supports_tls);
-                    if is_exposed(&active.config, supports_tls) {
-                        ui.scope(|ui| {
-                            theme::compact_tag(ui, "SIN CIFRAR", p.warning, p.warning_bg)
-                        })
-                        .response
-                        .on_hover_text(
-                            "Los datos viajan en claro por la red. Usa una VPN o un túnel SSH.",
-                        );
+                    if let Some((tag, text)) = transport_warning(&active.config, supports_tls) {
+                        ui.scope(|ui| theme::compact_tag(ui, tag, p.warning, p.warning_bg))
+                            .response
+                            .on_hover_text(text);
                     }
                 } else {
                     let (color, text) = match &app.connecting {

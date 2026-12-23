@@ -1,5 +1,6 @@
 //! Integration tests against a real PostgreSQL server. They are ignored by default; run them with:
-//! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-postgres -- --ignored`
+//! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-postgres --test live -- --ignored`
+//! Add `?sslmode=disable` if the server is remote and has no TLS.
 use std::time::{Duration, Instant};
 
 use dbcraft_core::{

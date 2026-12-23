@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use dbcraft_core::{redact_sql_secrets, ConnectionConfig, EngineKind};
+use dbcraft_core::{redact_sql_secrets, ConnectionConfig, EngineKind, TlsMode};
 use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
@@ -86,6 +86,7 @@ impl AppStore {
                 has_password INTEGER NOT NULL DEFAULT 0,
                 group_name TEXT,
                 color_tag TEXT,
+                tls_mode TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -119,6 +120,9 @@ impl AppStore {
         let _ = self
             .conn
             .execute("ALTER TABLE connections ADD COLUMN color_tag TEXT", []);
+        let _ = self
+            .conn
+            .execute("ALTER TABLE connections ADD COLUMN tls_mode TEXT", []);
         self.migrate_plaintext_secrets()
     }
 
@@ -207,8 +211,8 @@ impl AppStore {
             r#"
             INSERT INTO connections (
                 id, name, engine, host, port, database_name, username, url,
-                read_only, has_password, group_name, color_tag, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+                read_only, has_password, group_name, color_tag, tls_mode, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 engine = excluded.engine,
@@ -221,6 +225,7 @@ impl AppStore {
                 has_password = excluded.has_password,
                 group_name = excluded.group_name,
                 color_tag = excluded.color_tag,
+                tls_mode = excluded.tls_mode,
                 updated_at = excluded.updated_at
             "#,
             params![
@@ -236,6 +241,7 @@ impl AppStore {
                 i64::from(has_password),
                 config.group,
                 config.color_tag,
+                config.tls.map(TlsMode::as_str),
                 now,
             ],
         )?;
@@ -247,7 +253,7 @@ impl AppStore {
         let mut stmt = self.conn.prepare(
             r#"
             SELECT id, name, engine, host, port, database_name, username, url,
-                   read_only, group_name, color_tag
+                   read_only, group_name, color_tag, tls_mode
             FROM connections
             ORDER BY COALESCE(group_name, ''), created_at ASC, name ASC
             "#,
@@ -265,6 +271,7 @@ impl AppStore {
             read_only: i64,
             group: Option<String>,
             color_tag: Option<String>,
+            tls: Option<String>,
         }
 
         let rows = stmt.query_map([], |row| {
@@ -280,6 +287,7 @@ impl AppStore {
                 read_only: row.get(8)?,
                 group: row.get(9)?,
                 color_tag: row.get(10)?,
+                tls: row.get(11)?,
             })
         })?;
 
@@ -303,6 +311,8 @@ impl AppStore {
                 read_only: r.read_only != 0,
                 group: r.group,
                 color_tag: r.color_tag,
+                // Unknown values fall back to the default, which is the strictest one.
+                tls: r.tls.as_deref().and_then(TlsMode::parse),
             });
         }
         Ok(list)
@@ -537,6 +547,18 @@ mod tests {
         store.delete_connection(id).unwrap();
         assert!(store.list_connections().unwrap().is_empty());
         assert!(store.secrets.get_password(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn remembers_the_encryption_chosen_for_each_connection() {
+        let store = AppStore::open_in_memory().unwrap();
+        for tls in [None, Some(TlsMode::Verify), Some(TlsMode::Disable)] {
+            let mut cfg = ConnectionConfig::postgres("pg", "db", 5432, "app", "ana", None);
+            cfg.tls = tls;
+            store.save_connection(&cfg).unwrap();
+            let loaded = store.list_connections().unwrap();
+            assert_eq!(loaded.iter().find(|c| c.id == cfg.id).unwrap().tls, tls);
+        }
     }
 
     #[test]
