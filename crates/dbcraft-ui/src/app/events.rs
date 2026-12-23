@@ -40,6 +40,7 @@ impl DbCraftApp {
                 self.tabs
                     .iter_mut()
                     .for_each(|t| t.detach_from_connection());
+                self.watch_schema(config.id, config.engine);
                 self.active_connection = Some(ActiveConnection {
                     epoch,
                     config,
@@ -57,6 +58,9 @@ impl DbCraftApp {
             }
             AppEvent::Disconnected => {
                 self.active_connection = None;
+                if let Some(watch) = &mut self.schema_watch {
+                    watch.disconnected();
+                }
                 self.reset_explorer();
                 self.tabs
                     .iter_mut()
@@ -81,6 +85,8 @@ impl DbCraftApp {
                     (None, Ok(nodes)) => {
                         self.root_nodes = nodes;
                         self.load_missing_roots();
+                        // After the explorer, which uses the same session.
+                        self.check_completion_schema();
                     }
                     (Some(path), Ok(nodes)) => {
                         self.children_cache.insert(path, nodes);
@@ -123,6 +129,27 @@ impl DbCraftApp {
                 read_id,
                 result,
             } => self.finish_diagram_read(epoch, read_id, result),
+            AppEvent::SchemaRefreshed {
+                epoch,
+                read_id,
+                news,
+                search_path,
+            } => {
+                if self.is_current(epoch) {
+                    self.finish_schema_refresh(read_id, news, search_path);
+                }
+            }
+            AppEvent::SearchPathChanged {
+                epoch,
+                tab_id,
+                search_path,
+            } => {
+                let is_current = self.is_current(epoch);
+                if let Some(watch) = self.schema_watch.as_mut().filter(|_| is_current) {
+                    watch.set_tab_path(tab_id, search_path);
+                }
+            }
+            AppEvent::CompletionReady { id, found } => self.receive_completion(id, found),
             AppEvent::QueryFinished {
                 run_id,
                 result,
@@ -217,13 +244,15 @@ impl DbCraftApp {
 
                 let pending: Vec<String> = tab.queue.drain(..).collect();
                 let tab_id = tab.id;
-                let changes_schema = matches!(
-                    leading_keywords(&run.sql).first().map(String::as_str),
-                    Some("CREATE" | "DROP" | "ALTER")
-                );
+                let first = leading_keywords(&run.sql).into_iter().next();
+                let changes_schema = matches!(first.as_deref(), Some("CREATE" | "DROP" | "ALTER"));
+                let commits = matches!(first.as_deref(), Some("COMMIT" | "END"));
                 self.record_history(run, elapsed_ms as u64, Ok(row_count));
                 if changes_schema {
                     self.refresh_schema();
+                } else if commits {
+                    // Until now nobody else could see what the transaction had changed.
+                    self.refresh_completion_schema();
                 }
                 if !pending.is_empty() {
                     self.start_statements(tab_id, pending, Some((step + 1, total)));

@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::Arc;
 
 use dbcraft_core::domain::schema::SchemaModel;
-use dbcraft_core::DbError;
+use dbcraft_core::services::{Refresh, SchemaCache};
+use dbcraft_core::{DatabaseSession, DbError};
 use tokio::sync::{Mutex, Notify};
 
 use super::{no_connection, Cancel, Sessions};
@@ -55,9 +57,60 @@ impl SchemaReads {
     }
 }
 
+/// What is done with the explorer session while it is held.
+trait Reading: Sync {
+    type Output: Send;
+
+    fn run(
+        &self,
+        session: &mut dyn DatabaseSession,
+    ) -> impl Future<Output = Result<Self::Output, DbError>> + Send;
+}
+
+struct WholeSchema;
+
+impl Reading for WholeSchema {
+    type Output = SchemaModel;
+
+    async fn run(&self, session: &mut dyn DatabaseSession) -> Result<SchemaModel, DbError> {
+        session.read_schema().await
+    }
+}
+
+struct CacheRefresh<'a>(&'a SchemaCache);
+
+impl Reading for CacheRefresh<'_> {
+    type Output = (Refresh, Vec<String>);
+
+    async fn run(&self, session: &mut dyn DatabaseSession) -> Result<Self::Output, DbError> {
+        // In this order: it fails if a transaction is open, and the path is not worth asking then.
+        let refresh = self.0.refresh(session).await?;
+        Ok((refresh, session.search_path().await?))
+    }
+}
+
 impl Sessions {
     /// Reads the structure of the whole database. `read_id` is only to be able to cancel it.
     pub async fn read_schema(&self, epoch: Epoch, read_id: u64) -> Result<SchemaModel, DbError> {
+        self.read(epoch, read_id, &WholeSchema).await
+    }
+
+    /// Brings `cache` up to date, and tells the search path of a new session.
+    pub async fn refresh_schema(
+        &self,
+        epoch: Epoch,
+        read_id: u64,
+        cache: &SchemaCache,
+    ) -> Result<(Refresh, Vec<String>), DbError> {
+        self.read(epoch, read_id, &CacheRefresh(cache)).await
+    }
+
+    async fn read<R: Reading>(
+        &self,
+        epoch: Epoch,
+        read_id: u64,
+        reading: &R,
+    ) -> Result<R::Output, DbError> {
         let read = Arc::new(Read::default());
         {
             let mut state = self.state.lock().await;
@@ -68,11 +121,11 @@ impl Sessions {
             let active = &mut state.schema_reads.active;
             active.insert(read_id, Arc::clone(&read));
         }
-        let mut result = self.read_once(epoch, &read).await;
+        let mut result = self.read_once(epoch, &read, reading).await;
         if let Err(DbError::Connection(_)) = result {
             // Servers drop idle connections.
             result = match self.reopen_explorer(epoch).await {
-                Ok(_) => self.read_once(epoch, &read).await,
+                Ok(_) => self.read_once(epoch, &read, reading).await,
                 Err(err) => Err(err),
             };
         }
@@ -95,7 +148,12 @@ impl Sessions {
         }
     }
 
-    async fn read_once(&self, epoch: Epoch, read: &Read) -> Result<SchemaModel, DbError> {
+    async fn read_once<R: Reading>(
+        &self,
+        epoch: Epoch,
+        read: &Read,
+        reading: &R,
+    ) -> Result<R::Output, DbError> {
         let (session, cancel) = {
             let state = self.state.lock().await;
             state.check(epoch)?;
@@ -112,7 +170,7 @@ impl Sessions {
             }
             *phase = Phase::Reading(cancel);
         }
-        let result = session.read_schema().await;
+        let result = reading.run(session.as_mut()).await;
         let mut phase = read.phase.lock().await;
         if let Phase::Over = *phase {
             return Err(DbError::Cancelled);

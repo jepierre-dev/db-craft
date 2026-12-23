@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dbcraft_core::{
@@ -7,7 +8,7 @@ use dbcraft_core::{
 use uuid::Uuid;
 
 use crate::runtime::FileCommand;
-use crate::state::SummaryKey;
+use crate::state::{ConnectionSchema, SummaryKey};
 
 /// Number of a connection within this run of the app. Commands carry the one the user was
 /// looking at, so nothing meant for a database can ever run on the next one.
@@ -43,6 +44,14 @@ pub enum UiCommand {
         epoch: Epoch,
         read_id: u64,
     },
+    /// Brings the schema used by the completion up to date.
+    RefreshSchema {
+        epoch: Epoch,
+        read_id: u64,
+        schema: Arc<ConnectionSchema>,
+    },
+    /// Freeing it may take a while.
+    DropSchema(Arc<ConnectionSchema>),
     CancelDiagramRead {
         read_id: u64,
     },

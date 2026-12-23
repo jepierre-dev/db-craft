@@ -1,4 +1,5 @@
 pub mod autosave;
+pub mod completion;
 pub mod confirm;
 pub mod connection_form;
 pub mod diagram;
@@ -11,10 +12,12 @@ pub mod message;
 pub mod pairing;
 pub mod parameter_prompt;
 pub mod result_view;
+pub mod schema_watch;
 pub mod sql_file;
 pub mod tab;
 pub mod text_edit;
 
+pub use completion::{CompletionState, Field, ListKey};
 pub use confirm::{Confirmation, ConfirmedAction};
 pub use connection_form::{ConnectionForm, FormField};
 pub use diagram::{
@@ -26,4 +29,5 @@ pub use find::FindBar;
 pub use message::{Level, MessageLog};
 pub use parameter_prompt::{ParameterEntry, ParameterKind, ParameterPrompt, ParameterUse};
 pub use result_view::{selected_range, ResultView, SummaryKey, TableListing};
+pub use schema_watch::{ConnectionSchema, SchemaNews, SchemaNotice, SchemaWatch};
 pub use tab::{BottomTab, CellPos, ConnectionRef, QueryTab, Run, RunScope, TabMark, DEFAULT_SQL};

@@ -267,3 +267,29 @@ fn disconnecting_stops_the_read_in_progress() {
         assert_eq!(engine.cancels(), 1);
     });
 }
+
+#[test]
+fn refreshing_the_cache_can_be_cancelled_and_leaves_what_there_was() {
+    run(async {
+        let engine = Engine::new();
+        let sessions = sessions(&engine);
+        let epoch = connect(&sessions).await;
+        let cache = Arc::new(SchemaCache::default());
+        engine.let_go();
+        assert!(sessions.refresh_schema(epoch, 1, &cache).await.is_ok());
+        engine.wait_until_busy().await;
+        let before = cache.get().unwrap().model;
+
+        let (again, cached) = (Arc::clone(&sessions), Arc::clone(&cache));
+        let reading =
+            tokio::spawn(async move { again.refresh_schema(epoch, 2, &cached).await.map(|_| ()) });
+        engine.wait_until_busy().await;
+        sessions.cancel_schema_read(2).await;
+        assert!(matches!(reading.await.unwrap(), Err(DbError::Cancelled)));
+        assert_eq!(engine.cancels(), 1);
+        assert!(Arc::ptr_eq(&before, &cache.get().unwrap().model));
+        // Neither the session nor the cache is left busy.
+        engine.let_go();
+        assert!(sessions.refresh_schema(epoch, 3, &cache).await.is_ok());
+    });
+}

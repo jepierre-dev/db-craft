@@ -101,6 +101,9 @@ impl DbCraftApp {
             self.closed_tabs.push(closed.to_saved());
         }
         forget_editor(&self.ctx, id);
+        if let Some(watch) = &mut self.schema_watch {
+            watch.set_tab_path(id, None);
+        }
         self.worker.send(UiCommand::CloseTab { tab_id: id });
         // Closing a tab on the left must not change which one the user is looking at,
         // nor bring the consoles in front of the diagram.

@@ -109,6 +109,7 @@ impl DbCraftApp {
         if self.is_active(id) {
             self.disconnect_now();
         }
+        self.forget_schema_of(id);
         self.saved_connections.retain(|c| c.id != id);
         self.failed_connection.take_if(|(c, _)| c.id == id);
     }
@@ -187,18 +188,20 @@ impl DbCraftApp {
         let Some(active) = &self.active_connection else {
             return;
         };
+        let epoch = active.epoch;
         self.loading_roots = true;
         self.worker.send(UiCommand::LoadChildren {
-            epoch: active.epoch,
+            epoch,
             parent: None,
         });
         // What is already visible stays on screen until its replacement arrives.
         for parent in self.children_cache.keys() {
             self.worker.send(UiCommand::LoadChildren {
-                epoch: active.epoch,
+                epoch,
                 parent: Some(parent.clone()),
             });
         }
+        self.refresh_completion_schema();
     }
 
     pub(crate) fn load_children(&mut self, parent: ObjectPath) {

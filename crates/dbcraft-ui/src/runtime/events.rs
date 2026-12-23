@@ -1,3 +1,4 @@
+use dbcraft_complete::Completions;
 use dbcraft_core::{
     ConnectionConfig, DbError, ExecutionOutcome, MetadataNode, ObjectPath, RowPage,
     SelectionSummary, ServerInfo, TableDetails, TxState,
@@ -5,7 +6,7 @@ use dbcraft_core::{
 use uuid::Uuid;
 
 use crate::runtime::{Epoch, FileEvent};
-use crate::state::{DiagramSource, Level, SummaryKey};
+use crate::state::{DiagramSource, Level, SchemaNews, SummaryKey};
 
 /// Events sent back from the background Tokio runtime to the egui main thread.
 pub enum AppEvent {
@@ -38,6 +39,23 @@ pub enum AppEvent {
         epoch: Epoch,
         read_id: u64,
         result: Result<DiagramSource, String>,
+    },
+    SchemaRefreshed {
+        epoch: Epoch,
+        read_id: u64,
+        news: SchemaNews,
+        /// That of a new session, if it could be asked.
+        search_path: Option<Vec<String>>,
+    },
+    /// The session of a tab looks for names somewhere else. `None` if it no longer exists.
+    SearchPathChanged {
+        epoch: Epoch,
+        tab_id: Uuid,
+        search_path: Option<Vec<String>>,
+    },
+    CompletionReady {
+        id: u64,
+        found: Completions,
     },
     QueryFinished {
         run_id: u64,

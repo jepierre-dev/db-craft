@@ -1,21 +1,23 @@
 use std::sync::{mpsc as std_mpsc, Arc};
 
 use dbcraft_core::{
-    apply_row_edits, ConnectionConfig, DbError, DriverRegistry, ExecutionOutcome, ObjectPath,
-    QueryOptions, RowPool, RowSpace, TxState,
+    apply_row_edits, leading_keywords, ConnectionConfig, DbError, DriverRegistry, ExecutionOutcome,
+    ObjectPath, QueryOptions, RowPool, RowSpace, TxState,
 };
 use tokio::sync::mpsc as tokio_mpsc;
 use uuid::Uuid;
 
+use crate::runtime::completion::{self, JobSender};
 use crate::runtime::results;
 use crate::runtime::sessions::Sessions;
-use crate::runtime::{sql_files, AppEvent, Epoch, UiCommand};
+use crate::runtime::{sql_files, AppEvent, CompletionJob, Epoch, UiCommand};
 use crate::state::{DiagramSource, Level};
 
 /// Bridges the immediate-mode egui thread with an asynchronous Tokio runtime.
 pub struct BackendWorker {
     cmd_tx: tokio_mpsc::UnboundedSender<UiCommand>,
     event_rx: std_mpsc::Receiver<AppEvent>,
+    completions: JobSender,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -32,6 +34,7 @@ impl BackendWorker {
         let (event_tx, event_rx) = std_mpsc::channel::<AppEvent>();
         let sessions = Arc::new(Sessions::new(registry));
         let emitter = Emitter { tx: event_tx, ctx };
+        let completions = completion::attend(&runtime, emitter.clone());
 
         runtime.spawn(async move {
             while let Some(cmd) = cmd_rx.recv().await {
@@ -54,12 +57,18 @@ impl BackendWorker {
         Self {
             cmd_tx,
             event_rx,
+            completions,
             _runtime: runtime,
         }
     }
 
     pub fn send(&self, cmd: UiCommand) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Asks for proposals, forgetting the previous request if it had not started.
+    pub fn complete(&self, job: CompletionJob) {
+        self.completions.send_replace(Some(job));
     }
 
     pub fn drain_events(&self) -> Vec<AppEvent> {
@@ -126,6 +135,14 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                     .map_err(|e| e.to_string()),
             });
         }
+        UiCommand::RefreshSchema {
+            epoch,
+            read_id,
+            schema,
+        } => completion::refresh(&sessions, epoch, read_id, schema, &out).await,
+        UiCommand::DropSchema(schema) => {
+            let _ = tokio::task::spawn_blocking(move || drop(schema)).await;
+        }
         UiCommand::CancelDiagramRead { read_id } => sessions.cancel_schema_read(read_id).await,
         UiCommand::SaveDiagram { path, content } => {
             let display = path.display().to_string();
@@ -155,7 +172,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 space: RowSpace::new(pool),
             };
             let (result, tx_state) =
-                execute(epoch, tab_id, &sql, options, source_table, &sessions).await;
+                execute(epoch, tab_id, &sql, options, source_table, &sessions, &out).await;
             sessions.set_running(tab_id, false).await;
             out.emit(AppEvent::QueryFinished {
                 run_id,
@@ -280,6 +297,7 @@ async fn execute(
     options: QueryOptions,
     source_table: Option<ObjectPath>,
     sessions: &Sessions,
+    out: &Emitter,
 ) -> (Result<ExecutionOutcome, DbError>, TxState) {
     let session = match sessions.for_tab(epoch, tab_id).await {
         Ok(session) => session,
@@ -288,7 +306,19 @@ async fn execute(
     let (mut result, tx_state) = {
         let mut session = session.lock().await;
         let result = session.execute(sql, options).await;
-        (result, session.tx_state())
+        let tx_state = session.tx_state();
+        // Asking ends the read left open by a query, and fails in a failed transaction.
+        let can_ask = matches!(result, Ok(ExecutionOutcome::Affected { .. }))
+            && tx_state != TxState::FailedTransaction;
+        if can_ask && may_change_search_path(sql) {
+            let search_path = session.search_path().await.ok();
+            out.emit(AppEvent::SearchPathChanged {
+                epoch,
+                tab_id,
+                search_path,
+            });
+        }
+        (result, tx_state)
     };
 
     match (&mut result, source_table) {
@@ -305,8 +335,24 @@ async fn execute(
                 }
             }
         }
-        (Err(DbError::Connection(_)), _) => sessions.discard_tab(epoch, tab_id).await,
+        (Err(DbError::Connection(_)), _) => {
+            sessions.discard_tab(epoch, tab_id).await;
+            out.emit(AppEvent::SearchPathChanged {
+                epoch,
+                tab_id,
+                search_path: None,
+            });
+        }
         _ => {}
     }
     (result, tx_state)
+}
+
+/// Ending a transaction takes back what it had set.
+fn may_change_search_path(sql: &str) -> bool {
+    let first = leading_keywords(sql).into_iter().next();
+    matches!(
+        first.as_deref(),
+        Some("SET" | "RESET" | "DISCARD" | "ROLLBACK" | "ABORT" | "COMMIT" | "END")
+    )
 }
