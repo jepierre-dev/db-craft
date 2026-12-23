@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/dbcraft-complete",
     "crates/dbcraft-core",
     "crates/dbcraft-schema",
     "crates/dbcraft-storage",
