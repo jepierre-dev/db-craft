@@ -118,7 +118,9 @@ fn paint(
             let inner = row.shrink2(Vec2::new(look.size(4.0), look.size(1.0)));
             painter.rect_filled(inner, look.size(4.0), p.accent_bg);
         }
-        paint_column(ui, painter, look, column, row, faded);
+        // In a new table everything is new.
+        let shows_mark = table.mark != Mark::New;
+        paint_column(ui, painter, look, (column, shows_mark), row, faded);
     }
     painter.rect_stroke(rect, radius, border, StrokeKind::Inside);
 }
@@ -194,7 +196,7 @@ fn paint_column(
     ui: &Ui,
     painter: &Painter,
     look: &Look<'_>,
-    column: &Column,
+    (column, shows_mark): (&Column, bool),
     row: Rect,
     faded: bool,
 ) {
@@ -203,9 +205,9 @@ fn paint_column(
         Pos2::new(row.left() + look.size(18.0), row.center().y),
         Vec2::splat(look.size(13.0)),
     );
-    if column.mark != Mark::Same {
-        let center = Pos2::new(row.left() + look.size(7.0), row.center().y);
-        marks::paint(painter, p, center, look.size(8.0), column.mark);
+    if shows_mark {
+        let center = Pos2::new(row.left() + look.size(6.0), row.center().y);
+        marks::paint(painter, p, center, look.size(7.5), column.mark);
     }
     if column.primary_key {
         icons::paint_icon(painter, mark, Icon::Key, look.faded(p.warning, faded));

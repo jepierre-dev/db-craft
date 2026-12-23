@@ -57,6 +57,12 @@ impl DbCraftApp {
         if !self.can_refresh_diagram() {
             return;
         }
+        let diagram = self.diagram.as_ref();
+        if diagram.is_some_and(|d| d.has_unapplied_changes()) {
+            let text = "Hay cambios sin aplicar: descártalos antes de actualizar el diagrama.";
+            self.messages.notify(Level::Warning, text.to_string());
+            return;
+        }
         self.stop_reading();
         let (Some(active), Some(diagram)) = (&self.active_connection, &mut self.diagram) else {
             return;

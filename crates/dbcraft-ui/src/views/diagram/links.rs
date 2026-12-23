@@ -18,7 +18,7 @@ pub fn paint(
     relations: &[usize],
     faded: bool,
 ) {
-    let accented = highlight.selected.is_some() && !faded;
+    let accented = highlight.dims && highlight.selected.is_some() && !faded;
     let color = if accented {
         look.p.accent_fg
     } else {

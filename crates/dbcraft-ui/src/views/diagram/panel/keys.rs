@@ -101,7 +101,7 @@ fn details(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui)) {
         .corner_radius(6)
         .inner_margin(8)
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width(ui.available_width() - 2.0);
             content(ui);
         });
 }

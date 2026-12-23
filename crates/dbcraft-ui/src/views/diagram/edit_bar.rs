@@ -11,7 +11,7 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Re
     diagram.editing.as_ref()?;
     let mut request = None;
     egui::Frame::new()
-        .fill(p.accent_bg)
+        .fill(p.bg_elevated)
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -29,6 +29,8 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Re
 }
 
 fn tools(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) {
+    theme::pill_badge(ui, "Editando", p.accent_fg, p.accent_bg, None);
+    ui.add_space(4.0);
     let plus = Some((Icon::Plus, p.success));
     let new = theme::ghost_button(ui, p, "Nueva tabla", plus, true)
         .on_hover_text("También con el botón derecho en el punto del diagrama donde la quieras");

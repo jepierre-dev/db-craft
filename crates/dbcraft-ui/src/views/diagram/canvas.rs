@@ -11,6 +11,8 @@ use crate::theme::Palette;
 #[derive(Default)]
 pub struct Highlight {
     pub selected: Option<usize>,
+    /// Whether what has nothing to do with it is dimmed.
+    pub dims: bool,
     /// Table that the view is about.
     pub focus: Option<usize>,
     /// Relations of the selected table, ascending.
@@ -48,11 +50,11 @@ impl Highlight {
     }
 
     pub fn fades_table(&self, table: usize) -> bool {
-        self.selected.is_some() && !self.tables.contains(&table)
+        self.dims && self.selected.is_some() && !self.tables.contains(&table)
     }
 
     pub fn fades_relation(&self, relation: usize) -> bool {
-        self.selected.is_some() && self.relations.binary_search(&relation).is_err()
+        self.dims && self.selected.is_some() && self.relations.binary_search(&relation).is_err()
     }
 }
 
@@ -83,6 +85,8 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
 
     let highlight = Highlight {
         focus: diagram.focus,
+        // While editing, any other table may be the next one to change or to link to.
+        dims: diagram.editing.is_none(),
         ..Highlight::of(scene, diagram.selected)
     };
     let visible = diagram.camera.visible(size);

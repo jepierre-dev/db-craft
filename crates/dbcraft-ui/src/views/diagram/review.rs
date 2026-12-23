@@ -56,7 +56,7 @@ pub fn render(
             ui.set_width(width - 14.0);
             ui.add_space(14.0);
             summary(ui, p, &plan, target, has_errors);
-            losses(review, ui, p, &plan);
+            losses(review, ui, p, &plan, target.refusal.is_none());
             steps(ui, p, &plan);
             checks(ui, p, &plan);
             ui.add_space(16.0);
@@ -86,6 +86,9 @@ fn summary(ui: &mut Ui, p: &Palette, plan: &MigrationPlan, target: &Target, has_
         .iter()
         .filter(|s| s.phase != StepPhase::Transaction);
     let text = match outside.count() {
+        0 if plan.steps.len() == 1 => {
+            "Va en una transacción: si falla, no cambia nada.".to_string()
+        }
         0 => "Van juntos en una transacción: se aplican todos o ninguno.".to_string(),
         n => format!(
             "{} fuera de la transacción: si algo falla después, eso queda hecho.",
@@ -113,7 +116,8 @@ fn summary(ui: &mut Ui, p: &Palette, plan: &MigrationPlan, target: &Target, has_
     }
 }
 
-fn losses(review: &mut Review, ui: &mut Ui, p: &Palette, plan: &MigrationPlan) {
+/// What the plan would lose, to be accepted one by one where it can be applied.
+fn losses(review: &mut Review, ui: &mut Ui, p: &Palette, plan: &MigrationPlan, can_apply: bool) {
     if plan.destructive.is_empty() {
         return;
     }
@@ -125,9 +129,17 @@ fn losses(review: &mut Review, ui: &mut Ui, p: &Palette, plan: &MigrationPlan) {
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let title = "Se perderán datos. Marca cada pérdida que aceptes:";
+            let title = match can_apply {
+                true => "Se perderán datos. Marca cada pérdida que aceptes:",
+                false => "El script pierde datos:",
+            };
             ui.label(RichText::new(title).color(p.danger).strong());
             for loss in &plan.destructive {
+                if !can_apply {
+                    let text = format!("· {}", loss.description);
+                    ui.label(RichText::new(text).color(p.text_primary));
+                    continue;
+                }
                 let mut accepted = review.accepted.contains(&loss.object);
                 if theme::checkbox(ui, p, &mut accepted, &loss.description).changed() {
                     match accepted {

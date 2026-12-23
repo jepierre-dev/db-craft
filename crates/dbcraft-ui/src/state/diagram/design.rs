@@ -20,6 +20,10 @@ impl DiagramState {
         let model = self.source.as_ref().and_then(|s| s.model.as_ref());
         if let (None, Some(model)) = (&self.editing, model) {
             self.editing = Some(Box::new(Editing::new(model.as_ref().clone())));
+            // The panel takes a part of the canvas: whoever was seeing it all still should.
+            let bounds = self.scene.as_ref().map(|s| s.bounds());
+            let view = self.camera.visible(self.canvas);
+            self.fit_pending |= bounds.is_some_and(|b| view.union(&b) == view);
         }
     }
 
