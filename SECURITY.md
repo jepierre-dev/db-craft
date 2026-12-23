@@ -18,7 +18,7 @@ The project is maintained by volunteers and does not guarantee response times. T
 
 ## Known limitations
 
-- **Version 0.1.0 does not encrypt PostgreSQL connections.** Encryption is in `main` and will be part of the next release. Use 0.1.0 only with servers on your own computer.
+- **Version 0.1.0 does not encrypt PostgreSQL connections.** Update to 0.2.0. If you must stay on 0.1.0, use it only with servers on your own computer.
 - PostgreSQL connections to other computers use TLS and verify the server's certificate by default, against the authorities of your system and Mozilla's list. The "Cifrar sin verificar" and "Sin cifrar" options give up part of that protection: use them only on networks you trust.
 - Connections to your own computer use TLS only if the server offers it, without verifying the certificate.
 - Client certificates and the `sslrootcert` URL parameter are not supported. Install private authorities in your system, or point `SSL_CERT_FILE` to them.

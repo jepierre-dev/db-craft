@@ -33,9 +33,9 @@ An open-source, lightweight, native database client written **100% in Rust** —
 
 ## Status
 
-DB Craft is in early development. Version 0.1.0 is a pre-release and `main` is well ahead of it, so this table says where each feature is. The interface is only in Spanish for now.
+DB Craft is in early development. Every version so far is a pre-release. If you use 0.1.0, update: it does not encrypt PostgreSQL connections. The interface is only in Spanish for now.
 
-| Feature | v0.1.0 | `main` | Limits today |
+| Feature | v0.1.0 | v0.2.0 | Limits today |
 |---|:---:|:---:|---|
 | PostgreSQL and SQLite connections | ✅ | ✅ | No other engine is planned |
 | Encrypted PostgreSQL connections | ❌ | ✅ | No client certificates or `sslrootcert`. **Do not use v0.1.0 with remote servers** |
@@ -48,10 +48,10 @@ DB Craft is in early development. Version 0.1.0 is a pre-release and `main` is w
 | Read-only connections | Partial | ✅ | In v0.1.0 a console can switch it off |
 | Table explorer and structure | ✅ | ✅ | DDL only for SQLite. Indexes on expressions (PostgreSQL) and generated columns (SQLite) are missing |
 | PostgreSQL types | Partial | Partial | Intervals, network addresses and several arrays are not readable. Infinite dates look like `NULL`, and long numbers inside JSON lose digits |
-| Editing cells with SQL preview | ✅ | ✅ | Rows cannot be added or deleted from the grid. All or nothing only in `main` |
+| Editing cells with SQL preview | ✅ | ✅ | Rows cannot be added or deleted from the grid. All or nothing since v0.2.0 |
 | Export to CSV, JSON and `INSERT` | ✅ | ✅ | Only the rows already read: "Leer todo" reads the rest. CSV and JSON cut binary values over 16 bytes; JSON drops repeated column names |
 | Execution plan (`EXPLAIN`) | ✅ | ✅ | Text only |
-| Query history | ✅ | ✅ | Stored unencrypted. Passwords are redacted only in `main` |
+| Query history | ✅ | ✅ | Stored unencrypted. Passwords are redacted since v0.2.0 |
 | Search everywhere (`Ctrl+K`) | ❌ | ✅ | |
 
 Tests run on Windows, Linux and macOS. Performance has only been measured on Windows.
@@ -61,8 +61,6 @@ Tests run on Windows, Linux and macOS. Performance has only been measured on Win
 ### From Releases
 
 Download the file for your system from [GitHub Releases](https://github.com/jepierre-dev/db-craft/releases): Windows (x86-64), Linux (x86-64) or macOS (Apple silicon).
-
-On Windows, v0.1.0 may need the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) (x64). Install it if the app does not open or reports that `VCRUNTIME140.dll` is missing.
 
 On Linux, the app needs D-Bus, OpenGL and the usual X11 or Wayland libraries, which desktop systems already include.
 
@@ -84,7 +82,7 @@ shasum -a 256 --check --ignore-missing SHA256SUMS.txt
 
 Both must answer `OK` next to the file name. On Windows, in PowerShell, it must print `True`:
 ```powershell
-$file = "dbcraft-v0.1.0-windows-x86_64.zip"
+$file = "dbcraft-v0.2.0-windows-x86_64.zip"
 $expected = (Select-String -Path SHA256SUMS.txt -SimpleMatch $file).Line.Split(" ")[0]
 (Get-FileHash $file -Algorithm SHA256).Hash -eq $expected
 ```
