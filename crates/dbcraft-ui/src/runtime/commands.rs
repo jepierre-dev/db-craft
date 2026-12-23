@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use dbcraft_core::{ConnectionConfig, ObjectPath};
 use uuid::Uuid;
 
+use crate::runtime::FileCommand;
+
 /// Number of a connection within this run of the app. Commands carry the one the user was
 /// looking at, so nothing meant for a database can ever run on the next one.
 pub type Epoch = u64;
@@ -46,6 +48,7 @@ pub enum UiCommand {
     CloseTab {
         tab_id: Uuid,
     },
+    SqlFile(FileCommand),
     SaveTextFile {
         path: PathBuf,
         content: String,

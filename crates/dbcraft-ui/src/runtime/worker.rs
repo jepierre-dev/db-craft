@@ -8,7 +8,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use uuid::Uuid;
 
 use crate::runtime::sessions::Sessions;
-use crate::runtime::{AppEvent, Epoch, UiCommand};
+use crate::runtime::{sql_files, AppEvent, Epoch, UiCommand};
 use crate::state::Level;
 
 /// Bridges the immediate-mode egui thread with an asynchronous Tokio runtime.
@@ -153,6 +153,12 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
             None => out.notice(Level::Warning, "Todavía no hay nada que cancelar."),
         },
         UiCommand::CloseTab { tab_id } => sessions.close_tab(tab_id).await,
+        UiCommand::SqlFile(command) => {
+            match tokio::task::spawn_blocking(move || sql_files::run(command)).await {
+                Ok(event) => out.emit(AppEvent::SqlFile(event)),
+                Err(e) => out.notice(Level::Error, format!("Error interno con el archivo: {e}")),
+            }
+        }
         UiCommand::SaveTextFile {
             path,
             content,

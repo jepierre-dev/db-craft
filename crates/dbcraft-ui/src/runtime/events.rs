@@ -3,7 +3,7 @@ use dbcraft_core::{
 };
 use uuid::Uuid;
 
-use crate::runtime::Epoch;
+use crate::runtime::{Epoch, FileEvent};
 use crate::state::Level;
 
 /// Events sent back from the background Tokio runtime to the egui main thread.
@@ -43,6 +43,7 @@ pub enum AppEvent {
         result: Result<usize, String>,
         tx_state: TxState,
     },
+    SqlFile(FileEvent),
     Notice {
         level: Level,
         text: String,

@@ -70,7 +70,7 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                             let start_x = ui.cursor().left();
                             let (clicked, closed) = theme::underline_tab(
                                 ui,
-                                &tab.title,
+                                &tab.label(),
                                 selected,
                                 tab.is_running(),
                                 closable,

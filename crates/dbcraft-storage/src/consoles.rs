@@ -195,6 +195,11 @@ impl ConsoleStore {
         Ok(notices)
     }
 
+    /// Consoles whose current text is not saved because it has a password and cannot be encrypted.
+    pub fn withheld(&self) -> Vec<Uuid> {
+        self.withheld.iter().copied().collect()
+    }
+
     fn write_console(
         &self,
         console: &SavedConsole,

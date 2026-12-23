@@ -1,15 +1,37 @@
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use dbcraft_core::{
     split_statements, statement_at_offset, EngineKind, ExecutionOutcome, GridChangeSet, ObjectPath,
     TxState,
 };
+use dbcraft_storage::{ConsoleFile, SavedConsole};
 use uuid::Uuid;
+
+use crate::state::sql_file;
+use crate::state::text_edit::floor_boundary;
 
 pub const DEFAULT_SQL: &str = "-- Escribe tu consulta SQL y pulsa Ctrl+Enter para ejecutar\n\
 SELECT 'Bienvenido a DB Craft' AS mensaje, 1 AS version;";
+
+/// Unique in the whole app, so two texts can be told apart even if one replaces the other.
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Everything the autosave looks at. If it is the same, there is nothing new to write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabMark {
+    pub revision: u64,
+    cursor: usize,
+    title: String,
+    connection_id: Option<Uuid>,
+    file: Option<ConsoleFile>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
@@ -57,6 +79,16 @@ pub struct QueryTab {
     pub id: Uuid,
     pub title: String,
     pub sql: String,
+    /// Changes with every edit of `sql`. Whoever changes the text must call `touch`.
+    pub revision: u64,
+    /// Connection this console was last used with. Restoring it never connects.
+    pub connection_id: Option<Uuid>,
+
+    /// `.sql` file it was opened from or saved to, and whether they differ.
+    pub file: Option<ConsoleFile>,
+    pub modified: bool,
+    pub saving: bool,
+    pub save_again: bool,
 
     // Editor cursor, as byte offsets over `sql`
     pub cursor: usize,
@@ -90,6 +122,12 @@ impl QueryTab {
             id: Uuid::new_v4(),
             title: title.into(),
             sql: sql.into(),
+            revision: next_revision(),
+            connection_id: None,
+            file: None,
+            modified: false,
+            saving: false,
+            save_again: false,
             cursor: 0,
             selection: 0..0,
             cursor_line: 1,
@@ -111,6 +149,62 @@ impl QueryTab {
         }
     }
 
+    pub fn restored(saved: SavedConsole) -> Self {
+        let mut tab = Self::new(saved.title, saved.sql);
+        tab.id = saved.id;
+        tab.cursor = floor_boundary(&tab.sql, saved.cursor);
+        tab.selection = tab.cursor..tab.cursor;
+        tab.connection_id = saved.connection_id;
+        tab.set_file(saved.file);
+        tab
+    }
+
+    pub fn to_saved(&self) -> SavedConsole {
+        SavedConsole {
+            id: self.id,
+            title: self.title.clone(),
+            sql: self.sql.clone(),
+            cursor: self.cursor,
+            connection_id: self.connection_id,
+            file: self.file.clone(),
+        }
+    }
+
+    pub fn mark(&self) -> TabMark {
+        TabMark {
+            revision: self.revision,
+            cursor: self.cursor,
+            title: self.title.clone(),
+            connection_id: self.connection_id,
+            file: self.file.clone(),
+        }
+    }
+
+    /// Records that the text has changed.
+    pub fn touch(&mut self) {
+        self.revision = next_revision();
+        self.modified = self
+            .file
+            .as_ref()
+            .is_some_and(|file| sql_file::differs(&self.sql, file));
+    }
+
+    pub fn set_file(&mut self, file: Option<ConsoleFile>) {
+        self.file = file;
+        self.touch();
+    }
+
+    /// Title for the tab strip, with an asterisk while its file is out of date.
+    pub fn label(&self) -> String {
+        let mark = if self.modified { " *" } else { "" };
+        format!("{}{mark}", self.title)
+    }
+
+    /// There is a text of the user here, so it deserves to be remembered.
+    pub fn has_content(&self) -> bool {
+        self.file.is_some() || !(self.sql.trim().is_empty() || self.sql == DEFAULT_SQL)
+    }
+
     pub fn is_running(&self) -> bool {
         self.run.is_some()
     }
@@ -123,7 +217,7 @@ impl QueryTab {
 
     /// Nothing here is worth keeping, so the tab can be reused to open something else.
     pub fn is_pristine(&self) -> bool {
-        (self.sql.trim().is_empty() || self.sql == DEFAULT_SQL)
+        !self.has_content()
             && self.last_result.is_none()
             && self.last_error.is_none()
             && !self.is_running()
@@ -190,6 +284,7 @@ impl QueryTab {
         self.sql.insert_str(at, &text);
         self.cursor = at + text.len();
         self.selection = self.cursor..self.cursor;
+        self.touch();
     }
 
     /// Forgets everything tied to a connection that no longer exists. Results stay visible but
@@ -204,12 +299,14 @@ impl QueryTab {
         self.show_diff_modal = false;
     }
 
+    /// The selection, always safe to slice the text with.
+    pub fn valid_selection(&self) -> Range<usize> {
+        let end = floor_boundary(&self.sql, self.selection.end);
+        floor_boundary(&self.sql, self.selection.start.min(end))..end
+    }
+
     fn valid_cursor(&self) -> usize {
-        let mut at = self.cursor.min(self.sql.len());
-        while !self.sql.is_char_boundary(at) {
-            at -= 1;
-        }
-        at
+        floor_boundary(&self.sql, self.cursor)
     }
 }
 
@@ -252,6 +349,38 @@ mod tests {
         assert_eq!(t.sql, "xñ");
         t.cursor = 900;
         assert!(!t.statements_to_run(RunScope::Current).is_empty());
+    }
+
+    #[test]
+    fn a_console_comes_back_as_it_was_and_unconnected() {
+        let mut t = tab("SELECT 'ñ'");
+        t.cursor = 11;
+        t.connection_id = Some(Uuid::new_v4());
+        let back = QueryTab::restored(t.to_saved());
+        assert_eq!(back.to_saved(), t.to_saved());
+        assert!(!back.is_running() && back.tx_state == TxState::Idle);
+
+        let mut damaged = t.to_saved();
+        damaged.cursor = 9;
+        assert_eq!(QueryTab::restored(damaged).cursor, 8);
+    }
+
+    #[test]
+    fn the_unsaved_mark_follows_the_file_and_not_the_edits() {
+        let mut t = tab("a\n");
+        t.set_file(Some(ConsoleFile {
+            path: "x.sql".to_string(),
+            bom: false,
+            crlf: true,
+            fingerprint: sql_file::fingerprint(b"a\r\n"),
+        }));
+        assert_eq!(t.label(), "t");
+        t.sql.push('b');
+        t.touch();
+        assert_eq!(t.label(), "t *");
+        t.sql.pop();
+        t.touch();
+        assert_eq!(t.label(), "t");
     }
 
     #[test]
