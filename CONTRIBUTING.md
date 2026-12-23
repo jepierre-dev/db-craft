@@ -87,14 +87,21 @@ cargo deny --all-features check
 
 ## Live PostgreSQL tests
 
-`cargo test` skips the tests that need a real server. CI runs them on every pull request. To run the ones in `tests/live.rs`, start a disposable server (Docker or Podman) and point to it:
+`cargo test` skips the tests that need a real server. CI runs them on every pull request. To run them, start a disposable server (Docker or Podman) and point to it:
 
 ```bash
 docker run -d --name dbcraft-pg -p 127.0.0.1:15432:5432 \
   -e POSTGRES_USER=dbcraft -e POSTGRES_PASSWORD=dbcraft_test postgres:19
 export DBCRAFT_TEST_PG_URL='postgres://dbcraft:dbcraft_test@127.0.0.1:15432/dbcraft?sslmode=disable'
 cargo test -p dbcraft-postgres --test live -- --ignored
+cargo test -p dbcraft-postgres --test live_paging -- --ignored
+cargo test -p dbcraft-postgres --test schema_live -- --ignored
+cargo test -p dbcraft-postgres --test schema_cache_live -- --ignored
+cargo test -p dbcraft-postgres --test migration_live -- --ignored
+cargo test -p dbcraft-ui postgres_ -- --ignored
 ```
+
+**Do not run `migration_live`, `schema_live`, `schema_cache_live` and `schema_speed` at the same time on the same database.** Migrations stop when the schema changes under them, and the others create thousands of tables. One `cargo test` after another, as above, is safe. To run them in parallel, give each one its own database. `tests/schema_speed.rs` only measures; run it alone and with `--release`.
 
 In PowerShell, set the variable with `$env:DBCRAFT_TEST_PG_URL = '...'`. Never use a server with data you care about.
 

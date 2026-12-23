@@ -14,7 +14,7 @@ DB Craft es un cliente de bases de datos open-source escrito **100% en Rust** di
 - **Secretos fuera de disco**: las contraseñas jamás se guardan en texto plano en SQLite ni JSON; siempre van al almacén nativo del SO (`SecretStore` / `keyring`).
 - **Consolas cifradas**: el texto y el título de las consolas se guardan cifrados (`consoles.rs`, `console_cipher.rs`), con la clave solo en `SecretStore`. Si falta la clave, solo se crea otra cuando el usuario descarta las consolas ilegibles; nunca si el llavero falla, ni se sobrescriben filas cifradas. Ni la clave ni el SQL aparecen en logs o errores. Los valores de los parámetros `:nombre` solo viven en memoria: la consola guarda el nombre.
 - **Restaurar no ejecuta**: al abrir la app, ninguna consola conecta ni ejecuta SQL.
-- **Migraciones autorizadas**: todo driver consulta `MigrationPolicy` antes de ejecutar un plan y ejecuta el SQL del plan sin modificarlo. `read_schema` y `apply_migration` son obligatorios en toda implementación de `DatabaseSession`. Para mostrar cambios antes de aplicarlos, la interfaz usa el plan de `Migration`, no `diff()`.
+- **Migraciones autorizadas**: todo driver consulta `MigrationGuard` antes de tocar la sesión y otra vez antes del `COMMIT`, y ejecuta el SQL del plan sin modificarlo. `read_schema` y `apply_migration` son obligatorios en toda implementación de `DatabaseSession`. Para mostrar cambios antes de aplicarlos, la interfaz usa el plan de `Migration`, no `diff()`.
 
 ## 2. Arquitectura Clean / Hexagonal (Ports & Adapters)
 
@@ -24,6 +24,7 @@ Las fronteras de capas se hacen cumplir a nivel de **Cargo Workspace**:
 crates/
 ├── dbcraft-core/       # DOMAIN + PORTS + SERVICES (cero dependencias de UI, DB o SO)
 ├── dbcraft-schema/     # SERVICES: comparar, validar y convertir esquemas, y planificar migraciones
+├── dbcraft-diagram/    # Lógica pura: disposición, trazado y exportación de diagramas
 ├── dbcraft-sqlite/     # ADAPTER: DatabaseDriver + DatabaseSession para SQLite
 ├── dbcraft-postgres/   # ADAPTER: DatabaseDriver + DatabaseSession para PostgreSQL
 ├── dbcraft-storage/    # ADAPTER: Persistencia local SQLite + SecretStore (keyring)
@@ -33,8 +34,9 @@ crates/
 ### Regla de Dependencias
 - `dbcraft-core` **NO** puede depender de ningún otro crate del workspace ni de crates de UI o drivers concretos.
 - `dbcraft-schema` es lógica pura: solo depende de `dbcraft-core`, sin I/O propio. Los drivers solo lo usan en sus tests.
+- `dbcraft-diagram` es lógica pura, sin dependencias: ni siquiera de `dbcraft-core`.
 - Los adaptadores (`dbcraft-sqlite`, `dbcraft-postgres`, `dbcraft-storage`) solo dependen de `dbcraft-core`.
-- `dbcraft-ui` solo registra drivers concretos en el *composition root* (`src/main.rs`). El resto de `dbcraft-ui` (`app.rs`, `state/`, `runtime/`, `views/`) **solo importa `dbcraft-core` y `dbcraft-storage`**, jamás lógica específica de Postgres o SQLite.
+- `dbcraft-ui` solo registra drivers concretos en el *composition root* (`src/main.rs`). El resto de `dbcraft-ui` (`app.rs`, `state/`, `runtime/`, `views/`) **solo importa `dbcraft-core`, `dbcraft-diagram` y `dbcraft-storage`**, jamás lógica específica de Postgres o SQLite.
 
 ## 3. Convención de Organización de Archivos por Crate
 
@@ -58,7 +60,8 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 - `lib.rs` — Punto de entrada y re-exportación del driver.
 
 ### Persistencia (`crates/dbcraft-storage/src/`)
-- `store.rs` — Repositorio SQLite local (`AppStore`).
+- `store.rs`, `store/` — Repositorio SQLite local (`AppStore`), incluidas las posiciones de los diagramas.
+- `tests/fixtures/` — Bases locales escritas por versiones anteriores. Al cambiar el esquema local deben seguir abriéndose.
 - `secrets.rs` — Puerto `SecretStore`, adaptador `KeyringSecretStore` y `MemorySecretStore` para tests.
 - `consoles.rs`, `consoles/`, `console_cipher.rs` — Consolas guardadas y su cifrado.
 - `spill.rs` — Archivos temporales para las filas que no caben en memoria.
@@ -68,7 +71,7 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 ### UI (`crates/dbcraft-ui/src/`)
 - `main.rs` — *Composition root* (registra drivers en `DriverRegistry` y arranca `eframe`).
 - `app.rs` — Coordinador delgado (`eframe::App`) que procesa eventos y delega el render a `views/`.
-- `app/` — Acciones del coordinador por tema (`connections.rs`, `consoles.rs`, `events.rs`, `files.rs`, `parameters.rs`, `queries.rs`, `results.rs`, `tabs.rs`, `shortcuts.rs`, `window.rs`).
+- `app/` — Acciones del coordinador por tema (`connections.rs`, `consoles.rs`, `diagrams.rs`, `events.rs`, `files.rs`, `parameters.rs`, `queries.rs`, `results.rs`, `tabs.rs`, `shortcuts.rs`, `window.rs`).
 - `state/` — Estado puro de UI (`tab.rs`, `connection_form.rs`, etc.).
 - `runtime/` — Puente asíncrono (`commands.rs`, `consoles.rs`, `events.rs`, `results.rs`, `sessions.rs`, `sql_files.rs`, `worker.rs`).
 - `views/` — Componentes visuales enfocados (`toolbar.rs`, `explorer/`, `workspace.rs`, `console_toolbar.rs`, `sql_editor.rs`, `results.rs`, `results_grid.rs`, `cell_inspector.rs`, `history.rs`, `messages.rs`, `connection_modal/`, etc.).

@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Saved consoles are encrypted with AES-256-GCM and a key kept in the OS credential store. Without one, they are saved unencrypted, the app says so, and text with a detected secret is not saved.
 
 ### Added
+- Diagrams of the connected database: all of it, a schema, or a table and the ones related to it. Search tables, move them (their places are remembered) and use the minimap. Export to SVG or Mermaid. Diagrams are read-only.
 - Consoles are saved while you type and come back the next time, even after a crash. Restoring them never connects nor runs anything. `Ctrl+Shift+T` reopens the last closed one.
 - Open and save `.sql` files with `Ctrl+O`, `Ctrl+S` and `Ctrl+Shift+S`, with a warning if another program changed the file.
 - `:name` parameters in consoles and in table filters: the app asks for their values and shows the final SQL before running it.
@@ -46,6 +47,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Text colors meet a 4.5:1 contrast ratio in both themes.
 
 ### Fixed
+- A failed export no longer replaces the existing file or leaves a partial one.
 - `Ctrl+K` and `Ctrl+W` no longer delete text from the editor.
 - Line numbers stay aligned when a long line wraps, and long file paths no longer break the layout.
 - A truncated PostgreSQL result no longer delays the next statement.

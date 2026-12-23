@@ -10,9 +10,16 @@
 ## Estructura de Crates
 
 - **`dbcraft-core`**: contratos (`DatabaseDriver`, `DatabaseSession`, `CancelHandle`), `DriverRegistry`, `EngineCapabilities`, `DbValue` (con `Decimal(String)` sin pérdida de precisión), `MetadataNode` y lexer/splitter SQL.
+- **`dbcraft-diagram`**: disposición, trazado de relaciones y exportación (SVG, Mermaid) de diagramas. Sin dependencias. La interfaz le da las tablas ya leídas con `read_schema`.
 - **`dbcraft-sqlite`**: wrapper sobre `rusqlite` (`bundled`) ejecutado en un hilo dedicado por sesión con `InterruptHandle` para cancelación.
 - **`dbcraft-postgres`**: wrapper sobre `tokio-postgres` con `CancelToken`, tipado exacto por `Type`/OID, `prepare()` para obtener columnas incluso con 0 filas, e introspección vía `pg_catalog`.
 - **`dbcraft-ui`**: interfaz nativa con `eframe`/`egui`, runtime `tokio` en segundo plano comunicado por canales `mpsc` (`UiCommand` -> worker, `AppEvent` + `ctx.request_repaint()` -> UI) y una grilla propia que solo da formato y pinta las celdas visibles.
+
+## Diagramas
+
+- Se leen con la sesión del explorador, no con la de una consola: no ven cambios sin confirmar ni afectan a la transacción del usuario. En `:memory:` la sesión es la misma para todos; la lectura abierta y la transacción siguen donde estaban.
+- En PostgreSQL, el texto de una vista exige acceso a sus tablas. Si una transacción sin terminar las bloquea más de 5 s, la lectura se detiene y lo explica.
+- No son consolas: no se autoguardan ni vuelven con `Ctrl+Shift+T`. Solo se guarda dónde dejó el usuario cada tabla.
 
 ## Resultados grandes
 
