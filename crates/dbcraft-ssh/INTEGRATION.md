@@ -1,55 +1,54 @@
-# Cómo conectar `dbcraft-postgres` al túnel
+# Túneles SSH: cómo encajan las piezas
 
-Propuesta para la siguiente parte de la tarea 1.12. El código de
-`tests/tunnel/support/postgres_client.rs` ya funciona así, y lo prueban
-`tls_is_verified_against_the_real_name_also_when_cancelling` y, contra un PostgreSQL real,
-`query_and_cancel_on_a_real_server`.
+## Qué hace cada crate
 
-## Un puerto en `core`
+- `core`: `ConnectionConfig.ssh` guarda los ajustes y `ssh_secret` la contraseña o la frase, solo
+  en memoria. `DriverRegistry` abre el túnel y se lo da al driver. Si falta el proveedor de
+  túneles, la conexión falla: nunca se abre directa.
+- `dbcraft-ssh`: `SshTunnels` implementa `TunnelProvider`. Las sesiones con los mismos ajustes
+  comparten un túnel, que se cierra con la última. «Probar conexión» abre siempre uno nuevo, para
+  comprobar de verdad el secreto.
+- `dbcraft-postgres`: conecta y cancela por el mismo túnel, con TLS verificado contra el nombre
+  real de la base, nunca contra `localhost`. `route.rs` contiene toda la diferencia entre ir
+  directo y por el túnel.
+- `dbcraft-storage`: guarda los ajustes en `connections.ssh_config`, los secretos en el almacén
+  del sistema y los servidores aceptados en `ssh_host_keys`.
 
-Los adaptadores solo dependen de `core`, así que el driver no puede nombrar a `SshTunnel`. Basta
-un trait en `core/ports`, que `dbcraft-ssh` implementa para `SshTunnel`:
+## Lo que necesita la interfaz
 
-```rust
-pub trait ByteStream: AsyncRead + AsyncWrite + Send + Unpin {}
+`main.rs` ya registra los túneles. Falta el formulario y las preguntas al usuario.
 
-#[async_trait]
-pub trait StreamConnector: Send + Sync {
-    async fn open(&self, host: &str, port: u16) -> Result<Box<dyn ByteStream>, DbError>;
-}
-```
+**Formulario.** `ConnectionForm.ssh` ya conserva los ajustes al editar. Hay que rellenar
+`ConnectionConfig.ssh` y, si el usuario escribe un secreto, `ssh_secret`. Vacío o `None` conserva
+el guardado. Al cambiar de método se borra el secreto del anterior. `SshConfig::validate()`
+explica qué falta. Con el agente no hay secreto que pedir.
 
-`core` necesitaría `tokio` sin funciones activadas, solo por esos dos traits.
+**Errores.** Llegan como `DbError::Ssh(SshError)` y su texto ya se puede enseñar:
 
-## Cambios en el driver
+| Error | Qué hacer |
+|---|---|
+| `UnknownHost` | Enseñar la huella y preguntar. Si acepta, `trust` y volver a conectar |
+| `HostKeyChanged` | Solo informar, sin botón para continuar |
+| `HostKeyRevoked` | Solo informar, sin botón para continuar |
+| `PassphraseRequired`, `WrongPassphrase` | Pedir la frase |
+| El resto | Mostrar el texto |
 
-1. Abrir la sesión recibe `Option<Arc<dyn StreamConnector>>`. Sin él, todo sigue como hoy.
-2. Con él, `connect` se sustituye por tres pasos: `open(host, port)`, `make_tls_connect(host)` y
-   `connect_raw(flujo, tls)`. El nombre que verifica TLS es el de la configuración, nunca
-   `localhost`.
-3. `connect_raw` ignora `connect_timeout`: hay que envolverlo en `tokio::time::timeout`.
-4. `PostgresCancelHandle` guarda también el conector, el host y el puerto. Cancelar repite los
-   pasos 1 y 2 y llama a `cancel_query_raw`.
-5. La tarea de la conexión conserva el túnel hasta terminar. Si se suelta antes, PostgreSQL no
-   recibe la despedida.
-6. Si la URL tiene varios hosts, se prueban en orden. Con `hostaddr`, se abre esa dirección y TLS
-   verifica `host`. Los sockets Unix no se admiten a través del túnel.
+**Confianza.** `AppStore::host_keys()` devuelve un `SshHostKeys` que se puede enviar a otro hilo.
+`trust(host, port, huella)` falla si ya hay otra. `forget(host, port)` olvida un servidor cuya
+clave cambió por un motivo legítimo: debe ser una acción aparte, nunca un botón del aviso. Los
+dos leen el disco: fuera del hilo de la interfaz. DB Craft nunca escribe en `known_hosts`; si la
+huella antigua está ahí, tiene que borrarla el usuario.
 
-`required_tls` no cambia: un host que no es local sigue exigiendo TLS verificado aunque vaya por
-el túnel, porque el tramo entre el servidor SSH y la base queda fuera de él. A través del túnel,
-`localhost` es el propio servidor SSH, y ahí vale la regla actual para conexiones locales.
+## Límites
 
-## Errores y confianza
+- A través del túnel no se admiten `target_session_attrs` ni los sockets Unix.
+- `localhost` es el propio servidor SSH, y ahí vale la regla de TLS de las conexiones locales.
+- Un segundo factor (clave y además contraseña) se explica, pero no se admite.
 
-- `DbError` necesita una variante `Ssh(SshError)`. Si se convierte a texto, la interfaz no puede
-  distinguir `UnknownHost` para preguntar.
-- Ante `UnknownHost`, la interfaz enseña la huella. Si el usuario acepta, llama a
-  `HostKeyStore::trust` y vuelve a conectar, y la huella se comprueba de nuevo.
-- `HostKeyChanged` y `HostKeyRevoked` solo se muestran, sin botón para continuar.
-- `PassphraseRequired` y `WrongPassphrase` piden la frase, que se guarda con `SecretStore`.
-- `dbcraft-storage` implementa `HostKeyStore`. `trust` debe fallar si ya hay otra huella.
+## Pruebas
 
-## Un túnel por conexión
-
-`SshTunnel` admite muchos flujos: las pestañas de una conexión pueden compartirlo con `Arc`, sin
-repetir el inicio de sesión. Si `is_closed()` devuelve `true`, hay que crear otro.
+- `cargo test -p dbcraft-ssh`: contra un servidor SSH dentro de la propia prueba.
+- `--test postgres_live -- --ignored`: las pruebas de `dbcraft-postgres/tests/live.rs`, sin
+  cambios, a través de un túnel. Necesita `DBCRAFT_TEST_PG_URL`.
+- `--test openssh -- --ignored`: contra un OpenSSH real. `tests/openssh/server.sh` explica cómo
+  prepararlo en un contenedor desechable.
