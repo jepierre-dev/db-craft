@@ -10,9 +10,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - AI agents can read the connections you choose, through a local MCP server that ships with the app. Everything is off by default, passwords are never shared and agents cannot write to your databases. Reading rows of a production connection needs its own confirmation. See [docs/MCP.md](./docs/MCP.md) for what is guaranteed and what is not.
 - The "Agentes de IA" panel sets what agents can do, connects Claude Code, Claude Desktop, Codex, Cursor and VS Code, and shows what each agent did or tried to do.
 - Tables, columns, keys, indexes and enumerated types can be edited on the diagram, with undo and redo. Nothing changes in the database until you review the plan, with the SQL and the risk of each step, and accept each loss of data. Apply it or save it as a script; production and read-only connections only offer the script.
+- SQL completion in consoles and in the WHERE filter of a table: tables, columns, aliases, functions, keywords, values of enumerated types, and the condition of a JOIN taken from the foreign keys. It opens while you type or with `Ctrl+Space`; turn off the first one in the SQL menu, "Sugerir al escribir". What you apply from the diagram is suggested too.
 
 ### Changed
 - A table that grows in a diagram moves the one it would cover, only as far as needed. The place you gave to that table is still the one saved.
+- The diagram and the suggestions share one copy of the schema in memory, which is read again only when the database has changed. Exploring the database never waits for the suggestions to read it.
+
+### Fixed
+- Typing in a console with the cursor out of view brings it back into view.
 
 ### Security
 - Every start moves to the OS credential store the passwords found inside connection URLs, not only the first one after updating. Version 0.1.0 could write them again in a database already updated.
