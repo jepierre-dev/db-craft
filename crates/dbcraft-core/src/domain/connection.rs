@@ -64,6 +64,12 @@ pub struct ConnectionConfig {
     pub url: Option<String>,
     /// Open in read-only mode when supported.
     pub read_only: bool,
+    /// Optional folder/group name for organizing connections in the explorer (e.g. "Producción").
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Optional environment color tag ("prod", "staging", "dev", "local").
+    #[serde(default)]
+    pub color_tag: Option<String>,
 }
 
 impl ConnectionConfig {
@@ -79,6 +85,8 @@ impl ConnectionConfig {
             password: None,
             url: None,
             read_only: false,
+            group: Some("Local".to_string()),
+            color_tag: Some("local".to_string()),
         }
     }
 
@@ -105,6 +113,8 @@ impl ConnectionConfig {
             password,
             url: None,
             read_only: false,
+            group: None,
+            color_tag: None,
         }
     }
 }

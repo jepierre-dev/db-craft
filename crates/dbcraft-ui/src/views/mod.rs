@@ -1,3 +1,4 @@
+pub mod command_palette;
 pub mod connection_modal;
 pub mod diff_modal;
 pub mod editor;
@@ -7,4 +8,5 @@ pub mod messages;
 pub mod results_grid;
 pub mod status_bar;
 pub mod structure;
+pub mod tool_stripe;
 pub mod toolbar;

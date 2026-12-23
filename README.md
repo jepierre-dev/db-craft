@@ -1,8 +1,14 @@
-# DB Craft
+<p align="center">
+  <img src="./assets/branding/logo.png" width="120" alt="DB Craft Logo" />
+</p>
 
-[![CI](https://github.com/jepierre-dev/db-craft/actions/workflows/ci.yml/badge.svg)](https://github.com/jepierre-dev/db-craft/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/jepierre-dev/db-craft?include_prereleases)](https://github.com/jepierre-dev/db-craft/releases)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-MIT)
+<h1 align="center">DB Craft</h1>
+
+<p align="center">
+  <a href="https://github.com/jepierre-dev/db-craft/actions/workflows/ci.yml"><img src="https://github.com/jepierre-dev/db-craft/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/jepierre-dev/db-craft/releases"><img src="https://img.shields.io/github/v/release/jepierre-dev/db-craft?include_prereleases" alt="Release" /></a>
+  <a href="./LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
+</p>
 
 An open-source, lightweight, native database client written **100% in Rust** — built as a fast, low-memory alternative to heavy JVM/Electron database IDEs.
 

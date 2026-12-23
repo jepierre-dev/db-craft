@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="16" y1="16" x2="240" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF6B2B"/>
+      <stop offset="48%" stop-color="#FFB020"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="facetTopRight" x1="128" y1="12" x2="244" y2="148" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="facetBottomLeft" x1="12" y1="128" x2="156" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5722"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="12" y="12" width="232" height="232" rx="44"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer geometric gradient tile with JetBrains-style angular facets -->
+  <g clip-path="url(#tileClip)">
+    <rect x="12" y="12" width="232" height="232" fill="url(#bgGrad)"/>
+    <polygon points="118,12 244,12 244,168 156,128" fill="url(#facetTopRight)"/>
+    <polygon points="12,102 128,162 146,244 12,244" fill="url(#facetBottomLeft)"/>
+    <polygon points="146,244 244,140 244,244" fill="#1D4ED8" opacity="0.88"/>
+  </g>
+
+  <!-- Inner matte dark IDE core -->
+  <rect x="48" y="48" width="160" height="160" rx="14" fill="#0F1117"/>
+
+  <!-- Bold geometric "DC" monogram -->
+  <text x="66" y="122" fill="#FFFFFF" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="66" font-weight="800" letter-spacing="-2">DC</text>
+
+  <!-- Signature IDE bottom bar -->
+  <rect x="68" y="170" width="66" height="12" rx="3" fill="#FFFFFF"/>
+</svg>
