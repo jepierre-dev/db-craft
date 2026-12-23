@@ -79,6 +79,7 @@ async fn add_column(session: &mut Session, name: &str) -> Result<MigrationResult
 async fn reading_the_schema_does_not_lose_the_place_in_a_result() {
     let mut session = session().await;
     let read = read_first_page(&mut session, ROWS).await;
+    assert!(session.schema_version().await.unwrap().is_some());
     assert_eq!(session.read_schema().await.unwrap().tables.len(), 1);
     assert_eq!(session.tx_state(), TxState::Idle);
     let next = session.fetch_more(read.id, 10).await.unwrap();

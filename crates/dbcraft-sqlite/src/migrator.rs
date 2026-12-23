@@ -1,11 +1,12 @@
 use dbcraft_core::domain::schema::{
     DataProblem, MigrationError, MigrationReport, MigrationRequest, StepPhase, SQLITE_OPENING,
 };
-use dbcraft_core::services::MigrationPolicy;
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{DbError, TxState};
 use rusqlite::{Connection, Error, ErrorCode};
 
 use crate::backup::back_up;
+use crate::cancellation::{Cancelled, Operation};
 use crate::introspection::quote_ident;
 use crate::schema_reader::read_schema;
 
@@ -13,22 +14,26 @@ use crate::schema_reader::read_schema;
 /// with the settings it had.
 pub(crate) fn apply(
     conn: &Connection,
-    policy: MigrationPolicy,
+    guard: &MigrationGuard,
     request: &MigrationRequest,
+    operation: &Operation,
 ) -> Result<MigrationReport, MigrationError> {
     let tx_state = if conn.is_autocommit() {
         TxState::Idle
     } else {
         TxState::InTransaction
     };
-    policy.authorize(request, tx_state)?;
+    guard.authorize(request, tx_state)?;
     let mut run = Run {
         conn,
+        guard,
         request,
+        operation,
         report: MigrationReport::default(),
     };
     let settings = Settings::read(conn).map_err(|e| run.failed(None, &e))?;
     let result = run.transaction();
+    operation.force_close();
     drop(settings);
     result.map(|()| run.report)
 }
@@ -66,7 +71,9 @@ impl Drop for Settings<'_> {
 
 struct Run<'a> {
     conn: &'a Connection,
+    guard: &'a MigrationGuard,
     request: &'a MigrationRequest,
+    operation: &'a Operation,
     report: MigrationReport,
 }
 
@@ -77,6 +84,7 @@ impl Run<'_> {
             .into_iter()
             .chain(plan.opening.iter().map(String::as_str))
         {
+            self.check_cancelled(None)?;
             run_to_end(self.conn, sql).map_err(|e| self.failed(None, &e))?;
         }
         // Nobody else can write from here on, so what is true now is true until the end.
@@ -85,7 +93,8 @@ impl Run<'_> {
         self.check_data()?;
         let orphans = self.orphans();
         for schema in &plan.databases {
-            match back_up(self.conn, schema) {
+            self.check_cancelled(None)?;
+            match back_up(self.conn, schema, self.operation) {
                 Ok(Some(path)) => self.report.backups.push(path),
                 Ok(None) => self.report.notes.push(format!(
                     "«{schema}» solo existe en memoria y no tiene copia de seguridad"
@@ -98,15 +107,34 @@ impl Run<'_> {
         }
 
         for (i, step) in plan.steps_in(StepPhase::Transaction) {
+            self.check_cancelled(Some(i))?;
             run_to_end(self.conn, &step.sql).map_err(|e| self.failed(Some(i), &e))?;
         }
         self.check_orphans(orphans)?;
+        let still_allowed = self.guard.allow_changes();
+        still_allowed.map_err(|reason| self.failure(None, reason))?;
+        let close = self.operation.close();
+        close.map_err(|Cancelled| self.cancelled(None))?;
         run_to_end(self.conn, "COMMIT").map_err(|e| self.failed(None, &e))
+    }
+
+    fn check_cancelled(&self, next_step: Option<usize>) -> Result<(), MigrationError> {
+        let check = self.operation.check();
+        check.map_err(|Cancelled| self.cancelled(next_step))
+    }
+
+    fn cancelled(&self, next_step: Option<usize>) -> MigrationError {
+        let reason = match next_step.map(|i| &self.request.plan.steps[i]) {
+            Some(step) => format!("{CANCELLED} antes de «{}»", step.explanation),
+            None => CANCELLED.to_string(),
+        };
+        self.failure(None, reason)
     }
 
     fn check_data(&self) -> Result<(), MigrationError> {
         let mut problems: Vec<DataProblem> = Vec::new();
         for check in &self.request.plan.checks {
+            self.check_cancelled(None)?;
             let rows = self.conn.query_row(&check.sql, [], |row| row.get(0));
             let rows = rows.map_err(|e| self.failed(None, &e))?;
             problems.extend(MigrationRequest::problem(check, rows));
@@ -151,7 +179,7 @@ impl Run<'_> {
 
     fn failed(&self, step: Option<usize>, error: &Error) -> MigrationError {
         let text = match error.sqlite_error_code() {
-            Some(INTERRUPTED) => "Cancelado por el usuario".to_string(),
+            Some(INTERRUPTED) => CANCELLED.to_string(),
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
                 "Otro programa está usando la base y no la soltó a tiempo".to_string()
             }
@@ -175,6 +203,7 @@ impl Run<'_> {
     }
 }
 
+const CANCELLED: &str = "Cancelado por el usuario";
 const INTERRUPTED: ErrorCode = ErrorCode::OperationInterrupted;
 
 fn reason(error: DbError) -> String {
@@ -187,3 +216,7 @@ fn run_to_end(conn: &Connection, sql: &str) -> Result<(), Error> {
     while rows.next()?.is_some() {}
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "migrator_tests.rs"]
+mod tests;

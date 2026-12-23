@@ -336,7 +336,16 @@ impl SecretStore for NoVault {
 fn saved_bytes(dir: &TempDir) -> String {
     let mut text = String::new();
     for file in std::fs::read_dir(dir.0.join("app")).unwrap() {
-        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        let path = file.unwrap().path();
+        // Windows refuses to read what SQLite has locked, for as long as it is writing.
+        let start = Instant::now();
+        let bytes = loop {
+            match std::fs::read(&path) {
+                Ok(bytes) => break bytes,
+                Err(err) => assert!(start.elapsed().as_secs() < 5, "{err}"),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
         text.push_str(&String::from_utf8_lossy(&bytes));
     }
     text

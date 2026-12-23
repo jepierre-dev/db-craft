@@ -787,6 +787,10 @@ async fn an_open_read_ends_first_and_is_never_taken_for_a_transaction() {
     let ended = session.fetch_more(read.id, 10).await;
     assert!(matches!(ended, Err(DbError::ReadEnded(_))));
 
+    read_first_page(&mut session, &rows).await;
+    assert!(session.schema_version().await.unwrap().is_some());
+    assert_eq!(text(&mut other, &state).await, "idle");
+
     let options = MigrationOptions::default();
     let add = |name: &'static str| {
         move |model: &mut SchemaModel| {

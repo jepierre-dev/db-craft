@@ -22,6 +22,33 @@ pub(crate) fn read_schema(conn: &Connection) -> Result<SchemaModel, DbError> {
     Ok(model)
 }
 
+/// SQLite counts the changes made to the schema of each file, whoever makes them.
+pub(crate) fn schema_version(conn: &Connection) -> Result<Option<String>, DbError> {
+    // Undoing a transaction also takes the count back, and it could then repeat.
+    if !conn.is_autocommit() {
+        return Ok(None);
+    }
+    let read = || -> Result<Option<String>, rusqlite::Error> {
+        let mut stmt = conn.prepare(
+            "SELECT name, coalesce(file, '') FROM pragma_database_list WHERE name <> 'temp'",
+        )?;
+        let databases = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let databases = databases.collect::<Result<Vec<(String, String)>, _>>()?;
+        let mut version = String::new();
+        for (name, file) in databases {
+            // One in memory may be detached and replaced by another with the same count.
+            if name != "main" && file.is_empty() {
+                return Ok(None);
+            }
+            let sql = format!("PRAGMA {}.schema_version", quote_ident(&name));
+            let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
+            version.push_str(&format!("{name}\0{file}\0{count}\0"));
+        }
+        Ok(Some(version))
+    };
+    read().map_err(map_sqlite_err)
+}
+
 fn database_names(conn: &Connection) -> Result<Vec<String>, DbError> {
     let mut stmt = conn
         .prepare("SELECT name FROM pragma_database_list WHERE name <> 'temp' ORDER BY seq")

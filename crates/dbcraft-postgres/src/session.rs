@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use dbcraft_core::domain::schema::{
     MigrationError, MigrationReport, MigrationRequest, SchemaModel,
 };
-use dbcraft_core::services::MigrationPolicy;
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
     escapes_read_only, leading_keywords, CancelHandle, ColumnMeta, DatabaseSession, DbError,
     ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage, RowStoreBuilder,
@@ -22,6 +22,7 @@ use crate::driver::map_pg_err;
 use crate::introspection;
 use crate::migrator;
 use crate::schema_reader;
+use crate::schema_version;
 use crate::type_mapper::push_pg_row;
 
 struct PostgresCancelHandle {
@@ -48,7 +49,7 @@ pub struct PostgresSession {
     server_info: ServerInfo,
     tx_state: TxState,
     read_only: bool,
-    migration_policy: MigrationPolicy,
+    migration_guard: MigrationGuard,
     cancel_handle: Arc<dyn CancelHandle>,
 }
 
@@ -58,7 +59,7 @@ impl PostgresSession {
         conn_task: JoinHandle<()>,
         server_info: ServerInfo,
         read_only: bool,
-        migration_policy: MigrationPolicy,
+        migration_guard: MigrationGuard,
         tls: MakeRustlsConnect,
     ) -> Self {
         let cancel_handle = Arc::new(PostgresCancelHandle {
@@ -72,7 +73,7 @@ impl PostgresSession {
             server_info,
             tx_state: TxState::Idle,
             read_only,
-            migration_policy,
+            migration_guard,
             cancel_handle,
         }
     }
@@ -132,18 +133,6 @@ impl PostgresSession {
         }
     }
 
-    /// The whole connection, for what opens and closes transactions of its own. The open read
-    /// ends first: its transaction is not one of the user, and nobody else may see it.
-    async fn exclusive_client(&mut self) -> Result<&mut Client, DbError> {
-        self.finish_read().await;
-        // The timer of that read shares the client until its task goes away.
-        while Arc::strong_count(&self.client) > 1 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        Arc::get_mut(&mut self.client)
-            .ok_or_else(|| DbError::Internal("la conexión está en uso".to_string()))
-    }
-
     fn explain(&mut self, err: ReadError) -> DbError {
         let err = match err {
             ReadError::Server(err) => map_pg_err(err),
@@ -154,6 +143,16 @@ impl PostgresSession {
         }
         err
     }
+}
+
+/// The whole connection, for what opens and closes transactions of its own. The open read has to
+/// end first: its transaction is not one of the user, and nobody else may see it.
+async fn wait_for_client(client: &mut Arc<Client>) -> Result<&mut Client, DbError> {
+    // The timer of that read shares the client until its task goes away.
+    while Arc::strong_count(client) > 1 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    Arc::get_mut(client).ok_or_else(|| DbError::Internal("la conexión está en uso".to_string()))
 }
 
 impl Drop for PostgresSession {
@@ -239,20 +238,31 @@ impl DatabaseSession for PostgresSession {
 
     async fn read_schema(&mut self) -> Result<SchemaModel, DbError> {
         let tx_state = self.tx_state;
-        let client = self.exclusive_client().await?;
+        self.finish_read().await;
+        let client = wait_for_client(&mut self.client).await?;
         schema_reader::read_schema(client, tx_state)
             .await
             .map_err(map_pg_err)
+    }
+
+    async fn schema_version(&mut self) -> Result<Option<String>, DbError> {
+        if self.tx_state != TxState::Idle {
+            return Ok(None);
+        }
+        self.finish_read().await;
+        let version = schema_version::schema_version(&self.client).await;
+        version.map(Some).map_err(map_pg_err)
     }
 
     async fn apply_migration(
         &mut self,
         request: &MigrationRequest,
     ) -> Result<MigrationReport, MigrationError> {
-        self.migration_policy.authorize(request, self.tx_state)?;
-        let client = self.exclusive_client().await;
+        self.migration_guard.authorize(request, self.tx_state)?;
+        self.finish_read().await;
+        let client = wait_for_client(&mut self.client).await;
         let client = client.map_err(|e| MigrationError::Rejected(e.to_string()))?;
-        migrator::apply(client, request).await
+        migrator::apply(client, &self.migration_guard, request).await
     }
 
     async fn execute(

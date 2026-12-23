@@ -1,4 +1,5 @@
 use dbcraft_core::domain::schema::{MigrationError, MigrationReport, MigrationRequest, StepPhase};
+use dbcraft_core::services::MigrationGuard;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Error, IsolationLevel, Transaction};
 
@@ -13,6 +14,7 @@ const INPUT_CHECK: &str = "pg_input_is_valid(";
 /// Dropping the future halfway undoes the transaction.
 pub(crate) async fn apply(
     client: &mut Client,
+    guard: &MigrationGuard,
     request: &MigrationRequest,
 ) -> Result<MigrationReport, MigrationError> {
     let mut run = Run {
@@ -42,6 +44,8 @@ pub(crate) async fn apply(
             let result = tx.batch_execute(&step.sql).await;
             result.map_err(|e| run.failed(Some(i), e))?;
         }
+        let still_allowed = guard.allow_changes();
+        still_allowed.map_err(|reason| run.failure(None, reason))?;
         tx.commit().await.map_err(|e| run.commit_failed(e))?;
         let steps = request.plan.steps_in(StepPhase::Transaction);
         run.done_outside
