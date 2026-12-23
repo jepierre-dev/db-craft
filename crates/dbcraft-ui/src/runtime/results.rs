@@ -1,6 +1,6 @@
 use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
 
 use dbcraft_core::{
     summarize, write_export, DbError, ExportFormat, InsertTarget, PendingRows, ResultSet, RowPage,
@@ -85,9 +85,7 @@ pub(super) async fn export(
     let rows = result.rows.len();
     let partial = result.truncated;
     let written = tokio::task::spawn_blocking(move || {
-        let mut file = BufWriter::new(File::create(&path)?);
-        write_export(&result, format, &target, &mut file)?;
-        file.flush()
+        write_whole(&path, |out| write_export(&result, format, &target, out))
     });
     match written.await {
         Ok(Ok(())) if partial => out.notice(
@@ -100,10 +98,29 @@ pub(super) async fn export(
         Ok(Ok(())) => out.notice(Level::Success, format!("Exportado a {display}")),
         Ok(Err(e)) => out.notice(
             Level::Error,
-            format!("No se pudo escribir «{display}», que puede estar incompleto: {e}"),
+            format!("No se exportó nada a «{display}». {e}"),
         ),
         Err(e) => out.notice(Level::Error, format!("Error interno al exportar: {e}")),
     }
+}
+
+/// Writes a file completely or not at all: until it is finished it has another name, and
+/// whatever was there before stays untouched.
+fn write_whole(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.incompleto", Uuid::new_v4().simple()));
+    let unfinished = path.with_file_name(name);
+    let mut file = BufWriter::new(File::create_new(&unfinished)?);
+    let written = write(&mut file).and_then(|()| file.flush());
+    drop(file);
+    let written = written.and_then(|()| std::fs::rename(&unfinished, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&unfinished);
+    }
+    written
 }
 
 async fn run_blocking<T: Send + 'static>(

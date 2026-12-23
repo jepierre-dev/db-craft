@@ -11,6 +11,7 @@ use crate::theme::Palette;
 /// Text worth laying out in a cell; the inspector shows the rest.
 const MAX_CHARS: usize = 400;
 const PADDING: f32 = 6.0;
+const LOST: &str = "no disponible";
 
 pub struct Painted {
     /// Area of the cells, without header, row numbers or scroll bars.
@@ -26,6 +27,7 @@ struct Look {
     selected: bool,
     modified: bool,
     deleted: bool,
+    lost: bool,
 }
 
 /// Paints the visible rows and nothing else. Returns the text under the pointer when it does
@@ -63,9 +65,11 @@ pub fn paint_rows(
         let deleted = tab.changes.deleted_rows.contains(&row);
         paint_number(&numbers, p, line, painted, row, deleted, &mut text);
 
+        let mut lost = false;
         let view = match rs.rows.access(row) {
             Some(RowAccess::Ready(view)) => Some(view),
             Some(RowAccess::Pending(rows)) => {
+                lost = rows.is_lost();
                 if rows.claim() {
                     load.push(rows);
                 }
@@ -91,6 +95,7 @@ pub fn paint_rows(
                     .is_some_and(|s| s.contains(row, col)),
                 modified: staged.is_some(),
                 deleted,
+                lost,
             };
             let cell = match (staged, &view) {
                 (Some(value), _) => Some(CellRef::from(value)),
@@ -164,6 +169,15 @@ fn paint_cell(
         painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
     }
     let Some(cell) = cell else {
+        if look.lost {
+            // Its row could not be read: it must not look like NULL or like an empty text.
+            let font = FontId::proportional(12.0);
+            let width = rect.width() - PADDING * 2.0;
+            let galley = layout(painter, LOST, font, p.warning, width, true, false);
+            let y = rect.center().y - galley.size().y * 0.5;
+            painter.galley(Pos2::new(rect.left() + PADDING, y), galley, p.warning);
+            return false;
+        }
         // Its row is on the way from the temporary file.
         let center = rect.left_center() + Vec2::new(PADDING, 0.0);
         let align = egui::Align2::LEFT_CENTER;

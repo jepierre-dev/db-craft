@@ -32,7 +32,14 @@ pub fn render_cell_inspector(
         egui::Frame::new()
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
-                ui.label(RichText::new("Leyendo la fila...").color(p.text_muted));
+                let (text, color) = if rs.rows.is_lost(cell.row) {
+                    let text = "Valor no disponible: falló la lectura del archivo temporal. \
+                                Vuelve a ejecutar la consulta para recuperarlo.";
+                    (text, p.warning)
+                } else {
+                    ("Leyendo la fila...", p.text_muted)
+                };
+                ui.label(RichText::new(text).color(color));
             });
         return;
     };
@@ -133,22 +140,29 @@ pub fn render_cell_inspector(
         });
 
     if save && (tab.edit_is_null || has_text_form) {
-        let Some(view) = rs.rows.view(cell.row) else {
+        let Some(row) = original_row(rs, tab, cell.row) else {
             return;
         };
-        let original = view.cell(cell.col).to_value();
+        let original = row[cell.col].clone();
         let edited = parse_edited_value(&original, &tab.edit_buffer, tab.edit_is_null);
         if edited == original {
             tab.changes.unstage_update(cell.row, cell.col);
         } else {
-            tab.changes.keep_original(cell.row, view.to_values());
+            tab.changes.keep_original(cell.row, row);
             tab.changes.stage_update(cell.row, cell.col, edited);
         }
     }
 }
 
+/// Row as it was read. The draft keeps those it changes, so they can still be edited after
+/// going to disk. `None` if it is not in memory: without it nothing can be changed safely.
+pub fn original_row(rs: &ResultSet, tab: &QueryTab, row: usize) -> Option<Vec<DbValue>> {
+    let kept = tab.changes.original(row).cloned();
+    kept.or_else(|| Some(rs.rows.view(row)?.to_values()))
+}
+
 /// Value of a cell as the user sees it: the draft if there is one, otherwise the original.
-/// `None` while its row comes from disk.
+/// `None` while its row comes from disk, or if it could not be read.
 pub fn current_value(rs: &ResultSet, tab: &QueryTab, cell: CellPos) -> Option<DbValue> {
     if let Some(staged) = tab.changes.updates.get(&(cell.row, cell.col)) {
         return Some(staged.clone());

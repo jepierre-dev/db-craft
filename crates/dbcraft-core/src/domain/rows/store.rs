@@ -41,6 +41,11 @@ impl PendingRows {
         self.0.claim_loading()
     }
 
+    /// True if reading them failed. They must never be taken for empty or NULL values.
+    pub fn is_lost(&self) -> bool {
+        self.0.is_lost()
+    }
+
     /// Reads them from disk. Blocks the thread, so never call it from the UI. Fails only once
     /// per result, to report a broken disk without repeating it for each group of rows.
     pub fn load(&self) -> io::Result<()> {
@@ -103,6 +108,11 @@ impl RowStore {
         }
     }
 
+    /// True if the row exists but could not be read back from disk.
+    pub fn is_lost(&self, row: usize) -> bool {
+        matches!(self.access(row), Some(RowAccess::Pending(rows)) if rows.is_lost())
+    }
+
     /// Goes through some rows in order. Reads from disk, so never use it from the UI.
     pub fn scan(&self, range: Range<usize>) -> impl Iterator<Item = Result<RowView, DbError>> + '_ {
         let end = range.end.min(self.len);
@@ -116,7 +126,9 @@ impl RowStore {
             }
             let block = &self.blocks[idx];
             let body = block.fetch().map_err(|e| {
-                DbError::Storage(format!("No se pudo leer el archivo temporal: {e}"))
+                DbError::Storage(format!(
+                    "Hay filas no disponibles porque falló la lectura del archivo temporal: {e}"
+                ))
             })?;
             let view = RowView {
                 block: Arc::clone(block),
