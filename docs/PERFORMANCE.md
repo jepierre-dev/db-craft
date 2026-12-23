@@ -62,6 +62,26 @@ cargo run --release --locked -p dbcraft-postgres --example measure_first_rows
 
 To compare two versions, give each one its own `CARGO_TARGET_DIR`. With a shared one, cargo can take the crates of the other version as up to date and measure the same code twice.
 
+### Results that go to disk
+
+6,000,000 rows × 10 columns from SQLite, read whole with "Leer todo" by the complete program without a window. They need 432 MB, so with the limit of 256 MB the rest goes to the temporary file. Medians of 3 alternated runs, each in its own process, with the range between them:
+
+| Metric | Everything in memory | 256 MB limit |
+|---|---|---|
+| Private memory of the whole process | 516 MB | 309 MB |
+| Reading every row | 22.2 s (21.3–22.8) | 19.5 s (18.7–34.3) |
+| Jumping to a far row until it is visible | 1.24 ms (1.01–1.59) | 3.30 ms (2.45–3.43) |
+| CPU per frame of the whole window while scrolling | 1.56 ms (1.47–1.70) | 1.47 ms (1.45–1.50) |
+| Frames that waited for the disk, at 6,000 rows per second | 0 of 300 | 9 of 300 |
+| Going through every row, as an export does | 0.8 s (0.6–1.1) | 0.9 s (0.8–1.1) |
+
+Between 1 and 6 compilations of other programs were running meanwhile, so differences in reading time are noise: going to disk does not make it slower. Memory was sampled in a separate run. Windows very likely answered most reads from its file cache; with little free memory, jumping will take longer.
+
+```powershell
+cargo test --release --locked -p dbcraft-ui spill_cost_on_disk -- --ignored --nocapture
+cargo test --release --locked -p dbcraft-ui spill_cost_in_memory -- --ignored --nocapture
+```
+
 ## What the numbers mean
 
 - **Startup** goes from launching the process to its window being visible, right after the first frame. The executable is already in the disk cache: the first start after turning on the computer is slower and is not measured. The antivirus can also add a few seconds to the first launches of a new build; repeat the measurement if the range is wide.
@@ -70,7 +90,7 @@ To compare two versions, give each one its own `CARGO_TARGET_DIR`. With a shared
 
 ## Not measured yet
 
-- Long sessions, many open consoles, and results that do not fit in memory and go to disk.
+- Long sessions and many open consoles.
 - Startup, idle memory and idle CPU again after the changes in large results. The binary went from 28.9 to 29.4 MB.
 - Linux and macOS.
 - Other database clients. Do not publish comparisons until they are measured on the same computer and with the same steps.

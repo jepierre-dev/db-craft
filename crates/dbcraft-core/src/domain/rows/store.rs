@@ -41,7 +41,8 @@ impl PendingRows {
         self.0.claim_loading()
     }
 
-    /// Reads them from disk. Blocks the thread, so never call it from the UI.
+    /// Reads them from disk. Blocks the thread, so never call it from the UI. Fails only once
+    /// per result, to report a broken disk without repeating it for each group of rows.
     pub fn load(&self) -> io::Result<()> {
         self.0.load()
     }
@@ -115,7 +116,7 @@ impl RowStore {
             }
             let block = &self.blocks[idx];
             let body = block.fetch().map_err(|e| {
-                DbError::Internal(format!("no se pudo leer el archivo temporal: {e}"))
+                DbError::Storage(format!("No se pudo leer el archivo temporal: {e}"))
             })?;
             let view = RowView {
                 block: Arc::clone(block),

@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::domain::error::DbError;
@@ -61,6 +62,7 @@ impl RowPool {
 pub struct RowSpace {
     pool: Arc<RowPool>,
     file: Mutex<Option<Arc<dyn SpillFile>>>,
+    unreadable: AtomicBool,
 }
 
 impl RowSpace {
@@ -68,6 +70,7 @@ impl RowSpace {
         Arc::new(Self {
             pool,
             file: Mutex::default(),
+            unreadable: AtomicBool::new(false),
         })
     }
 
@@ -80,6 +83,11 @@ impl RowSpace {
         &self.pool
     }
 
+    /// Notes that the file could not be read. True only the first time.
+    pub(super) fn mark_unreadable(&self) -> bool {
+        !self.unreadable.swap(true, Ordering::Relaxed)
+    }
+
     pub(super) fn place(&self, bytes: Vec<u8>) -> Result<Body, DbError> {
         let len = bytes.len();
         let used = self.pool.used.fetch_add(len, Ordering::Relaxed);
@@ -88,11 +96,7 @@ impl RowSpace {
         }
         self.pool.release(len);
         let file = self.file()?;
-        let offset = file.append(&bytes).map_err(|e| {
-            DbError::Internal(format!(
-                "no se pudieron guardar las filas en el archivo temporal: {e}"
-            ))
-        })?;
+        let offset = file.append(&bytes).map_err(|e| not_stored(&e))?;
         Ok(Body::disk(file, offset))
     }
 
@@ -102,20 +106,27 @@ impl RowSpace {
             return Ok(Arc::clone(file));
         }
         let storage = self.pool.storage.as_ref().ok_or_else(|| {
-            DbError::Internal(
-                "los resultados abiertos ocupan toda la memoria permitida; cierra alguno o \
+            DbError::Storage(
+                "Los resultados abiertos ocupan toda la memoria permitida; cierra alguno o \
                  filtra la consulta"
                     .to_string(),
             )
         })?;
-        let created: Arc<dyn SpillFile> = Arc::from(storage.create().map_err(|e| {
-            DbError::Internal(format!(
-                "no se pudo crear el archivo temporal de resultados: {e}"
-            ))
-        })?);
+        let created: Arc<dyn SpillFile> = Arc::from(storage.create().map_err(|e| not_stored(&e))?);
         *file = Some(Arc::clone(&created));
         Ok(created)
     }
+}
+
+fn not_stored(err: &io::Error) -> DbError {
+    DbError::Storage(match err.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+            "El disco está lleno y las filas ya no caben en memoria. Libera espacio, cierra \
+             otros resultados o filtra la consulta"
+                .to_string()
+        }
+        _ => format!("No se pudieron guardar las filas en el archivo temporal: {err}"),
+    })
 }
 
 impl std::fmt::Debug for RowSpace {

@@ -1,5 +1,7 @@
 //! Encryption tests against real servers, ignored by default. They need:
 //! - `DBCRAFT_TEST_PG_TLS_URL`: a server with TLS, addressed by a name its certificate covers.
+//!   A server on this computer needs a name that is not local, because local ones are not
+//!   verified by default: `postgres://user:password@pg.test:15433/db?hostaddr=127.0.0.1`.
 //! - `DBCRAFT_TEST_PG_TLS_CA`: PEM file of the private authority that signed that certificate.
 //! - `DBCRAFT_TEST_PG_URL`: a server without TLS.
 use std::time::{Duration, Instant};
@@ -77,9 +79,12 @@ async fn encryption_does_what_each_mode_promises() {
     // A valid certificate of another server is not enough.
     let mut other = config(TLS, None);
     let url = other.url.take().unwrap();
-    let address = url.rsplit('@').next().unwrap().split(':').next().unwrap();
-    let renamed = url.replacen(&format!("@{address}"), "@otro.test", 1);
-    other.url = Some(format!("{renamed}?hostaddr={address}"));
+    let name = url.rsplit('@').next().unwrap().split(':').next().unwrap();
+    let mut renamed = url.replacen(&format!("@{name}"), "@otro.test", 1);
+    if !renamed.contains("hostaddr=") {
+        renamed = format!("{renamed}?hostaddr={name}");
+    }
+    other.url = Some(renamed);
     let message = error(connect(&other).await);
     assert!(message.contains("otro servidor"), "{message}");
 
