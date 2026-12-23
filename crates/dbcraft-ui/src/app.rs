@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::Utc;
 use dbcraft_core::{
     build_explain_sql, statement_at_offset, ConnectionConfig, DriverRegistry, ExecutionOutcome,
-    MetadataNode, ObjectPath, ServerInfo, TableDetails,
+    MetadataNode, ObjectKind, ObjectPath, ServerInfo, TableDetails,
 };
 use dbcraft_storage::{AppStore, QueryHistoryEntry};
 
@@ -48,10 +48,19 @@ pub struct DbCraftApp {
 
     // Active visual theme
     pub(crate) theme_mode: ThemeMode,
+
+    // Search Everywhere (Ctrl+K) command palette
+    pub(crate) command_palette_open: bool,
+    pub(crate) command_palette_query: String,
+
+    // Layout state (DataGrip left stripe & draggable editor splitter)
+    pub(crate) explorer_open: bool,
+    pub(crate) editor_ratio: f32,
 }
 
 impl DbCraftApp {
     pub fn new(cc: &eframe::CreationContext<'_>, registry: DriverRegistry) -> Self {
+        theme::fonts::install_fonts(&cc.egui_ctx);
         let theme_mode = ThemeMode::Dark;
         theme::apply_theme(&cc.egui_ctx, theme_mode);
 
@@ -113,7 +122,162 @@ impl DbCraftApp {
             structure_error: None,
             conn_form: ConnectionForm::default(),
             theme_mode,
+            command_palette_open: false,
+            command_palette_query: String::new(),
+            explorer_open: true,
+            editor_ratio: 0.40,
         }
+    }
+
+    pub(crate) fn open_command_palette(&mut self) {
+        self.command_palette_open = true;
+        self.command_palette_query.clear();
+    }
+
+    pub(crate) fn open_new_tab(&mut self) {
+        let num = self.next_tab_number;
+        self.next_tab_number += 1;
+        self.tabs.push(QueryTab::new(num, ""));
+        self.active_tab_idx = self.tabs.len() - 1;
+    }
+
+    pub(crate) fn close_active_tab(&mut self) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let removed = self.tabs.remove(self.active_tab_idx);
+        self.worker.send(UiCommand::CloseTab { tab_id: removed.id });
+        if self.active_tab_idx >= self.tabs.len() {
+            self.active_tab_idx = self.tabs.len().saturating_sub(1);
+        }
+    }
+
+    pub(crate) fn refresh_schema(&mut self) {
+        if self.active_connection.is_none() {
+            return;
+        }
+        self.children_cache.clear();
+        self.loading_nodes.clear();
+        self.worker.send(UiCommand::LoadChildren { parent: None });
+    }
+
+    pub(crate) fn active_env_color(&self) -> Option<egui::Color32> {
+        self.active_connection
+            .as_ref()
+            .and_then(|(cfg, _)| Palette::env_tag_color(cfg.color_tag.as_deref()))
+    }
+
+    pub(crate) fn save_connection_entry(&mut self, cfg: &ConnectionConfig) {
+        if let Some(store) = &self.store {
+            if let Err(err) = store.save_connection(cfg) {
+                self.messages
+                    .push(format!("Error guardando conexión en disco/llavero: {err}"));
+            }
+        }
+        let mut stripped = cfg.clone();
+        stripped.password = None;
+        if let Some(existing) = self
+            .saved_connections
+            .iter_mut()
+            .find(|c| c.id == stripped.id)
+        {
+            *existing = stripped.clone();
+        } else {
+            self.saved_connections.push(stripped.clone());
+        }
+        if let Some((active_cfg, _)) = self.active_connection.as_mut() {
+            if active_cfg.id == stripped.id {
+                active_cfg.name = stripped.name;
+                active_cfg.group = stripped.group;
+                active_cfg.color_tag = stripped.color_tag;
+                active_cfg.read_only = stripped.read_only;
+            }
+        }
+    }
+
+    pub(crate) fn duplicate_connection(&mut self, cfg: &ConnectionConfig) {
+        let mut copy = cfg.clone();
+        copy.id = uuid::Uuid::new_v4();
+        copy.name = format!("{} (copia)", cfg.name);
+        copy.password = None;
+        self.save_connection_entry(&copy);
+    }
+
+    pub(crate) fn move_connection_to_group(&mut self, id: uuid::Uuid, group: Option<String>) {
+        if let Some(cfg) = self.saved_connections.iter().find(|c| c.id == id).cloned() {
+            let mut updated = cfg;
+            updated.group = group;
+            self.save_connection_entry(&updated);
+        }
+    }
+
+    pub(crate) fn delete_connection(&mut self, id: uuid::Uuid) {
+        if self
+            .active_connection
+            .as_ref()
+            .map(|(c, _)| c.id == id)
+            .unwrap_or(false)
+        {
+            self.worker.send(UiCommand::Disconnect);
+        }
+        self.saved_connections.retain(|c| c.id != id);
+        if let Some(store) = &self.store {
+            if let Err(err) = store.delete_connection(id) {
+                self.messages
+                    .push(format!("Error eliminando conexión: {err}"));
+            }
+        }
+    }
+
+    pub(crate) fn count_table_rows(&mut self, path: ObjectPath) {
+        let quote = self.active_identifier_quote();
+        let sql = format!("SELECT COUNT(*) AS total_rows FROM {};", path.quoted(quote));
+        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+            tab.sql = sql.clone();
+            tab.source_table = None;
+            tab.changes.clear();
+        }
+        self.execute_active_tab(Some(sql));
+    }
+
+    pub(crate) fn insert_text_into_editor(&mut self, snippet: &str) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+            if !tab.sql.is_empty() && !tab.sql.ends_with([' ', '\n', '\t', '(', ',']) {
+                tab.sql.push(' ');
+            }
+            tab.sql.push_str(snippet);
+        }
+    }
+
+    pub(crate) fn connect_to_saved(&mut self, cfg: ConnectionConfig) {
+        if self.connecting {
+            return;
+        }
+        let resolved = match &self.store {
+            Some(store) => match store.resolve_with_secret(&cfg) {
+                Ok(hydrated) => hydrated,
+                Err(err) => {
+                    self.messages.push(format!(
+                        "Aviso: no se pudo leer contraseña del llavero ({err})"
+                    ));
+                    cfg
+                }
+            },
+            None => cfg,
+        };
+        self.connecting = true;
+        self.worker.send(UiCommand::Connect { config: resolved });
+    }
+
+    pub(crate) fn open_table_preview(&mut self, path: ObjectPath) {
+        let quote = self.active_identifier_quote();
+        let sql = format!("SELECT * FROM {} LIMIT 100;", path.quoted(quote));
+        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+            tab.sql = sql.clone();
+            tab.source_table = (path.kind == ObjectKind::Table).then_some(path);
+            tab.changes.clear();
+        }
+        self.execute_active_tab(Some(sql));
     }
 
     pub(crate) fn palette(&self) -> Palette {
@@ -439,11 +603,110 @@ impl DbCraftApp {
 impl eframe::App for DbCraftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events();
+        handle_window_resize_borders(ctx);
+
+        // Global IDE shortcuts
+        let (toggle_palette, new_tab, close_tab, toggle_explorer, refresh) = ctx.input(|i| {
+            (
+                i.modifiers.command && i.key_pressed(egui::Key::K),
+                i.modifiers.command && i.key_pressed(egui::Key::T),
+                i.modifiers.command && i.key_pressed(egui::Key::W),
+                i.modifiers.command && i.key_pressed(egui::Key::B),
+                i.key_pressed(egui::Key::F5),
+            )
+        });
+
+        if toggle_palette {
+            if self.command_palette_open {
+                self.command_palette_open = false;
+            } else {
+                self.open_command_palette();
+            }
+        }
+        if new_tab {
+            self.open_new_tab();
+        }
+        if close_tab {
+            self.close_active_tab();
+        }
+        if toggle_explorer {
+            self.explorer_open = !self.explorer_open;
+        }
+        if refresh {
+            self.refresh_schema();
+        }
+
         views::toolbar::render_top_bar(self, ctx);
         views::status_bar::render_status_bar(self, ctx);
-        views::explorer::render_explorer_panel(self, ctx);
+        views::tool_stripe::render_tool_stripe(self, ctx);
+        if self.explorer_open {
+            views::explorer::render_explorer_panel(self, ctx);
+        }
         views::editor::render_workspace_panel(self, ctx);
         views::connection_modal::render_connection_modal(self, ctx);
         views::diff_modal::render_diff_modal(self, ctx);
+        views::command_palette::render_command_palette(self, ctx);
+    }
+}
+
+/// Enables native OS edge & corner resizing for our frameless (`with_decorations(false)`) window.
+fn handle_window_resize_borders(ctx: &egui::Context) {
+    let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    if is_maximized {
+        return;
+    }
+
+    let screen = ctx.screen_rect();
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+
+    let margin = 5.0;
+    let left = pos.x <= screen.left() + margin;
+    let right = pos.x >= screen.right() - margin;
+    let top = pos.y <= screen.top() + margin;
+    let bottom = pos.y >= screen.bottom() - margin;
+
+    let dir = match (left, right, top, bottom) {
+        (true, _, true, _) => Some((
+            egui::ResizeDirection::NorthWest,
+            egui::CursorIcon::ResizeNwSe,
+        )),
+        (_, true, true, _) => Some((
+            egui::ResizeDirection::NorthEast,
+            egui::CursorIcon::ResizeNeSw,
+        )),
+        (true, _, _, true) => Some((
+            egui::ResizeDirection::SouthWest,
+            egui::CursorIcon::ResizeNeSw,
+        )),
+        (_, true, _, true) => Some((
+            egui::ResizeDirection::SouthEast,
+            egui::CursorIcon::ResizeNwSe,
+        )),
+        (true, _, _, _) => Some((
+            egui::ResizeDirection::West,
+            egui::CursorIcon::ResizeHorizontal,
+        )),
+        (_, true, _, _) => Some((
+            egui::ResizeDirection::East,
+            egui::CursorIcon::ResizeHorizontal,
+        )),
+        (_, _, true, _) => Some((
+            egui::ResizeDirection::North,
+            egui::CursorIcon::ResizeVertical,
+        )),
+        (_, _, _, true) => Some((
+            egui::ResizeDirection::South,
+            egui::CursorIcon::ResizeVertical,
+        )),
+        _ => None,
+    };
+
+    if let Some((resize_dir, cursor)) = dir {
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(resize_dir));
+        }
     }
 }

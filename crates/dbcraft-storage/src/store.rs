@@ -76,6 +76,8 @@ impl AppStore {
                 url TEXT,
                 read_only INTEGER NOT NULL DEFAULT 0,
                 has_password INTEGER NOT NULL DEFAULT 0,
+                group_name TEXT,
+                color_tag TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -97,6 +99,13 @@ impl AppStore {
                 ON query_history(executed_at DESC, id DESC);
             "#,
         )?;
+        // Lightweight forward migrations for existing local databases.
+        let _ = self
+            .conn
+            .execute("ALTER TABLE connections ADD COLUMN group_name TEXT", []);
+        let _ = self
+            .conn
+            .execute("ALTER TABLE connections ADD COLUMN color_tag TEXT", []);
         Ok(())
     }
 
@@ -119,8 +128,8 @@ impl AppStore {
             r#"
             INSERT INTO connections (
                 id, name, engine, host, port, database_name, username, url,
-                read_only, has_password, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+                read_only, has_password, group_name, color_tag, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 engine = excluded.engine,
@@ -131,6 +140,8 @@ impl AppStore {
                 url = excluded.url,
                 read_only = excluded.read_only,
                 has_password = excluded.has_password,
+                group_name = excluded.group_name,
+                color_tag = excluded.color_tag,
                 updated_at = excluded.updated_at
             "#,
             params![
@@ -144,6 +155,8 @@ impl AppStore {
                 config.url,
                 i64::from(config.read_only),
                 i64::from(has_password),
+                config.group,
+                config.color_tag,
                 now,
             ],
         )?;
@@ -154,44 +167,63 @@ impl AppStore {
     pub fn list_connections(&self) -> Result<Vec<ConnectionConfig>, StorageError> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT id, name, engine, host, port, database_name, username, url, read_only
+            SELECT id, name, engine, host, port, database_name, username, url,
+                   read_only, group_name, color_tag
             FROM connections
-            ORDER BY created_at ASC, name ASC
+            ORDER BY COALESCE(group_name, ''), created_at ASC, name ASC
             "#,
         )?;
 
+        struct RawConnectionRow {
+            id_str: String,
+            name: String,
+            engine_str: String,
+            host: Option<String>,
+            port: Option<i64>,
+            database: String,
+            username: Option<String>,
+            url: Option<String>,
+            read_only: i64,
+            group: Option<String>,
+            color_tag: Option<String>,
+        }
+
         let rows = stmt.query_map([], |row| {
-            let id_str: String = row.get(0)?;
-            let name: String = row.get(1)?;
-            let engine_str: String = row.get(2)?;
-            let host: Option<String> = row.get(3)?;
-            let port: Option<i64> = row.get(4)?;
-            let database: String = row.get(5)?;
-            let username: Option<String> = row.get(6)?;
-            let url: Option<String> = row.get(7)?;
-            let read_only: i64 = row.get(8)?;
-            Ok((
-                id_str, name, engine_str, host, port, database, username, url, read_only,
-            ))
+            Ok(RawConnectionRow {
+                id_str: row.get(0)?,
+                name: row.get(1)?,
+                engine_str: row.get(2)?,
+                host: row.get(3)?,
+                port: row.get(4)?,
+                database: row.get(5)?,
+                username: row.get(6)?,
+                url: row.get(7)?,
+                read_only: row.get(8)?,
+                group: row.get(9)?,
+                color_tag: row.get(10)?,
+            })
         })?;
 
         let mut list = Vec::new();
         for row in rows {
-            let (id_str, name, engine_str, host, port, database, username, url, read_only) = row?;
-            let id = Uuid::parse_str(&id_str)
-                .map_err(|e| StorageError::CorruptData(format!("UUID inválido '{id_str}': {e}")))?;
-            let engine = str_to_engine(&engine_str)?;
+            let r = row?;
+            let id = Uuid::parse_str(&r.id_str).map_err(|e| {
+                StorageError::CorruptData(format!("UUID inválido '{}': {e}", r.id_str))
+            })?;
+            let engine = str_to_engine(&r.engine_str)?;
             list.push(ConnectionConfig {
                 id,
-                name,
+                name: r.name,
                 engine,
-                host,
-                port: port.and_then(|p| u16::try_from(p).ok()),
-                database,
-                username,
+                host: r.host,
+                port: r.port.and_then(|p| u16::try_from(p).ok()),
+                database: r.database,
+                username: r.username,
                 password: None,
-                url,
-                read_only: read_only != 0,
+                url: r.url,
+                read_only: r.read_only != 0,
+                group: r.group,
+                color_tag: r.color_tag,
             });
         }
         Ok(list)

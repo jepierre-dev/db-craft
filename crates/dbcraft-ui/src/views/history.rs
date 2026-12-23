@@ -67,7 +67,7 @@ pub fn render_history_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                                     entry.elapsed_ms
                                 ))
                                 .color(p.text_secondary)
-                                .small(),
+                                .size(12.5),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -78,13 +78,13 @@ pub fn render_history_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                                 },
                             );
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(5.0);
                         let preview = entry.sql.replace('\n', " ");
                         ui.label(
                             RichText::new(preview)
                                 .color(p.text_primary)
                                 .monospace()
-                                .small(),
+                                .size(13.0),
                         );
                     });
                 ui.add_space(4.0);

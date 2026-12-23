@@ -22,11 +22,21 @@ fn main() -> eframe::Result<()> {
     registry.register(SqliteDriver::new());
     registry.register(PostgresDriver::new());
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("DB Craft")
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([860.0, 540.0])
+        .with_decorations(false)
+        .with_transparent(false);
+
+    if let Ok(icon) =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/branding/icon_64.png"))
+    {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("DB Craft")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([860.0, 540.0]),
+        viewport,
         ..Default::default()
     };
 

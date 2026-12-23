@@ -77,37 +77,64 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                         .column(Column::initial(52.0))
                         .column(Column::initial(84.0))
                         .column(Column::remainder())
-                        .header(26.0, |mut header| {
-                            header.col(|ui| {
-                                ui.label(RichText::new("Columna").color(p.text_secondary).strong());
-                            });
-                            header.col(|ui| {
-                                ui.label(RichText::new("Tipo").color(p.text_secondary).strong());
-                            });
-                            header.col(|ui| {
-                                ui.label(RichText::new("PK").color(p.text_secondary).strong());
-                            });
+                        .header(30.0, |mut header| {
                             header.col(|ui| {
                                 ui.label(
-                                    RichText::new("Nullable").color(p.text_secondary).strong(),
+                                    RichText::new("Columna")
+                                        .color(p.text_secondary)
+                                        .size(13.0)
+                                        .strong(),
                                 );
                             });
                             header.col(|ui| {
-                                ui.label(RichText::new("Default").color(p.text_secondary).strong());
+                                ui.label(
+                                    RichText::new("Tipo")
+                                        .color(p.text_secondary)
+                                        .size(13.0)
+                                        .strong(),
+                                );
+                            });
+                            header.col(|ui| {
+                                ui.label(
+                                    RichText::new("PK")
+                                        .color(p.text_secondary)
+                                        .size(13.0)
+                                        .strong(),
+                                );
+                            });
+                            header.col(|ui| {
+                                ui.label(
+                                    RichText::new("Nullable")
+                                        .color(p.text_secondary)
+                                        .size(13.0)
+                                        .strong(),
+                                );
+                            });
+                            header.col(|ui| {
+                                ui.label(
+                                    RichText::new("Default")
+                                        .color(p.text_secondary)
+                                        .size(13.0)
+                                        .strong(),
+                                );
                             });
                         })
                         .body(|mut body| {
                             for col in &details.columns {
-                                body.row(24.0, |mut row| {
+                                body.row(28.0, |mut row| {
                                     row.col(|ui| {
-                                        ui.label(RichText::new(&col.name).color(p.text_primary));
+                                        ui.label(
+                                            RichText::new(&col.name)
+                                                .color(p.text_primary)
+                                                .size(13.0),
+                                        );
                                     });
                                     row.col(|ui| {
                                         ui.label(
                                             RichText::new(&col.data_type)
                                                 .color(p.sql_keyword)
                                                 .monospace()
-                                                .small(),
+                                                .size(13.0),
                                         );
                                     });
                                     row.col(|ui| {
@@ -118,7 +145,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                                     row.col(|ui| {
                                         if col.nullable {
                                             ui.label(
-                                                RichText::new("Sí").color(p.text_muted).small(),
+                                                RichText::new("Sí").color(p.text_muted).size(13.0),
                                             );
                                         } else {
                                             theme::compact_tag(
@@ -135,10 +162,12 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                                                 RichText::new(def)
                                                     .color(p.text_secondary)
                                                     .monospace()
-                                                    .small(),
+                                                    .size(13.0),
                                             );
                                         } else {
-                                            ui.label(RichText::new("—").color(p.text_muted));
+                                            ui.label(
+                                                RichText::new("—").color(p.text_muted).size(13.0),
+                                            );
                                         }
                                     });
                                 });
@@ -155,7 +184,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
             );
             ui.add_space(4.0);
             if details.indexes.is_empty() {
-                ui.label(RichText::new("Sin índices.").color(p.text_muted).small());
+                ui.label(RichText::new("Sin índices.").color(p.text_muted).size(13.0));
             } else {
                 for idx in &details.indexes {
                     ui.horizontal(|ui| {
@@ -166,7 +195,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                             RichText::new(format!("{} ({})", idx.name, idx.columns.join(", ")))
                                 .color(p.text_primary)
                                 .monospace()
-                                .small(),
+                                .size(13.0),
                         );
                     });
                 }
@@ -176,7 +205,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
             ui.label(
                 RichText::new(format!("CLAVES FORÁNEAS ({})", details.foreign_keys.len()))
                     .color(p.text_muted)
-                    .size(11.0)
+                    .size(11.5)
                     .strong(),
             );
             ui.add_space(4.0);
@@ -184,7 +213,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                 ui.label(
                     RichText::new("Sin claves foráneas.")
                         .color(p.text_muted)
-                        .small(),
+                        .size(13.0),
                 );
             } else {
                 for fk in &details.foreign_keys {
@@ -202,7 +231,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                         ))
                         .color(p.text_primary)
                         .monospace()
-                        .small(),
+                        .size(13.0),
                     );
                 }
             }
@@ -210,7 +239,7 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
             if let Some(ddl) = &details.ddl {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("DDL").color(p.text_muted).size(11.0).strong());
+                    ui.label(RichText::new("DDL").color(p.text_muted).size(11.5).strong());
                     if ui.add(theme::secondary_button(&p, "Copiar DDL")).clicked() {
                         ui.ctx().copy_text(ddl.clone());
                     }
@@ -220,10 +249,15 @@ pub fn render_structure_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                     .fill(p.bg_input)
                     .stroke(Stroke::new(1.0_f32, p.border))
                     .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::same(10))
+                    .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(ddl).color(p.text_primary).monospace().small());
+                        ui.label(
+                            RichText::new(ddl)
+                                .color(p.text_primary)
+                                .monospace()
+                                .size(13.0),
+                        );
                     });
             }
         });

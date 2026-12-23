@@ -35,13 +35,7 @@ pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
         .resizable(true)
         .default_width(640.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .frame(
-            egui::Frame::window(&ctx.style())
-                .fill(p.bg_panel)
-                .stroke(Stroke::new(1.0_f32, p.border))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(16)),
-        )
+        .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| match &diff_result {
             Err(err) => {
                 theme::status_banner(ui, &err.to_string(), p.danger, p.danger_bg, p.danger_border);

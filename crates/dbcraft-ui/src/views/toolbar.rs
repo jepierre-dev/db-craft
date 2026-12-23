@@ -1,152 +1,348 @@
-use dbcraft_core::TxState;
-use egui::{CornerRadius, Margin, RichText, Stroke};
+use dbcraft_core::EngineKind;
+use egui::{Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::app::DbCraftApp;
 use crate::runtime::UiCommand;
-use crate::theme::{self, ThemeMode};
+use crate::theme::{self, icons, Icon, Palette};
 
+/// Integrated 38px frameless JetBrains New UI Titlebar + Main Header Bar.
+/// Supports window drag, double-click maximize/restore, and custom vector window controls.
 pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
     let p = app.palette();
-    let frame = egui::Frame::new()
-        .fill(p.bg_panel)
-        .stroke(Stroke::new(1.0_f32, p.border_subtle))
-        .inner_margin(Margin::symmetric(12, 8));
+    let frame = egui::Frame::new().fill(p.bg_panel).inner_margin(Margin {
+        left: 10,
+        right: 0,
+        top: 0,
+        bottom: 0,
+    });
 
     egui::TopBottomPanel::top("top_toolbar")
+        .exact_height(38.0)
         .frame(frame)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            let full_rect = ui.max_rect();
+
+            // Background drag / double-click maximize interaction on empty titlebar space
+            let drag_resp = ui.interact(
+                full_rect,
+                egui::Id::new("custom_titlebar_drag"),
+                Sense::click_and_drag(),
+            );
+            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if drag_resp.double_clicked() {
+                let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+            }
+
+            // Crisp 1px bottom hairline divider
+            ui.painter().line_segment(
+                [
+                    Pos2::new(full_rect.left() - 10.0, full_rect.bottom()),
+                    Pos2::new(full_rect.right(), full_rect.bottom()),
+                ],
+                Stroke::new(1.0_f32, p.border),
+            );
+
+            ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
 
-                // Brand mark
-                ui.label(RichText::new("◆").color(p.accent).size(15.0));
+                // Left: Brand DC geometric emblem + "DB Craft"
+                theme::paint_brand_logo(ui, 24.0);
+
                 ui.label(
                     RichText::new("DB Craft")
                         .color(p.text_primary)
-                        .size(15.0)
+                        .size(13.5)
                         .strong(),
                 );
 
-                ui.add_space(4.0);
                 ui.separator();
-                ui.add_space(2.0);
 
-                let is_running = app
-                    .tabs
-                    .get(app.active_tab_idx)
-                    .map(|t| t.is_running)
-                    .unwrap_or(false);
-                let run_enabled = app.active_connection.is_some() && !is_running;
-
-                // Primary action: Execute
-                if ui
-                    .add_enabled(run_enabled, theme::primary_button(&p, "▶ Ejecutar"))
-                    .on_hover_text("Ejecutar consulta actual (Ctrl+Enter)")
-                    .clicked()
-                {
-                    app.execute_active_tab(None);
-                }
-
-                // Secondary action: EXPLAIN
-                if ui
-                    .add_enabled(run_enabled, theme::secondary_button(&p, "EXPLAIN"))
-                    .on_hover_text("Mostrar plan de ejecución de la consulta actual")
-                    .clicked()
-                {
-                    app.explain_active_tab();
-                }
-
-                // Destructive action: Cancel (highlighted softly when running)
-                if ui
-                    .add_enabled(
-                        is_running,
-                        theme::danger_button(&p, "■ Cancelar", is_running),
-                    )
-                    .on_hover_text("Cancelar consulta en ejecución")
-                    .clicked()
-                {
-                    if let Some(tab) = app.tabs.get(app.active_tab_idx) {
-                        app.worker.send(UiCommand::CancelQuery { tab_id: tab.id });
-                    }
-                }
-
-                ui.add_space(2.0);
-                ui.separator();
-                ui.add_space(2.0);
-
-                // New connection button
-                if ui
-                    .add(theme::secondary_button(&p, "+ Nueva conexión"))
-                    .clicked()
-                {
-                    app.conn_form.open = true;
-                    app.conn_form.test_status = None;
-                }
-
-                // Row limit selector
-                ui.add_space(4.0);
-                ui.label(RichText::new("Límite").color(p.text_secondary).small());
-                egui::ComboBox::from_id_salt("max_rows_combo")
-                    .selected_text(format!("{}", app.max_rows))
-                    .width(74.0)
-                    .show_ui(ui, |ui| {
-                        for limit in [100, 1_000, 5_000, 10_000] {
-                            ui.selectable_value(&mut app.max_rows, limit, format!("{limit}"));
-                        }
-                    });
-
-                // Right side: Theme toggle + Connection / TX pills
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (theme_icon, theme_tip) = match app.theme_mode {
-                        ThemeMode::Dark => ("☀", "Cambiar a tema claro"),
-                        ThemeMode::Light => ("🌙", "Cambiar a tema oscuro"),
-                    };
-                    let toggle_btn = egui::Button::new(RichText::new(theme_icon).size(13.5))
+                // Active Connection Pill (with environment color strip) + Ghost Disconnect
+                if let Some((cfg, info)) = &app.active_connection {
+                    let env_color = Palette::env_tag_color(cfg.color_tag.as_deref());
+                    let pill_resp = egui::Frame::new()
                         .fill(p.bg_elevated)
-                        .stroke(Stroke::new(1.0_f32, p.border))
-                        .corner_radius(CornerRadius::same(6));
-                    if ui.add(toggle_btn).on_hover_text(theme_tip).clicked() {
-                        app.toggle_theme(ctx);
+                        .stroke(Stroke::new(1.0_f32, env_color.unwrap_or(p.border)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (dot_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                ui.painter().circle_filled(
+                                    dot_r.center(),
+                                    3.2,
+                                    env_color.unwrap_or(p.success),
+                                );
+
+                                let (tag, fg, bg) = match cfg.engine {
+                                    EngineKind::Postgres => ("PG", p.pg_fg, p.pg_bg),
+                                    EngineKind::Sqlite => ("SQLite", p.sqlite_fg, p.sqlite_bg),
+                                };
+                                theme::compact_tag(ui, tag, fg, bg);
+
+                                ui.label(
+                                    RichText::new(&cfg.name)
+                                        .color(p.text_primary)
+                                        .size(12.5)
+                                        .strong(),
+                                );
+
+                                if !info.database.is_empty() {
+                                    ui.label(RichText::new("/").color(p.text_muted).small());
+                                    ui.label(
+                                        RichText::new(&info.database)
+                                            .color(p.text_secondary)
+                                            .monospace()
+                                            .size(11.5),
+                                    );
+                                }
+                            });
+                        })
+                        .response;
+
+                    if let Some(ec) = env_color {
+                        let r = pill_resp.rect;
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(r.left() + 6.0, r.bottom()),
+                                Pos2::new(r.right() - 6.0, r.bottom()),
+                            ],
+                            Stroke::new(2.0_f32, ec),
+                        );
                     }
 
-                    if let Some((cfg, _info)) = &app.active_connection {
-                        if ui.add(theme::secondary_button(&p, "Desconectar")).clicked() {
-                            app.worker.send(UiCommand::Disconnect);
-                        }
+                    if theme::icon_button(
+                        ui,
+                        &p,
+                        Icon::Disconnect,
+                        p.text_secondary,
+                        "Desconectar",
+                        true,
+                    )
+                    .clicked()
+                    {
+                        app.worker.send(UiCommand::Disconnect);
+                    }
+                } else if app.connecting {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new("Conectando...")
+                            .color(p.text_secondary)
+                            .small(),
+                    );
+                } else {
+                    ui.label(RichText::new("Sin conexión").color(p.text_muted).small());
+                }
 
-                        if let Some(tab) = app.tabs.get(app.active_tab_idx) {
-                            let (tx_label, tx_fg, tx_bg) = match tab.tx_state {
-                                TxState::Idle => ("Auto-commit", p.success, p.success_bg),
-                                TxState::InTransaction => ("En TX", p.warning, p.warning_bg),
-                                TxState::FailedTransaction => ("TX fallida", p.danger, p.danger_bg),
-                            };
-                            theme::pill_badge(ui, tx_label, tx_fg, tx_bg, None);
-                        }
+                // Right: Window Controls (─, □, ×) + '+' + Search Everywhere Pill
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
 
-                        theme::pill_badge(
-                            ui,
-                            format!("● {}", cfg.name),
-                            p.text_primary,
-                            p.bg_elevated,
-                            Some(p.border),
+                    // Close button (Windows-style red #C42B1C on hover)
+                    if window_control_btn(ui, &p, WindowControl::Close, "Cerrar").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+
+                    // Maximize / Restore button
+                    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    let max_tip = if is_max { "Restaurar" } else { "Maximizar" };
+                    if window_control_btn(
+                        ui,
+                        &p,
+                        if is_max {
+                            WindowControl::Restore
+                        } else {
+                            WindowControl::Maximize
+                        },
+                        max_tip,
+                    )
+                    .clicked()
+                    {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+                    }
+
+                    // Minimize button
+                    if window_control_btn(ui, &p, WindowControl::Minimize, "Minimizar").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+
+                    // New connection ghost '+' button
+                    if theme::icon_button(
+                        ui,
+                        &p,
+                        Icon::Plus,
+                        p.text_primary,
+                        "Nueva conexión",
+                        true,
+                    )
+                    .clicked()
+                    {
+                        app.conn_form.open_new(EngineKind::Postgres);
+                    }
+
+                    ui.add_space(6.0);
+
+                    // Sleek Search Everywhere pill (210px)
+                    let pill_size = Vec2::new(210.0, 26.0);
+                    let (pill_rect, pill_resp) = ui.allocate_exact_size(pill_size, Sense::click());
+                    if ui.is_rect_visible(pill_rect) {
+                        let fill = if pill_resp.hovered() {
+                            p.bg_hover
+                        } else if app.theme_mode.is_dark() {
+                            Color32::from_rgb(38, 40, 46)
+                        } else {
+                            p.bg_input
+                        };
+                        ui.painter()
+                            .rect_filled(pill_rect, CornerRadius::same(6), fill);
+                        ui.painter().rect_stroke(
+                            pill_rect,
+                            CornerRadius::same(6),
+                            Stroke::new(
+                                1.0_f32,
+                                if pill_resp.hovered() {
+                                    p.accent
+                                } else {
+                                    p.border
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
                         );
-                    } else if app.connecting {
-                        ui.label(
-                            RichText::new("Conectando...")
-                                .color(p.text_secondary)
-                                .small(),
+
+                        let ic_rect = Rect::from_center_size(
+                            Pos2::new(pill_rect.left() + 14.0, pill_rect.center().y),
+                            Vec2::splat(13.0),
                         );
-                        ui.spinner();
-                    } else {
-                        theme::pill_badge(
-                            ui,
-                            "○ Sin conexión",
+                        icons::paint_icon(ui.painter(), ic_rect, Icon::Search, p.text_muted);
+
+                        ui.painter().text(
+                            Pos2::new(pill_rect.left() + 26.0, pill_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "Buscar en todo...",
+                            egui::FontId::proportional(12.0),
+                            p.text_secondary,
+                        );
+
+                        let kc_rect = Rect::from_min_max(
+                            Pos2::new(pill_rect.right() - 48.0, pill_rect.top() + 4.0),
+                            Pos2::new(pill_rect.right() - 6.0, pill_rect.bottom() - 4.0),
+                        );
+                        ui.painter()
+                            .rect_filled(kc_rect, CornerRadius::same(4), p.bg_elevated);
+                        ui.painter().text(
+                            kc_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "Ctrl+K",
+                            egui::FontId::monospace(10.0),
                             p.text_muted,
-                            p.bg_elevated,
-                            Some(p.border_subtle),
                         );
+                    }
+                    if pill_resp
+                        .on_hover_text("Search Everywhere (Ctrl+K)")
+                        .clicked()
+                    {
+                        app.open_command_palette();
                     }
                 });
             });
         });
+}
+
+enum WindowControl {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+fn window_control_btn(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    kind: WindowControl,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(42.0, 38.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let bg = if hovered {
+            match kind {
+                WindowControl::Close => Color32::from_rgb(196, 43, 28), // #C42B1C
+                _ => p.bg_hover,
+            }
+        } else {
+            Color32::TRANSPARENT
+        };
+        if bg != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
+        }
+
+        let fg = if hovered && matches!(kind, WindowControl::Close) {
+            Color32::WHITE
+        } else if hovered {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+
+        let c = rect.center();
+        let stroke = Stroke::new(1.25_f32, fg);
+        match kind {
+            WindowControl::Minimize => {
+                ui.painter().line_segment(
+                    [Pos2::new(c.x - 5.5, c.y), Pos2::new(c.x + 5.5, c.y)],
+                    stroke,
+                );
+            }
+            WindowControl::Maximize => {
+                let r = Rect::from_center_size(c, Vec2::splat(9.5));
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::same(1),
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            WindowControl::Restore => {
+                let back =
+                    Rect::from_center_size(Pos2::new(c.x + 1.5, c.y - 1.5), Vec2::splat(8.0));
+                let front =
+                    Rect::from_center_size(Pos2::new(c.x - 1.5, c.y + 1.5), Vec2::splat(8.0));
+                ui.painter().rect_stroke(
+                    back,
+                    CornerRadius::same(1),
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter()
+                    .rect_filled(front, CornerRadius::same(1), p.bg_panel);
+                ui.painter().rect_stroke(
+                    front,
+                    CornerRadius::same(1),
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            WindowControl::Close => {
+                let d = 4.8;
+                ui.painter().line_segment(
+                    [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+                    stroke,
+                );
+                ui.painter().line_segment(
+                    [Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)],
+                    stroke,
+                );
+            }
+        }
+    }
+    resp.on_hover_text(tooltip)
 }
