@@ -16,6 +16,14 @@ impl DbCraftApp {
     pub(crate) fn activate_tab(&mut self, idx: usize) {
         self.active_tab_idx = idx.min(self.tabs.len().saturating_sub(1));
         self.reveal_active_tab = true;
+        self.show_consoles();
+    }
+
+    /// Puts the consoles in front of the diagram, which stays open.
+    pub(crate) fn show_consoles(&mut self) {
+        if let Some(diagram) = &mut self.diagram {
+            diagram.visible = false;
+        }
     }
 
     pub(crate) fn open_new_tab(&mut self) {
@@ -34,6 +42,7 @@ impl DbCraftApp {
             tab.id = previous.id;
             forget_editor(&self.ctx, tab.id);
             self.tabs[self.active_tab_idx] = tab;
+            self.show_consoles();
         } else {
             let title = title.unwrap_or_else(|| {
                 let number = self.next_tab_number;

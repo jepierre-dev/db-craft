@@ -44,6 +44,15 @@ pub enum SaveError {
     Failed(String),
 }
 
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SaveError::ChangedOutside => f.write_str("otro programa cambió el archivo"),
+            SaveError::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// Blocking: it must run on a thread meant for it.
 pub fn run(command: FileCommand) -> FileEvent {
     match command {
@@ -98,7 +107,7 @@ fn open(path: &Path) -> Result<(String, ConsoleFile), String> {
 
 /// Writes a temporary file next to the target and renames it, so a crash or a full disk leaves
 /// either the old file or the new one, never half of it.
-fn save(path: &Path, bytes: &[u8], expected: Option<u64>) -> Result<(), SaveError> {
+pub(super) fn save(path: &Path, bytes: &[u8], expected: Option<u64>) -> Result<(), SaveError> {
     let failed = |e: std::io::Error| SaveError::Failed(e.to_string());
     // Through a link, the file it points to is the one replaced.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());

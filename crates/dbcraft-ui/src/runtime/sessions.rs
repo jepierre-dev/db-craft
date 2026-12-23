@@ -1,3 +1,5 @@
+mod schema_read;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -22,6 +24,7 @@ struct State {
     /// Operations in progress of each tab: a page may still be arriving when a query starts.
     running: HashMap<Uuid, usize>,
     closed_tabs: HashSet<Uuid>,
+    schema_reads: schema_read::SchemaReads,
 }
 
 impl State {
@@ -39,6 +42,7 @@ impl State {
         self.epoch += 1;
         self.config = None;
         self.explorer = None;
+        self.schema_reads.cancel_all();
         let running = std::mem::take(&mut self.running);
         self.tabs
             .drain()

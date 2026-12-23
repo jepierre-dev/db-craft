@@ -38,6 +38,18 @@ pub enum UiCommand {
         epoch: Epoch,
         path: ObjectPath,
     },
+    /// Reads the whole schema for a diagram.
+    ReadDiagram {
+        epoch: Epoch,
+        read_id: u64,
+    },
+    CancelDiagramRead {
+        read_id: u64,
+    },
+    SaveDiagram {
+        path: PathBuf,
+        content: String,
+    },
     ExecuteQuery {
         epoch: Epoch,
         tab_id: Uuid,

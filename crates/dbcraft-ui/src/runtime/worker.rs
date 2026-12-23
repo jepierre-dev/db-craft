@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::runtime::results;
 use crate::runtime::sessions::Sessions;
 use crate::runtime::{sql_files, AppEvent, Epoch, UiCommand};
-use crate::state::Level;
+use crate::state::{DiagramSource, Level};
 
 /// Bridges the immediate-mode egui thread with an asynchronous Tokio runtime.
 pub struct BackendWorker {
@@ -115,6 +115,29 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 path,
                 result: result.map_err(|e| e.to_string()),
             });
+        }
+        UiCommand::ReadDiagram { epoch, read_id } => {
+            let result = sessions.read_schema(epoch, read_id).await;
+            out.emit(AppEvent::DiagramRead {
+                epoch,
+                read_id,
+                result: result
+                    .map(|model| DiagramSource::from_model(&model))
+                    .map_err(|e| e.to_string()),
+            });
+        }
+        UiCommand::CancelDiagramRead { read_id } => sessions.cancel_schema_read(read_id).await,
+        UiCommand::SaveDiagram { path, content } => {
+            let display = path.display().to_string();
+            let write = move || sql_files::save(&path, content.as_bytes(), None);
+            match tokio::task::spawn_blocking(write).await {
+                Ok(Ok(())) => out.notice(Level::Success, format!("Exportado a {display}")),
+                Ok(Err(e)) => out.notice(
+                    Level::Error,
+                    format!("No se exportó nada a «{display}». {e}"),
+                ),
+                Err(e) => out.notice(Level::Error, format!("Error interno al exportar: {e}")),
+            }
         }
         UiCommand::ExecuteQuery {
             epoch,

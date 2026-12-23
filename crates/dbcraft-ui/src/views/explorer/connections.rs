@@ -6,6 +6,7 @@ use egui::{Align, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke, U
 
 use super::ExplorerAction;
 use crate::app::DbCraftApp;
+use crate::state::DiagramView;
 use crate::theme::{self, Palette};
 use crate::views::engine_tag;
 
@@ -151,6 +152,8 @@ fn context_menu(
             true,
             ExplorerAction::NewConsole,
         );
+        let action = ExplorerAction::ShowDiagram(DiagramView::All);
+        item(ui, "Ver diagrama".into(), true, action);
     } else {
         let action = ExplorerAction::Connect(cfg.clone());
         item(ui, "Conectar".into(), app.connecting.is_none(), action);

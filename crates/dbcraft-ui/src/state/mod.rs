@@ -1,6 +1,7 @@
 pub mod autosave;
 pub mod confirm;
 pub mod connection_form;
+pub mod diagram;
 pub mod discard_prompt;
 pub mod find;
 pub mod grid;
@@ -16,6 +17,10 @@ pub mod text_edit;
 
 pub use confirm::{Confirmation, ConfirmedAction};
 pub use connection_form::{ConnectionForm, FormField};
+pub use diagram::{
+    Camera, DiagramSource, DiagramState, DiagramView, Drag, LeftOut, TableKey, MANY_TABLES,
+    MAX_LEVELS,
+};
 pub use discard_prompt::{CopyState, DiscardPrompt};
 pub use find::FindBar;
 pub use message::{Level, MessageLog};

@@ -54,6 +54,12 @@ pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if app.diagram.as_ref().is_some_and(|d| d.visible) {
+                        let help =
+                            "Rueda: mover · Ctrl + rueda: zoom · «?» en un tipo: admite NULL";
+                        ui.label(RichText::new(help).color(p.text_muted).small());
+                        return;
+                    }
                     let Some(tab) = app.active_tab() else {
                         return;
                     };
