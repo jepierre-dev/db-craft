@@ -111,7 +111,7 @@ fn enums(editing: &mut Editing, ui: &mut Ui, p: &Palette, changes: &mut Changes)
                         enabled: true,
                     }
                     .show(ui, p, editing, changes);
-                    if ui.add(theme::danger_button(p, "Eliminar", true)).clicked() {
+                    if theme::clicked_once(&ui.add(theme::danger_button(p, "Eliminar", true))) {
                         changes.edits.push(Edit::DropEnum(enum_type.id.clone()));
                     }
                 });

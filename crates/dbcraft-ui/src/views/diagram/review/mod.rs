@@ -104,7 +104,7 @@ fn script_buttons(review: &Review, ui: &mut Ui, p: &Palette) -> Option<Request> 
         ui.ctx().copy_text(script_text(plan));
     }
     let save = ui.add(theme::secondary_button(p, "Guardar script"));
-    save.clicked().then_some(Request::SaveScript)
+    theme::clicked_once(&save).then_some(Request::SaveScript)
 }
 
 fn running(applying: &Applying, ui: &mut Ui, p: &Palette) -> Option<Request> {
@@ -118,7 +118,8 @@ fn running(applying: &Applying, ui: &mut Ui, p: &Palette) -> Option<Request> {
     };
     ui.label(RichText::new(text).color(p.text_secondary).size(12.5));
     ui.spinner();
-    stop.clicked().then_some(Request::InterruptDesign)
+    // It takes the place of the button to apply, where a double click ends.
+    theme::clicked_once(&stop).then_some(Request::InterruptDesign)
 }
 
 fn apply_button(
@@ -142,5 +143,5 @@ fn apply_button(
         };
         ui.label(RichText::new(text).color(p.danger).size(12.0));
     }
-    apply.clicked().then_some(Request::ApplyDesign)
+    theme::clicked_once(&apply).then_some(Request::ApplyDesign)
 }

@@ -30,7 +30,7 @@ pub fn render(ui: &mut Ui, p: &Palette, done: &Outcome, target: &Target) -> Opti
             list(ui, p, "Notas", &done.notes, p.text_primary);
             ui.add_space(16.0);
             let button = theme::primary_button(p, "Volver al diagrama");
-            back = ui.add(button).clicked();
+            back = theme::clicked_once(&ui.add(button));
         });
     back.then_some(Request::CloseReview)
 }
@@ -53,7 +53,7 @@ pub fn failure(ui: &mut Ui, p: &Palette, failure: &Failure) -> Option<Request> {
         let button = theme::primary_button(p, "Volver a leer la base con mis cambios");
         let tip = "Pone tus cambios sobre la base como está ahora. Tendrás que revisar el plan \
                    de nuevo.";
-        if ui.add(button).on_hover_text(tip).clicked() {
+        if theme::clicked_once(&ui.add(button).on_hover_text(tip)) {
             request = Some(Request::RefreshKeeping);
         }
     }

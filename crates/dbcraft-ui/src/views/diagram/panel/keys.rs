@@ -123,7 +123,7 @@ fn constraint_name(
             enabled: true,
         }
         .show(ui, p, editing, changes);
-        if ui.add(theme::danger_button(p, "Eliminar", true)).clicked() {
+        if theme::clicked_once(&ui.add(theme::danger_button(p, "Eliminar", true))) {
             changes
                 .edits
                 .push(Edit::DropConstraint(constraint.id.clone()));
@@ -333,7 +333,7 @@ fn indexes(editing: &mut Editing, ui: &mut Ui, p: &Palette, table: &Table, chang
                     enabled: index.native.is_none(),
                 }
                 .show(ui, p, editing, changes);
-                if ui.add(theme::danger_button(p, "Eliminar", true)).clicked() {
+                if theme::clicked_once(&ui.add(theme::danger_button(p, "Eliminar", true))) {
                     changes.edits.push(Edit::DropIndex(index.id.clone()));
                 }
             });

@@ -23,12 +23,8 @@ impl DbCraftApp {
             return;
         };
         let (name, id) = (database_label(active).to_string(), active.config.id);
-        let open = self.diagram.as_mut().filter(|diagram| {
-            let same = diagram.connection == Some(id) && diagram.error.is_none();
-            // A read brings the whole database, whatever the view.
-            same && (diagram.view == view || diagram.reading.is_some())
-        });
-        if let Some(diagram) = open {
+        let is_open = self.has_open_diagram(&view);
+        if let Some(diagram) = self.diagram.as_mut().filter(|_| is_open) {
             diagram.visible = true;
             if diagram.view != view {
                 self.set_diagram_view(view);
@@ -40,6 +36,17 @@ impl DbCraftApp {
         self.close_diagram();
         self.diagram = Some(diagram);
         self.refresh_diagram();
+    }
+
+    /// Whether showing that part of the active connection is only going to what is already open.
+    pub(crate) fn has_open_diagram(&self, view: &DiagramView) -> bool {
+        let active = self.active_connection.as_ref().map(|c| c.config.id);
+        self.diagram.as_ref().is_some_and(|diagram| {
+            let same = diagram.connection.is_some() && diagram.connection == active;
+            // A read brings the whole database, whatever the view.
+            let has_view = diagram.view == *view || diagram.reading.is_some();
+            same && diagram.error.is_none() && has_view
+        })
     }
 
     pub(crate) fn show_sample_diagram(&mut self, ctx: &egui::Context) {

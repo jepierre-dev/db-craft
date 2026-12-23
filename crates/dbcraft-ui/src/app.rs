@@ -7,6 +7,8 @@ mod design_exit;
 #[cfg(test)]
 mod design_flow_tests;
 #[cfg(test)]
+mod design_held_tests;
+#[cfg(test)]
 mod diagram_flow_tests;
 mod diagrams;
 mod discard;

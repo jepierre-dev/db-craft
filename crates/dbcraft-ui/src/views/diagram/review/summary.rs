@@ -98,7 +98,9 @@ pub fn losses(
                     continue;
                 }
                 let mut accepted = review.accepted.contains(&loss.object);
-                if theme::checkbox(ui, p, &mut accepted, &text).changed() {
+                let check = theme::checkbox(ui, p, &mut accepted, &text);
+                // A double click does not accept a loss and take it back.
+                if theme::clicked_once(&check) {
                     match accepted {
                         true => review.accepted.insert(loss.object.clone()),
                         false => review.accepted.remove(&loss.object),

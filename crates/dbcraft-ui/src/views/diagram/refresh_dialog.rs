@@ -58,10 +58,8 @@ pub fn render_refresh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
             ui.add_space(16.0);
             theme::button_row(ui, |ui| {
                 if has_conflicts {
-                    if ui
-                        .add(theme::secondary_button(&p, "Guardar script"))
-                        .clicked()
-                    {
+                    let save = theme::secondary_button(&p, "Guardar script");
+                    if theme::clicked_once(&ui.add(save)) {
                         choice = Some(Choice::SaveScript);
                     }
                 } else {
@@ -69,12 +67,12 @@ pub fn render_refresh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     if ui.memory(|m| m.focused().is_none()) {
                         keep.request_focus();
                     }
-                    if keep.clicked() {
+                    if theme::clicked_once(&keep) {
                         choice = Some(Choice::Keep);
                     }
                 }
                 let discard = theme::danger_button(&p, "Descartar y actualizar", true);
-                if ui.add(discard).clicked() {
+                if theme::clicked_once(&ui.add(discard)) {
                     choice = Some(Choice::Discard);
                 }
                 let label = match has_conflicts {
@@ -85,12 +83,12 @@ pub fn render_refresh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                 if has_conflicts && ui.memory(|m| m.focused().is_none()) {
                     cancel.request_focus();
                 }
-                if cancel.clicked() {
+                if theme::clicked_once(&cancel) {
                     choice = Some(Choice::Cancel);
                 }
             });
         });
-    if modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if theme::dismissed(&modal) || ctx.input(|i| i.key_pressed(Key::Escape)) {
         choice = Some(Choice::Cancel);
     }
     match choice {

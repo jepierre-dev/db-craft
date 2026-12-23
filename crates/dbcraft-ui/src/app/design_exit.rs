@@ -9,6 +9,11 @@ use crate::state::{Confirmation, ConfirmedAction, DiagramView, ScriptCopy};
 impl DbCraftApp {
     /// Opens a diagram, or the example, asking first if the one open would lose something.
     pub(crate) fn request_diagram(&mut self, ctx: &egui::Context, view: Option<DiagramView>) {
+        if let Some(view) = view.as_ref().filter(|view| self.has_open_diagram(view)) {
+            // Nothing is lost by going back to it.
+            self.show_diagram(ctx, view.clone());
+            return;
+        }
         let action = ConfirmedAction::ReplaceDiagram(view);
         self.leave_design("¿Abrir otro diagrama?", "Abrir otro", action, ctx);
     }

@@ -40,7 +40,7 @@ pub fn header(
         let button = ui
             .add(theme::danger_button(p, "Eliminar", true))
             .on_hover_text("Marca la tabla para eliminarla. Nada se borra hasta aplicar.");
-        if button.clicked() {
+        if theme::clicked_once(&button) {
             changes.edits.push(Edit::DropTable(table.id.clone()));
         }
     });

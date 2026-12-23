@@ -69,17 +69,15 @@ fn actions(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Reque
     let is_free = editing.applying.is_none();
     let mut request = None;
     if is_reviewing {
-        if ui
-            .add_enabled(is_free, theme::secondary_button(p, "Volver al diagrama"))
-            .clicked()
-        {
+        let back = theme::secondary_button(p, "Volver al diagrama");
+        if theme::clicked_once(&ui.add_enabled(is_free, back)) {
             request = Some(Request::CloseReview);
         }
     } else {
         let review = ui
             .add_enabled(has_changes, theme::primary_button(p, "Revisar cambios"))
             .on_hover_text("Muestra el SQL y sus riesgos. No aplica nada todavía. (Ctrl+Intro)");
-        if review.clicked() {
+        if theme::clicked_once(&review) {
             diagram.start_review();
         }
     }
@@ -91,10 +89,8 @@ fn actions(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Reque
     } else {
         ("Dejar de editar", "Vuelve al diagrama de solo lectura")
     };
-    if theme::ghost_button(ui, p, label, None, is_free)
-        .on_hover_text(tip)
-        .clicked()
-    {
+    let leave = theme::ghost_button(ui, p, label, None, is_free).on_hover_text(tip);
+    if theme::clicked_once(&leave) {
         request = Some(Request::StopEditing);
     }
     if problems > 0 {

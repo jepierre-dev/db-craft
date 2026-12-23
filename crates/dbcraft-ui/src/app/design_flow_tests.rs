@@ -14,7 +14,7 @@ use super::tests::{Harness, TempDir};
 use crate::runtime::{DesignCommand, UiCommand};
 use crate::state::{DiagramView, Editing, Failure, Level, Review};
 
-const APPLY: &str = "Aplicar a la base";
+pub(super) const APPLY: &str = "Aplicar a la base";
 
 /// Everything written on the screen in the next frame.
 fn screen(h: &mut Harness) -> String {
@@ -35,16 +35,16 @@ fn screen(h: &mut Harness) -> String {
     text
 }
 
-fn editing(h: &Harness) -> &Editing {
+pub(super) fn editing(h: &Harness) -> &Editing {
     let diagram = h.app.diagram.as_ref().unwrap();
     diagram.editing.as_ref().unwrap()
 }
 
-fn review(h: &Harness) -> &Review {
+pub(super) fn review(h: &Harness) -> &Review {
     editing(h).review.as_ref().unwrap()
 }
 
-fn open_diagram(h: &mut Harness, view: DiagramView) {
+pub(super) fn open_diagram(h: &mut Harness, view: DiagramView) {
     let ctx = h.ctx.clone();
     h.app.show_diagram(&ctx, view);
     wait_for_diagram(h);
@@ -54,7 +54,7 @@ fn open_diagram(h: &mut Harness, view: DiagramView) {
     });
 }
 
-fn column(h: &Harness, table: &str, name: &str) -> ObjectId {
+pub(super) fn column(h: &Harness, table: &str, name: &str) -> ObjectId {
     let source = h.app.diagram.as_ref().unwrap().source.clone().unwrap();
     let model = source.model.as_ref().unwrap();
     let table = model.tables.iter().find(|t| t.name.name == table).unwrap();
@@ -62,7 +62,7 @@ fn column(h: &Harness, table: &str, name: &str) -> ObjectId {
 }
 
 /// Leaves the plan of dropping a column in view, counted and accepted.
-fn plan(h: &mut Harness, view: DiagramView) {
+pub(super) fn plan(h: &mut Harness, view: DiagramView) {
     open_diagram(h, view);
     h.app.start_design();
     let drop = Edit::DropColumn(column(h, "items", "name"));
@@ -81,7 +81,7 @@ fn plan(h: &mut Harness, view: DiagramView) {
     review.accepted.insert(loss.object);
 }
 
-fn end_of_apply(h: &mut Harness) {
+pub(super) fn end_of_apply(h: &mut Harness) {
     h.wait_for("aplicar", |app| {
         let editing = app.diagram.as_ref().unwrap().editing.as_ref().unwrap();
         editing.applying.is_none()
@@ -97,7 +97,7 @@ fn apply(h: &mut Harness) -> Option<Failure> {
     review.and_then(|r| r.failure.clone())
 }
 
-fn file(dir: &TempDir) -> (Harness, ConnectionConfig) {
+pub(super) fn file(dir: &TempDir) -> (Harness, ConnectionConfig) {
     let mut h = Harness::in_memory();
     let path = dir.0.join("datos.db");
     let config = ConnectionConfig::sqlite_file("f", path.to_string_lossy());
