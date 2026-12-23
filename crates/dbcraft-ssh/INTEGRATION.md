@@ -14,41 +14,46 @@
 - `dbcraft-storage`: guarda los ajustes en `connections.ssh_config`, los secretos en el almacén
   del sistema y los servidores aceptados en `ssh_host_keys`.
 
-## Lo que necesita la interfaz
+## La interfaz
 
-`main.rs` ya registra los túneles. Falta el formulario y las preguntas al usuario.
+- `state/ssh_form.rs` y `connection_modal/ssh_fields.rs`: apartado «Túnel SSH» del formulario. Un
+  secreto vacío conserva el guardado; al cambiar de método se borra el del anterior.
+- `state/ssh_prompt.rs`, `app/ssh.rs` y `views/ssh_dialog.rs`: preguntas y avisos.
+- `runtime/host_keys.rs`: guarda y olvida huellas fuera del hilo de la interfaz.
 
-**Formulario.** `ConnectionForm.ssh` ya conserva los ajustes al editar. Hay que rellenar
-`ConnectionConfig.ssh` y, si el usuario escribe un secreto, `ssh_secret`. Vacío o `None` conserva
-el guardado. Al cambiar de método se borra el secreto del anterior. `SshConfig::validate()`
-explica qué falta. Con el agente no hay secreto que pedir.
-
-**Errores.** Llegan como `DbError::Ssh(SshError)` y su texto ya se puede enseñar:
-
-| Error | Qué hacer |
+| Error | Qué hace |
 |---|---|
-| `UnknownHost` | Enseñar la huella y preguntar. Si acepta, `trust` y volver a conectar |
-| `HostKeyChanged` | Solo informar, sin botón para continuar |
-| `HostKeyRevoked` | Solo informar, sin botón para continuar |
-| `PassphraseRequired`, `WrongPassphrase` | Pedir la frase |
-| El resto | Mostrar el texto |
+| `UnknownHost` | Enseña la huella y pregunta. Si se acepta, la guarda y vuelve a intentarlo |
+| `HostKeyChanged`, `HostKeyRevoked` | Solo informa, sin forma de continuar |
+| `PassphraseRequired`, `WrongPassphrase` | Pide la frase. Se guarda si la conexión funciona |
+| El resto | Muestra el texto y en qué tramo falló |
 
-**Confianza.** `AppStore::host_keys()` devuelve un `SshHostKeys` que se puede enviar a otro hilo.
-`trust(host, port, huella)` falla si ya hay otra. `forget(host, port)` olvida un servidor cuya
-clave cambió por un motivo legítimo: debe ser una acción aparte, nunca un botón del aviso. Los
-dos leen el disco: fuera del hilo de la interfaz. DB Craft nunca escribe en `known_hosts`; si la
-huella antigua está ahí, tiene que borrarla el usuario.
+Reglas que no se pueden perder:
+
+- Enter nunca acepta una huella. Sirven el ratón y la barra espaciadora, pasados 0,6 s, y nunca
+  una tecla mantenida desde antes.
+- Mientras una pregunta puede resolver el problema no se muestra ningún error: solo al cancelar.
+- Olvidar una huella es una acción aparte, en el formulario y con confirmación. DB Craft nunca
+  escribe en `known_hosts`: si la huella antigua está ahí, la borra el usuario.
+- Tras un corte no se repite ninguna consulta. La conexión figura como perdida hasta que otra
+  acción llegue a la base; esa acción abre un túnel nuevo.
+- Para comparar destinos se usa `ConnectionConfig::same_destination`: el mismo `localhost` a
+  través de otro servidor SSH es otra base.
 
 ## Límites
 
 - A través del túnel no se admiten `target_session_attrs` ni los sockets Unix.
 - `localhost` es el propio servidor SSH, y ahí vale la regla de TLS de las conexiones locales.
+- Un corte sin actividad no se nota hasta la siguiente acción.
 - Un segundo factor (clave y además contraseña) se explica, pero no se admite.
 
 ## Pruebas
 
 - `cargo test -p dbcraft-ssh`: contra un servidor SSH dentro de la propia prueba.
-- `--test postgres_live -- --ignored`: las pruebas de `dbcraft-postgres/tests/live.rs`, sin
-  cambios, a través de un túnel. Necesita `DBCRAFT_TEST_PG_URL`.
+- `--test postgres_live -- --ignored`, y lo mismo con `postgres_migration`, `postgres_schema`,
+  `postgres_schema_cache` y `postgres_schema_race`: las pruebas de `dbcraft-postgres`, sin cambios,
+  a través de un túnel. Necesitan `DBCRAFT_TEST_PG_URL` y van de una en una, porque comparten base.
+- `cargo test -p dbcraft-ui ssh -- --include-ignored`: la aplicación entera contra un servidor SSH
+  dentro de la prueba.
 - `--test openssh -- --ignored`: contra un OpenSSH real. `tests/openssh/server.sh` explica cómo
   prepararlo en un contenedor desechable.
