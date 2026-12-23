@@ -14,6 +14,8 @@ pub struct Arranged {
     pub keys: Vec<TableKey>,
     /// The tables stay where they were, so the camera should too.
     pub in_place: bool,
+    /// Tables that cover each other and nobody may move but the user.
+    pub covered: Vec<(usize, usize)>,
 }
 
 /// What the new drawing starts from.
@@ -21,7 +23,12 @@ pub enum Start {
     /// Automatic layout, except for these tables.
     Fresh(Vec<(TableKey, Point)>),
     /// The drawing in view, which only changes where the database did.
-    InPlace(Box<DiagramScene>, Vec<TableKey>),
+    InPlace {
+        scene: Box<DiagramScene>,
+        keys: Vec<TableKey>,
+        /// Tables that stay where they are no matter what.
+        by_hand: Vec<TableKey>,
+    },
 }
 
 /// Arranges some tables on another thread, which wakes up the UI at the end even if it panics.
@@ -50,20 +57,30 @@ fn arrange(source: &DiagramSource, tables: &[usize], start: Start) -> Arranged {
         graph.tables.iter_mut().for_each(|t| t.schema.clear());
     }
     let keys: Vec<TableKey> = tables.iter().map(|&i| source.keys[i].clone()).collect();
-    let in_place = matches!(start, Start::InPlace(..));
-    let scene = match start {
+    let in_place = matches!(start, Start::InPlace { .. });
+    let (scene, covered) = match start {
         Start::Fresh(saved) => {
             let (known, corners): (Vec<_>, Vec<_>) = saved.into_iter().unzip();
             let found = match_tables(&known, &keys);
             let corners: Vec<_> = found.into_iter().map(|i| Some(corners[i?])).collect();
-            DiagramScene::build_at(graph, &corners)
+            (DiagramScene::build_at(graph, &corners), Vec::new())
         }
-        Start::InPlace(scene, old) => scene.updated(graph, &match_tables(&old, &keys)),
+        Start::InPlace {
+            scene,
+            keys: old,
+            by_hand,
+        } => {
+            let by_hand = match_tables(&by_hand, &keys);
+            let by_hand: Vec<bool> = by_hand.iter().map(Option::is_some).collect();
+            let updated = scene.updated(graph, &match_tables(&old, &keys), &by_hand);
+            (updated.scene, updated.covered)
+        }
     };
     Arranged {
         scene,
         keys,
         in_place,
+        covered,
     }
 }
 

@@ -8,6 +8,7 @@ use crate::graph::DiagramGraph;
 use crate::layout::{layout, Layout, TABLE_GAP};
 use crate::scene::{pieces, DiagramScene, CELL};
 use crate::spatial::GridIndex;
+use crate::spread::spread;
 use crate::{metrics, route};
 
 /// Room for the lines between a new table and the one it is placed next to.
@@ -16,6 +17,13 @@ const SIDE_GAP: f32 = 96.0;
 const ROWS: i32 = 12;
 const COLUMNS: i32 = 6;
 const MIN_ROW: f32 = 1_600.0;
+
+/// A drawing brought up to date.
+pub struct Updated {
+    pub scene: DiagramScene,
+    /// Pairs of tables where one has grown over the other and both were placed by hand.
+    pub covered: Vec<(usize, usize)>,
+}
 
 impl DiagramScene {
     /// Automatic layout, except for the tables with a position of their own.
@@ -57,21 +65,35 @@ impl DiagramScene {
 
     /// The same diagram with another version of its graph. `previous` says which table of this
     /// scene each new one was, if any: those stay where they are, and the others go to free room
-    /// next to what they are related to.
-    pub fn updated(&self, graph: DiagramGraph, previous: &[Option<usize>]) -> Self {
+    /// next to what they are related to. If one has grown over another, whichever is not in
+    /// `by_hand` makes room.
+    pub fn updated(
+        &self,
+        graph: DiagramGraph,
+        previous: &[Option<usize>],
+        by_hand: &[bool],
+    ) -> Updated {
         if previous.iter().all(Option::is_none) {
-            return Self::build(graph);
+            return Updated {
+                scene: Self::build(graph),
+                covered: Vec::new(),
+            };
         }
+        let before: Vec<Option<Rect>> = previous
+            .iter()
+            .map(|old| Some(self.table_rects()[(*old)?]))
+            .collect();
         let mut tables: Vec<Option<Rect>> = graph
             .tables
             .iter()
-            .zip(previous)
+            .zip(&before)
             .map(|(table, old)| {
-                let corner = self.table_rects()[(*old)?].min;
+                let corner = (*old)?.min;
                 let (width, height) = metrics::table_size(table);
                 Some(Rect::new(corner.x, corner.y, width, height))
             })
             .collect();
+        let covered = spread(&before, &mut tables, by_hand);
         let kept = self.kept_routes(&graph, previous, &tables);
 
         let mut room = Room::default();
@@ -104,7 +126,10 @@ impl DiagramScene {
             })
         });
         let routes = routes.collect();
-        Self::from_layout(graph, Layout { tables, routes })
+        Updated {
+            scene: Self::from_layout(graph, Layout { tables, routes }),
+            covered,
+        }
     }
 
     /// Lines that are still right: same tables, and both ends at the same column.

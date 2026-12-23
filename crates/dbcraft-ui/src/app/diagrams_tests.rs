@@ -190,3 +190,25 @@ fn hiding_the_minimap_is_remembered() {
     app.show_sample_diagram(&ctx);
     assert!(!app.diagram.as_ref().unwrap().minimap);
 }
+
+#[test]
+fn a_table_that_grows_respects_what_was_placed_by_hand_and_tells_if_it_cannot() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    let rects = arranged(&mut app).scene.as_ref().unwrap().table_rects();
+    let below = Point::new(rects[0].min.x, rects[0].max.y + 10.0);
+    let first = rects[0].min;
+    move_table(&mut app, 0, first);
+    move_table(&mut app, 1, below);
+
+    let mut source = database();
+    let columns = source.graph.tables[0].columns.clone();
+    source.graph.tables[0].columns.extend(columns);
+    app.refresh_diagram();
+    answer(&mut app, 1, source);
+    assert_eq!(corner(&mut app, 0), first);
+    assert_eq!(corner(&mut app, 1), below);
+    let warning = app.diagram.as_ref().unwrap().warning.as_ref().unwrap();
+    assert!(warning.contains(&database().keys[1].name), "{warning}");
+}

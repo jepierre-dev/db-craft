@@ -54,6 +54,10 @@ pub struct DiagramState {
     pub scene: Option<DiagramScene>,
     /// One per table of the scene.
     keys: Vec<TableKey>,
+    /// Tables that the user has placed in this view.
+    by_hand: Vec<TableKey>,
+    /// Something about the last drawing that the user should know.
+    pub warning: Option<String>,
     pending: Option<Receiver<Arranged>>,
     wake: Wake,
 
@@ -89,6 +93,8 @@ impl DiagramState {
             left_out: LeftOut::default(),
             scene: None,
             keys: Vec::new(),
+            by_hand: Vec::new(),
+            warning: None,
             pending: None,
             wake,
             camera: Camera {
@@ -144,6 +150,7 @@ impl DiagramState {
     /// Draws the view with the automatic layout, except for the tables in `saved`. With too many
     /// tables it asks first, unless `any_size`.
     pub fn draw(&mut self, saved: Vec<(TableKey, Point)>, any_size: bool) {
+        self.by_hand = saved.iter().map(|(key, _)| key.clone()).collect();
         let count = self.view_tables().len();
         self.too_many = (count > MANY_TABLES && !any_size).then_some(count);
         if self.too_many.is_some() {
@@ -156,10 +163,24 @@ impl DiagramState {
         self.arrange(Start::Fresh(saved));
     }
 
-    /// Brings the drawing up to date without moving what was already there.
+    /// The user has put this table where it is.
+    pub fn placed_by_hand(&mut self, table: usize) {
+        if let Some(key) = self.keys.get(table) {
+            if !self.by_hand.contains(key) {
+                self.by_hand.push(key.clone());
+            }
+        }
+    }
+
+    /// Brings the drawing up to date. What was already there only moves if something has grown
+    /// over it.
     pub fn draw_in_place(&mut self) {
         if let Some(scene) = &self.scene {
-            let start = Start::InPlace(Box::new(scene.clone()), self.keys.clone());
+            let start = Start::InPlace {
+                scene: Box::new(scene.clone()),
+                keys: self.keys.clone(),
+                by_hand: self.by_hand.clone(),
+            };
             self.arrange(start);
         }
     }
@@ -212,6 +233,7 @@ impl DiagramState {
             _ => None,
         };
         self.menu_table = None;
+        self.warning = covered_text(&arranged);
         self.keys = arranged.keys;
         self.scene = Some(arranged.scene);
         self.fit_pending |= !arranged.in_place;
@@ -258,6 +280,21 @@ impl DiagramState {
         let center = Point::new(rect.center().x, rect.center().y.min(rect.min.y + half));
         self.fly_to(Camera::centered(center, zoom, size), now);
     }
+}
+
+fn covered_text(arranged: &Arranged) -> Option<String> {
+    let name = |table: usize| &arranged.keys[table].name;
+    let (a, b) = arranged.covered.first()?;
+    let more = match arranged.covered.len() - 1 {
+        0 => String::new(),
+        1 => " Hay otro caso igual.".to_string(),
+        n => format!(" Hay otros {n} casos iguales."),
+    };
+    Some(format!(
+        "Al crecer, «{}» y «{}» se tapan. No se han movido porque las colocaste a mano.{more}",
+        name(*a),
+        name(*b)
+    ))
 }
 
 #[cfg(test)]

@@ -169,9 +169,10 @@ impl DbCraftApp {
     }
 
     pub(crate) fn save_diagram_position(&mut self, table: usize) {
-        let Some(diagram) = &self.diagram else {
+        let Some(diagram) = &mut self.diagram else {
             return;
         };
+        diagram.placed_by_hand(table);
         let (Some(key), Some(scene)) = (diagram.key(table), &diagram.scene) else {
             return;
         };

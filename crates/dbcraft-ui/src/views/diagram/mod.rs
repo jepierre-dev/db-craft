@@ -12,7 +12,7 @@ mod toolbar;
 mod view_bar;
 
 use crate::app::DbCraftApp;
-use crate::state::{DiagramState, DiagramView};
+use crate::state::{DiagramState, DiagramView, Level};
 use crate::theme::{self, Palette};
 
 /// Height of the two bars over the canvas.
@@ -61,7 +61,11 @@ pub fn render_diagram_view(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette)
     let Some(diagram) = visible_diagram(app) else {
         return;
     };
-    match render(diagram, ui, p, can_refresh) {
+    let request = render(diagram, ui, p, can_refresh);
+    if let Some(warning) = diagram.warning.take() {
+        app.messages.notify(Level::Warning, warning);
+    }
+    match request {
         Some(Request::SetView(view)) => app.set_diagram_view(view),
         Some(Request::DrawAll) => app.draw_diagram(true),
         Some(Request::Rearrange) => app.rearrange_diagram(),

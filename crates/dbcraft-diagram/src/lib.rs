@@ -11,6 +11,7 @@ mod route;
 pub mod sample;
 mod scene;
 mod spatial;
+mod spread;
 mod subset;
 mod update;
 
@@ -20,3 +21,4 @@ pub use graph::{Column, DiagramGraph, Relation, Table};
 pub use layout::{layout, Layout};
 pub use scene::DiagramScene;
 pub use spatial::GridIndex;
+pub use update::Updated;
