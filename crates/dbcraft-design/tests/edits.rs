@@ -85,8 +85,8 @@ fn the_sequence_of_a_serial_goes_away_with_its_table_or_its_column() {
     let mut design = with_sequence();
     let other = design.current().tables.iter();
     let other = other.flat_map(|t| &t.columns);
-    let other = other.filter(|c| c.name != "id").map(|c| c.id.clone());
-    let other = other.last().unwrap();
+    let mut other = other.filter(|c| c.name != "id").map(|c| c.id.clone());
+    let other = other.next_back().unwrap();
     design.apply(&Edit::DropColumn(other)).unwrap();
     assert_eq!(sequences(&design).len(), 3);
 }
