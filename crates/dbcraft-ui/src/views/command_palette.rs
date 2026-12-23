@@ -4,7 +4,7 @@ use egui::{Color32, CornerRadius, FontId, Key, Modifiers, Pos2, RichText, Sense,
 use crate::app::DbCraftApp;
 use crate::state::BottomTab;
 use crate::theme::{self, icons, Icon, Palette};
-use crate::views::engine_tag;
+use crate::views::{diagram, engine_tag};
 
 const MAX_TABLES: usize = 30;
 
@@ -17,6 +17,7 @@ enum PaletteAction {
     Explain,
     Refresh,
     History,
+    SampleDiagram,
     ToggleTheme,
 }
 
@@ -136,7 +137,16 @@ pub fn render_command_palette(app: &mut DbCraftApp, ctx: &egui::Context) {
         Some(PaletteAction::NewTab) => app.open_new_tab(),
         Some(PaletteAction::Explain) => app.explain_active_tab(),
         Some(PaletteAction::Refresh) => app.refresh_schema(),
-        Some(PaletteAction::History) => app.bottom_tab = BottomTab::History,
+        Some(PaletteAction::History) => {
+            app.bottom_tab = BottomTab::History;
+            app.show_consoles();
+        }
+        Some(PaletteAction::SampleDiagram) => diagram::open_diagram(
+            app,
+            ctx,
+            "Diagrama de ejemplo",
+            dbcraft_diagram::sample::workshop(),
+        ),
         Some(PaletteAction::ToggleTheme) => app.toggle_theme(ctx),
         None => {}
     }
@@ -207,6 +217,12 @@ fn matching_entries(app: &DbCraftApp, p: &Palette) -> Vec<Entry> {
         ),
         ("Refrescar esquema", "F5", PaletteAction::Refresh, connected),
         ("Ver historial", "", PaletteAction::History, true),
+        (
+            "Abrir diagrama de ejemplo",
+            "",
+            PaletteAction::SampleDiagram,
+            true,
+        ),
         (
             "Cambiar entre tema claro y oscuro",
             "",

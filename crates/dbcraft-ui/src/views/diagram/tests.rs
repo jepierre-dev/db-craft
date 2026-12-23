@@ -1,0 +1,214 @@
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use dbcraft_diagram::{sample, Point};
+use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, RawInput, Vec2};
+
+use super::*;
+use crate::state::Camera;
+use crate::theme::ThemeMode;
+
+/// The view in a window without a screen.
+struct Window {
+    ctx: egui::Context,
+    diagram: DiagramState,
+    size: Vec2,
+    time: f64,
+}
+
+impl Window {
+    fn new(graph: DiagramGraph, size: Vec2) -> Self {
+        let ctx = egui::Context::default();
+        theme::fonts::install_fonts(&ctx);
+        theme::apply_theme(&ctx, ThemeMode::Dark);
+        let (sender, receiver) = mpsc::channel();
+        let diagram = DiagramState::open("Prueba", graph, move || {
+            let _ = sender.send(());
+        });
+        receiver.recv().unwrap();
+        let mut window = Self {
+            ctx,
+            diagram,
+            size,
+            time: 0.0,
+        };
+        for _ in 0..3 {
+            window.frame(Vec::new());
+        }
+        window
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+        self.time += 1.0 / 60.0;
+        let input = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)),
+            time: Some(self.time),
+            events,
+            ..RawInput::default()
+        };
+        let p = Palette::dark();
+        self.ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new())
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    render(&mut self.diagram, ui, &p);
+                });
+        })
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![Event::PointerMoved(from)]);
+        self.frame(vec![button(from, true)]);
+        self.frame(vec![Event::PointerMoved(from.lerp(to, 0.5))]);
+        self.frame(vec![Event::PointerMoved(to)]);
+        self.frame(vec![button(to, false)]);
+    }
+
+    fn table(&self, index: usize) -> dbcraft_diagram::Rect {
+        self.diagram.scene.as_ref().unwrap().table_rects()[index]
+    }
+
+    /// Screen position of a point of the diagram. The canvas goes down to the bottom.
+    fn screen(&self, point: Point) -> Pos2 {
+        let camera = self.diagram.camera;
+        let bar = self.size.y - self.canvas_height();
+        pos2(
+            (point.x - camera.origin.x) * camera.zoom,
+            (point.y - camera.origin.y) * camera.zoom + bar,
+        )
+    }
+
+    fn canvas_height(&self) -> f32 {
+        // The bar has a fixed height: a 26-point button, its margins and a line.
+        self.size.y - 35.0
+    }
+}
+
+#[test]
+fn an_idle_diagram_does_not_repaint() {
+    let mut window = Window::new(sample::workshop(), vec2(1_200.0, 800.0));
+    let mut delay = Duration::ZERO;
+    for _ in 0..5 {
+        let output = window.frame(Vec::new());
+        delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    }
+    assert_eq!(delay, Duration::MAX);
+}
+
+#[test]
+fn dragging_a_table_moves_only_that_table() {
+    let mut window = Window::new(sample::workshop(), vec2(1_200.0, 800.0));
+    let (before, other) = (window.table(0), window.table(1));
+    let camera = window.diagram.camera;
+    let from = window.screen(before.center());
+    window.drag(from, from + vec2(60.0, 40.0));
+    let after = window.table(0);
+    assert!((after.min.x - before.min.x - 60.0 / camera.zoom).abs() < 0.5);
+    assert!((after.min.y - before.min.y - 40.0 / camera.zoom).abs() < 0.5);
+    assert_eq!(window.table(1), other);
+    assert_eq!(window.diagram.camera, camera);
+}
+
+#[test]
+fn dragging_the_background_moves_the_view() {
+    let mut window = Window::new(sample::workshop(), vec2(1_200.0, 800.0));
+    let (table, camera) = (window.table(0), window.diagram.camera);
+    let corner = window.screen(window.diagram.scene.as_ref().unwrap().bounds().min);
+    window.drag(corner + vec2(1.0, -8.0), corner + vec2(-50.0, -8.0));
+    assert_eq!(window.table(0), table);
+    assert!(window.diagram.camera.origin.x > camera.origin.x + 40.0);
+}
+
+#[test]
+fn clicking_selects_and_clicking_outside_clears() {
+    let mut window = Window::new(sample::workshop(), vec2(1_200.0, 800.0));
+    let on_table = window.screen(window.table(2).center());
+    window.drag(on_table, on_table);
+    assert_eq!(window.diagram.selected, Some(2));
+    window.time += 1.0;
+    let outside = window.screen(window.diagram.scene.as_ref().unwrap().bounds().min);
+    window.drag(outside - vec2(0.0, 8.0), outside - vec2(0.0, 8.0));
+    assert_eq!(window.diagram.selected, None);
+}
+
+#[test]
+fn the_search_never_covers_the_buttons() {
+    // The narrowest window with the explorer open leaves about this much.
+    let mut window = Window::new(sample::workshop(), vec2(550.0, 480.0));
+    window.diagram.search = "pedidos".into();
+    let output = window.frame(Vec::new());
+    let find = |wanted: &str| {
+        let mut shapes = output.shapes.iter();
+        shapes.find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == wanted => Some((s.clip_rect, t.pos)),
+            _ => None,
+        })
+    };
+    let (field, _) = find("pedidos").unwrap();
+    let (_, button) = find("−").unwrap();
+    assert!(
+        field.right() + 7.0 <= button.x - 7.0,
+        "{field:?} {button:?}"
+    );
+}
+
+/// `cargo test --release -p dbcraft-ui measure_frame -- --ignored --nocapture`
+///
+/// CPU time of a frame: input, layout, drawing and the triangles for the GPU.
+#[test]
+#[ignore = "a measurement, only meaningful in release"]
+fn measure_frame() {
+    let size = vec2(1_920.0, 1_080.0);
+    let mut window = Window::new(sample::synthetic(500, 700), size);
+    let bounds = window.diagram.scene.as_ref().unwrap().bounds();
+    let canvas = Point::new(size.x, size.y);
+    let fitted = window.diagram.camera.zoom;
+    let selected = Some(0);
+    for (name, zoom, selection) in [
+        ("everything in view", fitted, None),
+        ("everything, one selected", fitted, selected),
+        ("names, zoom 0.30", 0.30, None),
+        ("columns, zoom 0.55", 0.55, None),
+        ("types, zoom 0.67 (most text)", 0.67, None),
+        ("types, zoom 1.00", 1.0, None),
+    ] {
+        window.diagram.selected = selection;
+        // With everything in view it only trembles, so that nothing leaves the window.
+        let travel = if zoom == fitted { 0.01 } else { 0.5 };
+        for (motion, zooming) in [("panning", false), ("zooming", true)] {
+            let mut times = Vec::new();
+            for i in 0..240 {
+                let t = i as f32 / 240.0;
+                let center = Point::new(
+                    bounds.center().x + bounds.width() * travel * (t - 0.5),
+                    bounds.center().y,
+                );
+                let zoom = if zooming {
+                    zoom * (1.0 - 0.15 * t)
+                } else {
+                    zoom
+                };
+                window.diagram.camera = Camera::centered(center, zoom, canvas);
+                let start = Instant::now();
+                let output = window.frame(Vec::new());
+                let triangles = window
+                    .ctx
+                    .tessellate(output.shapes, output.pixels_per_point);
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                std::hint::black_box(triangles);
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "{name:30} {motion}: median {:.2} ms, p95 {:.2}, max {:.2}",
+                times[120], times[228], times[239]
+            );
+        }
+    }
+}

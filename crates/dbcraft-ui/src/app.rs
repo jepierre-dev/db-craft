@@ -13,7 +13,7 @@ use dbcraft_storage::{AppStore, QueryHistoryEntry, StorageError};
 
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::{
-    BottomTab, Confirmation, ConnectionForm, Level, MessageLog, QueryTab, DEFAULT_SQL,
+    BottomTab, Confirmation, ConnectionForm, DiagramState, Level, MessageLog, QueryTab, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -61,6 +61,9 @@ pub struct DbCraftApp {
     pub(crate) inspected_table: Option<TableDetails>,
     pub(crate) loading_structure: bool,
     pub(crate) structure_error: Option<String>,
+
+    // Entity-relationship diagram, in front of the consoles while it is visible
+    pub(crate) diagram: Option<DiagramState>,
 
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
@@ -179,6 +182,7 @@ impl DbCraftApp {
             inspected_table: None,
             loading_structure: false,
             structure_error: None,
+            diagram: None,
             conn_form: ConnectionForm::default(),
             confirmation: None,
             command_palette_open: false,
@@ -260,6 +264,7 @@ impl eframe::App for DbCraftApp {
         self.process_events();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);
+        views::diagram::handle_shortcuts(self, ctx);
         self.handle_shortcuts(ctx);
 
         views::toolbar::render_top_bar(self, ctx);

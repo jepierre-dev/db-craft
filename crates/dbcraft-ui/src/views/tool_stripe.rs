@@ -53,6 +53,7 @@ pub fn render_tool_stripe(app: &mut DbCraftApp, ctx: &egui::Context) {
                 .clicked()
                 {
                     app.bottom_tab = BottomTab::Structure;
+                    app.show_consoles();
                 }
 
                 // Query History panel
@@ -66,6 +67,7 @@ pub fn render_tool_stripe(app: &mut DbCraftApp, ctx: &egui::Context) {
                 .clicked()
                 {
                     app.bottom_tab = BottomTab::History;
+                    app.show_consoles();
                 }
             });
 
