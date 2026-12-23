@@ -41,6 +41,12 @@ pub trait DatabaseSession: Send {
         Ok(None)
     }
 
+    /// Schemas whose objects need no qualifier in this session, in order. Empty if the engine has
+    /// no such thing.
+    async fn search_path(&mut self) -> Result<Vec<String>, DbError> {
+        Ok(Vec::new())
+    }
+
     /// Runs an approved plan, all or nothing except for the steps marked as outside the
     /// transaction. Implementations have to ask `MigrationPolicy` first.
     async fn apply_migration(

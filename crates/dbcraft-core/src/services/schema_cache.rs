@@ -36,6 +36,11 @@ impl CachedSchema {
     pub fn age(&self) -> Duration {
         self.confirmed.elapsed()
     }
+
+    /// Whether the next refresh can find out that nothing has changed without reading it all.
+    pub fn has_version(&self) -> bool {
+        self.version.is_some()
+    }
 }
 
 #[derive(Debug, Clone)]

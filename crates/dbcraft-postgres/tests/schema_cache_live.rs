@@ -228,3 +228,20 @@ async fn an_open_session_obeys_a_restriction_at_once() {
         .unwrap();
     drop_schema(&mut other, schema).await;
 }
+
+#[tokio::test]
+#[ignore = "needs DBCRAFT_TEST_PG_URL"]
+async fn the_search_path_follows_the_session() {
+    let schema = "dbcraft_test_search_path";
+    let mut session = open(&config()).await;
+    drop_schema(&mut session, schema).await;
+    assert_eq!(session.search_path().await.unwrap(), ["public"]);
+    run(&mut session, &format!("CREATE SCHEMA {schema}")).await;
+    run(&mut session, "BEGIN").await;
+    let set = format!("SET search_path = {schema}, does_not_exist, public");
+    run(&mut session, &set).await;
+    assert_eq!(session.search_path().await.unwrap(), [schema, "public"]);
+    run(&mut session, "ROLLBACK").await;
+    assert_eq!(session.search_path().await.unwrap(), ["public"]);
+    drop_schema(&mut session, schema).await;
+}
