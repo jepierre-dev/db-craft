@@ -61,8 +61,10 @@ done
 [[ -x "$app/$binary" ]] || fail "$binary is not executable"
 report "contains the executable, the licenses and the changelog"
 
-if [[ $os == windows ]] && grep -aqi 'VCRUNTIME140' "$app/$binary"; then
-  untested "it needs the Visual C++ Redistributable, which a clean Windows may not have"
+if [[ $os == windows ]]; then
+  dlls=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-dlls.ps1")" \
+    -Exe "$(cygpath -w "$app/$binary")" 2>&1) || fail "$dlls"
+  report "needs $dlls"
 fi
 
 # --- Startup ----------------------------------------------------------------------------------

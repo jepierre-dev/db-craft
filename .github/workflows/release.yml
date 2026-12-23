@@ -72,6 +72,10 @@ jobs:
             bin_name: dbcraft-ui
             archive_ext: tar.gz
     runs-on: ${{ matrix.os }}
+    env:
+      # Puts the C runtime inside the executable: a clean Windows may not have VCRUNTIME140.dll.
+      # Cargo only reads this variable for the MSVC target. Linux and macOS ignore it.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
