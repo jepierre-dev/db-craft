@@ -48,26 +48,35 @@ El nivel elegido y el que se aplica pueden ser distintos. Muestra
 | Lectura | Sí | No | Solo esquema | «Producción: falta confirmar la lectura.» |
 | Lectura | Sí | Sí | Lectura | «Lectura de producción confirmada.» |
 
+Sale marcado el nivel que se aplica, no el elegido. Una lectura sin confirmar es una petición
+pendiente: el aviso va debajo, con «Confirmar la lectura...». Pulsar «Solo esquema» la retira.
+
+Una base `:memory:` es distinta en cada proceso, así que ningún agente vería la de la aplicación.
+No ofrece permisos: «No disponible: solo existe dentro de DB Craft.» El servidor tampoco la lista.
+
+Con más de 8 conexiones aparecen un filtro por nombre y «Solo las permitidas». Se vacían al cerrar
+el panel, para que después no parezca que faltan conexiones.
+
 Con «Lectura» en PostgreSQL, recomienda: «Usa un usuario de base de datos con los permisos justos.
 DB Craft impide escribir en esta base, pero no lo que hagan por dentro sus funciones.»
 
 ### Confirmación de producción
 
 Aparece al elegir «Lectura» en una conexión donde `config.is_production()`. Mientras se pregunta no
-se guarda nada. Si la persona acepta, `set_agent_access(id, Read)` y `confirm_production_read(id)`;
-si no, `set_agent_access(id, Schema)`.
+se guarda nada. Si la persona acepta, `allow_production_read(id)`. Si no, nada cambia: ningún «no»
+puede dar más permiso del que había.
 
 > **¿Permitir que los agentes lean filas de «{nombre}»?**
 >
 > Es una conexión de producción. Los agentes de IA podrán consultar sus datos, y lo que lean se
 > enviará al proveedor de su modelo. No podrán escribir.
 >
-> [Mantener solo el esquema]  [Permitir la lectura]
+> [Mantener sin acceso]  [Permitir la lectura]
 
-- El foco empieza en «Mantener solo el esquema». Escape hace lo mismo.
-- `confirm_production_read` devuelve `false` si la conexión ya no es de producción o ya no tiene
-  «Lectura». Entonces no hay nada confirmado: vuelve a «Solo esquema» y avisa con «La conexión ha cambiado.
-  Revisa su permiso.»
+- El botón seguro dice lo que se conserva: «Mantener sin acceso» o «Mantener solo el esquema».
+  Tiene el foco. Escape y cerrar la ventana hacen lo mismo.
+- `allow_production_read` devuelve `false`, sin cambiar nada, si la conexión ya no es de
+  producción. Avisa con «La conexión ha cambiado. Revisa su permiso.»
 - La confirmación se borra sola si cambian el entorno, el motor, la dirección, el puerto, la base o
   la URL. Tras editar una conexión, vuelve a leer y muestra «Producción: falta confirmar la lectura.»
 
@@ -148,8 +157,12 @@ Leer: `store.list_agent_activity(límite)`, de la más reciente a la más antigu
 | `tool` | `list_connections`: «Vio las conexiones» · `describe_schema`: «Vio el esquema» · `draw_diagram`: «Dibujó un diagrama» · `run_read_query`: «Consultó filas» · `explain_query`: «Vio un plan» · `draft_migration`: «Redactó una migración» |
 | `sql` | Con las credenciales reconocidas enmascaradas. Puede contener otros datos. |
 | `outcome` | `label()`. `Started` es una llamada en curso, o que se quedó a medias si el proceso murió. |
+| `Blocked` | «Intentó escribir · Bloqueado» si el SQL escribe; si no, «Intentó algo no permitido · Bloqueado». Un error de SQL es «Error». |
+| `started_at` | Hora local, con la fecha si no es de hoy. |
 | `row_count`, `elapsed_ms` | Solo si hay valor. |
 
+- Al pulsar una llamada se abre entera, con «Copiar SQL». Se guardan hasta 16.000 caracteres, y si
+  era más larga lo dice.
 - Sin entradas: «Ningún agente ha usado DB Craft todavía.»
 - Pie: «Se guardan las últimas 2.000 llamadas, nunca los datos leídos.»
 - `client`, `connection_name` y `sql` vienen de fuera: muéstralos como texto, en una línea y con

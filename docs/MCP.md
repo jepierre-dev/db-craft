@@ -22,6 +22,7 @@ Todo empieza apagado. Hay un interruptor general y un nivel por conexión:
 - Los permisos se leen del disco en cada llamada, y cada medio segundo mientras una operación está
   en curso. Retirarlos cancela lo que se esté ejecutando.
 - Una conexión sin acceso produce el mismo error que una que no existe.
+- Una base `:memory:` nunca se ofrece: solo existe dentro de la aplicación.
 
 ## Herramientas
 
@@ -94,7 +95,8 @@ después con ello.
 
 Cada llamada queda en la base local: cuándo, qué cliente dice ser (dato sin verificar), conexión,
 herramienta, SQL con las credenciales reconocidas enmascaradas, número de filas y resultado. Nunca
-los datos devueltos. Los valores escritos dentro del SQL sí quedan. Se conservan las últimas 2.000
+los datos devueltos. Un intento de escribir o de usar algo prohibido queda como «Bloqueado», aparte
+de los errores de SQL. Los valores escritos dentro del SQL sí quedan. Se conservan las últimas 2.000
 llamadas. Si una llamada no se puede registrar, no se ejecuta.
 
 ## Registrar el servidor en un cliente
