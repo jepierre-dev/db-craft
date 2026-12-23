@@ -913,6 +913,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcraft-design"
+version = "0.1.0"
+dependencies = [
+ "dbcraft-core",
+ "dbcraft-schema",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "dbcraft-diagram"
 version = "0.1.0"
 
