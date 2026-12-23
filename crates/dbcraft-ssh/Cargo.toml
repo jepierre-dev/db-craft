@@ -15,6 +15,7 @@ ssh-key.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 
 [dev-dependencies]
+dbcraft-schema.workspace = true
 futures-util.workspace = true
 # Renamed because its own live tests run here against a driver that goes through a tunnel.
 postgres-driver = { path = "../dbcraft-postgres", package = "dbcraft-postgres" }

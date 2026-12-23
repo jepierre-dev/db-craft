@@ -1122,6 +1122,7 @@ dependencies = [
  "aws-lc-rs",
  "dbcraft-core",
  "dbcraft-postgres",
+ "dbcraft-schema",
  "futures-util",
  "russh",
  "ssh-key",
@@ -1149,6 +1150,7 @@ name = "dbcraft-ui"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "chrono",
  "dbcraft-core",
  "dbcraft-diagram",
@@ -1159,7 +1161,9 @@ dependencies = [
  "eframe",
  "egui",
  "egui_extras",
+ "futures-util",
  "rfd",
+ "russh",
  "tokio",
  "tracing",
  "tracing-subscriber",
