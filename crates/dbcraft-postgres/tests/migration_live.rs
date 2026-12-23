@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use dbcraft_core::domain::schema::*;
 use dbcraft_core::{
-    ConnectionConfig, DatabaseDriver, DatabaseSession, DbValue, EngineKind, ExecutionOutcome,
-    QueryOptions, TxState,
+    ConnectionConfig, DatabaseDriver, DatabaseSession, DbError, DbValue, EngineKind,
+    ExecutionOutcome, OpenRead, QueryOptions, TxState,
 };
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_schema::{apply_migration, rename_column, rename_table, Migration, MigrationResult};
@@ -748,5 +748,86 @@ async fn identity_generated_and_opaque_objects_can_change() {
         "SELECT string_agg(concat_ws(',', id, a, up, plain), ' ' ORDER BY id) FROM {schema}.t"
     );
     assert_eq!(text(&mut session, &rows).await, "41,5,5,10 42,1,free,2");
+    drop_schema(&mut session, schema).await;
+}
+
+async fn read_first_page(session: &mut Session, sql: &str) -> OpenRead {
+    let options = QueryOptions {
+        max_rows: 10,
+        keep_open: Some(Duration::from_secs(60)),
+        ..QueryOptions::default()
+    };
+    match session.execute(sql, options).await {
+        Ok(ExecutionOutcome::Rows(result)) => result.more.unwrap(),
+        other => panic!("{other:?}\n{sql}"),
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs DBCRAFT_TEST_PG_URL"]
+async fn an_open_read_ends_first_and_is_never_taken_for_a_transaction() {
+    let _turn = TURN.lock().await;
+    let schema = "dbcraft_test_mig_read";
+    let statements = [
+        "CREATE SCHEMA @",
+        "CREATE TABLE @.items AS SELECT g AS id FROM generate_series(1, 30) g",
+    ];
+    let mut session = create(schema, &statements).await;
+    let mut other = open(&config()).await;
+    let pid = text(&mut session, "SELECT pg_backend_pid()::text").await;
+    let state = format!("SELECT state FROM pg_stat_activity WHERE pid = {pid}");
+    let rows = format!("SELECT id FROM {schema}.items ORDER BY id");
+    let count = format!("SELECT count(*)::text FROM {schema}.items");
+
+    // The read holds a transaction of its own in the server, which the user never opened.
+    let read = read_first_page(&mut session, &rows).await;
+    assert_eq!(text(&mut other, &state).await, "idle in transaction");
+    session.read_schema().await.unwrap();
+    assert_eq!(text(&mut other, &state).await, "idle");
+    let ended = session.fetch_more(read.id, 10).await;
+    assert!(matches!(ended, Err(DbError::ReadEnded(_))));
+
+    let options = MigrationOptions::default();
+    let add = |name: &'static str| {
+        move |model: &mut SchemaModel| {
+            let columns = &mut table(model, schema, "items").columns;
+            columns.push(new_column(name, "text"));
+        }
+    };
+    let migration = prepare(&mut session, options.clone(), add("a")).await;
+    let request = MigrationRequest {
+        plan: migration.plan.clone(),
+        expected: migration.base.clone(),
+        confirmed: Vec::new(),
+    };
+    // Straight to the driver, so that nothing else ends the read before.
+    read_first_page(&mut session, &rows).await;
+    session.apply_migration(&request).await.unwrap();
+    assert_eq!(text(&mut other, &state).await, "idle");
+    assert_eq!(session.tx_state(), TxState::Idle);
+
+    // Inside a transaction of the user, its work is neither saved nor lost.
+    run(&mut session, "BEGIN").await;
+    let insert = format!("INSERT INTO {schema}.items VALUES (31)");
+    run(&mut session, &insert).await;
+    read_first_page(&mut session, &rows).await;
+    let base = session.read_schema().await.unwrap();
+    assert_eq!(session.tx_state(), TxState::InTransaction);
+    let read = read_first_page(&mut session, &rows).await;
+    let request = MigrationRequest {
+        plan: Migration::new(base.clone(), base.clone(), options).plan,
+        expected: base,
+        confirmed: Vec::new(),
+    };
+    let refused = session.apply_migration(&request).await.unwrap_err();
+    assert!(refused.to_string().contains("transacción abierta"));
+    assert!(session.fetch_more(read.id, 10).await.is_ok());
+    assert_eq!(text(&mut session, &count).await, "31");
+    assert_eq!(text(&mut other, &count).await, "30");
+    run(&mut session, "ROLLBACK").await;
+    assert_eq!(text(&mut session, &count).await, "30");
+
+    read_first_page(&mut session, &rows).await;
+    migrate(&mut session, add("b")).await.unwrap();
     drop_schema(&mut session, schema).await;
 }
