@@ -50,7 +50,8 @@ impl DbCraftApp {
             return;
         }
         let quoted = path.quoted(self.active_identifier_quote());
-        let sql = format!("SELECT * FROM {quoted} LIMIT 100;");
+        // Without a limit: only the rows the user scrolls to are read.
+        let sql = format!("SELECT * FROM {quoted};");
         let id = self.open_sql(Some(path.name().to_string()), &sql);
         let statement = sql.trim_end_matches(';').to_string();
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -97,12 +98,7 @@ impl DbCraftApp {
                 reasons.push(reason.to_string());
             }
         }
-        if tab.pending_changes() > 0 {
-            reasons.push(format!(
-                "La tabla tiene cambios sin aplicar ({}): se perderán.",
-                tab.pending_changes()
-            ));
-        }
+        reasons.extend(tab.lost_edits());
         if reasons.is_empty() {
             self.start_statements(tab_id, statements, None);
             return;
@@ -134,6 +130,7 @@ impl DbCraftApp {
         statements: Vec<String>,
         step: Option<(usize, usize)>,
     ) {
+        let keep_open = self.idle_read_limit();
         let Some(active) = &self.active_connection else {
             return;
         };
@@ -143,6 +140,7 @@ impl DbCraftApp {
         if tab.is_running() {
             return;
         }
+        tab.end_reading("Se ejecutó otra cosa en esta consola.");
         let step = step.unwrap_or((1, statements.len()));
         let mut queue = std::collections::VecDeque::from(statements);
         let Some(sql) = queue.pop_front() else {
@@ -180,6 +178,7 @@ impl DbCraftApp {
             run_id,
             sql,
             max_rows: self.max_rows,
+            keep_open,
             source_table,
         });
     }
@@ -200,6 +199,7 @@ impl DbCraftApp {
         if tab.is_running() || tab.source_table.is_none() {
             return;
         }
+        tab.end_reading("Se cerró para aplicar los cambios.");
         let run_id = self.next_run_id;
         self.next_run_id += 1;
         tab.run = Some(Run {

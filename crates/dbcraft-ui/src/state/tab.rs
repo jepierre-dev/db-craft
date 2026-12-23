@@ -8,6 +8,8 @@ use dbcraft_core::{
 };
 use uuid::Uuid;
 
+use crate::state::ResultView;
+
 pub const DEFAULT_SQL: &str = "-- Escribe tu consulta SQL y pulsa Ctrl+Enter para ejecutar\n\
 SELECT 'Bienvenido a DB Craft' AS mensaje, 1 AS version;";
 
@@ -82,6 +84,7 @@ pub struct QueryTab {
     pub edit_buffer: String,
     pub edit_is_null: bool,
     pub show_diff_modal: bool,
+    pub view: ResultView,
 }
 
 impl QueryTab {
@@ -108,6 +111,7 @@ impl QueryTab {
             edit_buffer: String::new(),
             edit_is_null: false,
             show_diff_modal: false,
+            view: ResultView::default(),
         }
     }
 
@@ -192,14 +196,40 @@ impl QueryTab {
         self.selection = self.cursor..self.cursor;
     }
 
+    /// Warning to show before replacing the rows that have a draft on top.
+    pub fn lost_edits(&self) -> Option<String> {
+        match self.pending_changes() {
+            0 => None,
+            n => Some(format!(
+                "La tabla tiene cambios sin aplicar ({n}): se perderán."
+            )),
+        }
+    }
+
+    /// Notes that the read of the visible result is over. The rows stay.
+    pub fn end_reading(&mut self, reason: &str) {
+        let Some(ExecutionOutcome::Rows(rs)) = &mut self.last_result else {
+            return;
+        };
+        if rs.more.take().is_some() {
+            self.view.paging.stop(format!(
+                "{reason} Se conservan las {} filas leídas; para ver el resto, vuelve a \
+                 ejecutar la consulta.",
+                rs.rows.len()
+            ));
+        }
+    }
+
     /// Forgets everything tied to a connection that no longer exists. Results stay visible but
     /// can no longer be edited: the changes would be written to a different database.
     pub fn detach_from_connection(&mut self) {
         self.run = None;
         self.queue.clear();
         self.tx_state = TxState::Idle;
+        self.end_reading("Se cerró la conexión.");
         self.preview = None;
         self.source_table = None;
+        self.view.from_table = false;
         self.changes.clear();
         self.show_diff_modal = false;
     }

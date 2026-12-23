@@ -1,22 +1,13 @@
-use dbcraft_core::{
-    export_csv, export_csv_for_spreadsheet, export_json, export_sql_inserts, EngineKind,
-    ExecutionOutcome, ExportFormat, ResultSet,
-};
+use dbcraft_core::{ExecutionOutcome, ExportFormat, InsertTarget, ResultSet};
 use egui::{Margin, RichText};
 
 use crate::app::DbCraftApp;
-use crate::runtime::{BackendWorker, UiCommand};
+use crate::runtime::UiCommand;
 use crate::state::QueryTab;
 use crate::theme::{self, Palette};
-use crate::views::{cell_inspector, results_grid, welcome};
-
-/// Everything the grid toolbar needs besides the rows.
-struct ExportContext<'a> {
-    worker: &'a BackendWorker,
-    engine: EngineKind,
-    quote: char,
-    table: String,
-}
+use crate::views::results_grid::{render_result_grid, GridOptions, GridRequests};
+use crate::views::results_toolbar::{self, ResultAction};
+use crate::views::{cell_inspector, welcome};
 
 pub fn render_results_panel(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
     render_connection_failure(app, ui, p);
@@ -27,8 +18,6 @@ pub fn render_results_panel(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette
         .as_ref()
         .is_none_or(|c| c.config.read_only);
     let active_id = app.active_connection.as_ref().map(|c| c.config.id);
-    let quote = app.active_identifier_quote();
-    let active_engine = app.active_engine();
     let Some(tab) = app.tabs.get_mut(app.active_tab_idx) else {
         return;
     };
@@ -56,43 +45,58 @@ pub fn render_results_panel(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette
     }
 
     if let Some(err) = &tab.last_error {
+        let err = err.clone();
+        // A wrong filter must be fixable right where it was written.
+        let action = tab
+            .view
+            .from_table
+            .then(|| results_toolbar::render_filter(ui, p, tab))
+            .flatten();
         padded.show(ui, |ui| {
-            theme::status_banner(ui, err, p.danger, p.danger_bg, p.danger_border);
+            theme::status_banner(ui, &err, p.danger, p.danger_bg, p.danger_border);
         });
+        perform(app, action);
         return;
     }
 
-    let Some(outcome) = tab.last_result.take() else {
+    let Some(mut outcome) = tab.last_result.take() else {
         welcome::render_welcome(app, ui, p);
         return;
     };
-    match &outcome {
+    let mut action = None;
+    let mut requests = GridRequests::default();
+    match &mut outcome {
         ExecutionOutcome::Rows(rs) => {
+            expire_read(ui, rs, tab);
             let origin = tab
                 .result_origin
                 .as_ref()
                 .filter(|o| Some(o.id) != active_id)
                 .map(|o| o.name.clone());
-            let export = ExportContext {
-                worker: &app.worker,
-                engine: tab
-                    .result_origin
-                    .as_ref()
-                    .map_or(active_engine, |o| o.engine),
-                quote,
-                table: tab
-                    .source_table
-                    .as_ref()
-                    .map_or("resultado".to_string(), |t| t.name().to_string()),
-            };
+            let connected = origin.is_none() && active_id.is_some();
             let editable = tab.source_table.is_some() && !read_only && !tab.is_running();
-            toolbar(ui, p, rs, tab, editable, origin, &export);
+            let sortable = tab.view.from_table && connected;
+            action = results_toolbar::render(ui, p, rs, tab, editable, origin);
             theme::hairline(ui, p.border_subtle);
+            if sortable {
+                action = results_toolbar::render_filter(ui, p, tab).or(action);
+                theme::hairline(ui, p.border_subtle);
+            }
 
             let reserve = cell_inspector::reserved_height(tab.selected_cell.is_some(), editable);
-            let height = (ui.available_height() - reserve).max(96.0);
-            results_grid::render_result_grid(ui, p, rs, tab, editable, keyboard, height);
+            let options = GridOptions {
+                editable,
+                keyboard,
+                sortable,
+                height: (ui.available_height() - reserve).max(96.0),
+            };
+            requests = render_result_grid(ui, p, rs, tab, options);
             cell_inspector::render_cell_inspector(ui, p, rs, tab, editable);
+            if let Some((col, add)) = requests.sort {
+                let mut query = tab.view.query.clone();
+                query.cycle_sort(&rs.columns[col].name, add);
+                action = Some(ResultAction::TableQuery(query));
+            }
         }
         ExecutionOutcome::Affected {
             rows_affected,
@@ -106,6 +110,48 @@ pub fn render_results_panel(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette
         }
     }
     tab.last_result = Some(outcome);
+
+    for rows in requests.load {
+        app.worker.send(UiCommand::LoadRows(rows));
+    }
+    if requests.more {
+        app.read_more(false);
+    }
+    if let Some(format) = requests.copy {
+        app.copy_selection(format);
+    }
+    app.update_summary();
+    perform(app, action);
+}
+
+/// The driver ended the read by itself: from now on the screen has to say so.
+fn expire_read(ui: &egui::Ui, rs: &mut ResultSet, tab: &mut QueryTab) {
+    let Some(left) = tab.view.paging.time_left().filter(|_| rs.more.is_some()) else {
+        return;
+    };
+    if left.is_zero() {
+        rs.more = None;
+        tab.view.paging.stop(format!(
+            "La lectura se cerró por llevar un tiempo sin usarse. Se conservan las {} filas \
+             leídas; para ver el resto, vuelve a ejecutar la consulta.",
+            rs.rows.len()
+        ));
+    } else {
+        ui.ctx().request_repaint_after(left);
+    }
+}
+
+fn perform(app: &mut DbCraftApp, action: Option<ResultAction>) {
+    match action {
+        Some(ResultAction::Export(format)) => export(app, format),
+        Some(ResultAction::CopyAll(format)) => app.copy_all(format),
+        Some(ResultAction::ReadMore { all }) => app.read_more(all),
+        Some(ResultAction::StopReading) => app.stop_reading(),
+        Some(ResultAction::CloseRead) => app.close_read(),
+        Some(ResultAction::RunAgain) => app.run_result_again(),
+        Some(ResultAction::TableQuery(query)) => app.request_table_query(query),
+        None => {}
+    }
 }
 
 /// Keeps a failed connection on screen together with the two ways to fix it.
@@ -139,115 +185,35 @@ fn render_connection_failure(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palett
     }
 }
 
-fn toolbar(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    rs: &ResultSet,
-    tab: &mut QueryTab,
-    editable: bool,
-    origin: Option<String>,
-    export: &ExportContext<'_>,
-) {
-    egui::Frame::new()
-        .inner_margin(Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                theme::chevron_menu(ui, p, "Exportar", |ui| {
-                    for (label, format) in [
-                        ("CSV...", ExportFormat::Csv),
-                        ("CSV para Excel...", ExportFormat::CsvSpreadsheet),
-                        ("JSON...", ExportFormat::Json),
-                        ("SQL INSERT...", ExportFormat::SqlInsert),
-                    ] {
-                        let mut item = ui.button(label);
-                        if format == ExportFormat::CsvSpreadsheet {
-                            item = item.on_hover_text(
-                                "Impide que un texto que empieza por = + - @ se ejecute como \
-                                 fórmula al abrir el archivo",
-                            );
-                        }
-                        if item.clicked() {
-                            ui.close_menu();
-                            export_to_file(rs, format, export);
-                        }
-                    }
-                });
-                theme::chevron_menu(ui, p, "Copiar", |ui| {
-                    if ui.button("Todo como CSV").clicked() {
-                        ui.ctx().copy_text(export_csv(rs));
-                        ui.close_menu();
-                    }
-                    if ui.button("Todo como JSON").clicked() {
-                        ui.ctx().copy_text(export_json(rs));
-                        ui.close_menu();
-                    }
-                });
-
-                if let Some(name) = origin {
-                    let text = format!("Resultado de «{name}», no de la conexión actual");
-                    theme::pill_badge(ui, text, p.warning, p.warning_bg, None);
-                }
-                if rs.truncated {
-                    let text = format!("Solo las primeras {} filas", rs.rows.len());
-                    ui.scope(|ui| theme::pill_badge(ui, text, p.warning, p.warning_bg, None))
-                        .response
-                        .on_hover_text(
-                            "La consulta devuelve más. Sube el límite de filas de la consola \
-                             o añade un filtro.",
-                        );
-                }
-
-                if editable {
-                    let pending = tab.pending_changes();
-                    if pending > 0 {
-                        let label = format!("Revisar cambios ({pending})");
-                        if ui.add(theme::primary_button(p, &label)).clicked() {
-                            tab.show_diff_modal = true;
-                        }
-                        if ui
-                            .add(theme::danger_button(p, "Descartar", true))
-                            .on_hover_text("Descartar los cambios sin aplicar")
-                            .clicked()
-                        {
-                            tab.changes.clear();
-                        }
-                    } else {
-                        ui.label(
-                            RichText::new("Haz clic en una celda para editarla")
-                                .color(p.text_muted)
-                                .small(),
-                        );
-                    }
-                }
-            });
-        });
-}
-
-fn export_to_file(rs: &ResultSet, format: ExportFormat, ctx: &ExportContext<'_>) {
+/// Saves the rows read so far, without holding the window while it writes.
+fn export(app: &DbCraftApp, format: ExportFormat) {
+    let Some(tab) = app.active_tab() else {
+        return;
+    };
+    let Some(ExecutionOutcome::Rows(rs)) = &tab.last_result else {
+        return;
+    };
+    let origin = tab.result_origin.as_ref();
+    let target = InsertTarget {
+        table: tab
+            .source_table
+            .as_ref()
+            .map_or("resultado".to_string(), |t| t.name().to_string()),
+        quote: app.active_identifier_quote(),
+        engine: origin.map_or(app.active_engine(), |o| o.engine),
+    };
     let ext = format.extension();
     let Some(path) = rfd::FileDialog::new()
-        .set_file_name(format!("{}.{ext}", ctx.table))
+        .set_file_name(format!("{}.{ext}", target.table))
         .add_filter(ext.to_uppercase(), &[ext])
         .save_file()
     else {
         return;
     };
-    let content = match format {
-        ExportFormat::Csv => export_csv(rs),
-        ExportFormat::CsvSpreadsheet => export_csv_for_spreadsheet(rs),
-        ExportFormat::Json => export_json(rs),
-        ExportFormat::SqlInsert => export_sql_inserts(rs, &ctx.table, ctx.quote, ctx.engine),
-    };
-    let note = rs.truncated.then(|| {
-        format!(
-            "Solo contiene las {} filas cargadas: la consulta devuelve más.",
-            rs.rows.len()
-        )
-    });
-    ctx.worker.send(UiCommand::SaveTextFile {
+    app.worker.send(UiCommand::ExportResult {
+        result: rs.clone(),
+        format,
+        target,
         path,
-        content,
-        note,
     });
 }

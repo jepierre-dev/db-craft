@@ -2,11 +2,12 @@ use std::sync::{mpsc as std_mpsc, Arc};
 
 use dbcraft_core::{
     apply_row_edits, ConnectionConfig, DbError, DriverRegistry, ExecutionOutcome, ObjectPath,
-    QueryOptions, TxState,
+    QueryOptions, RowPool, RowSpace, TxState,
 };
 use tokio::sync::mpsc as tokio_mpsc;
 use uuid::Uuid;
 
+use crate::runtime::results;
 use crate::runtime::sessions::Sessions;
 use crate::runtime::{AppEvent, Epoch, UiCommand};
 use crate::state::Level;
@@ -19,7 +20,7 @@ pub struct BackendWorker {
 }
 
 impl BackendWorker {
-    pub fn start(ctx: egui::Context, registry: DriverRegistry) -> Self {
+    pub fn start(ctx: egui::Context, registry: DriverRegistry, pool: Arc<RowPool>) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
@@ -35,7 +36,12 @@ impl BackendWorker {
         runtime.spawn(async move {
             while let Some(cmd) = cmd_rx.recv().await {
                 let in_order = matches!(cmd, UiCommand::Disconnect | UiCommand::CloseTab { .. });
-                let task = handle(cmd, Arc::clone(&sessions), emitter.clone());
+                let task = handle(
+                    cmd,
+                    Arc::clone(&sessions),
+                    Arc::clone(&pool),
+                    emitter.clone(),
+                );
                 // Closing things is quick and must happen before whatever the user does next.
                 if in_order {
                     task.await;
@@ -62,18 +68,22 @@ impl BackendWorker {
 }
 
 #[derive(Clone)]
-struct Emitter {
+pub(super) struct Emitter {
     tx: std_mpsc::Sender<AppEvent>,
     ctx: egui::Context,
 }
 
 impl Emitter {
-    fn emit(&self, event: AppEvent) {
+    pub(super) fn emit(&self, event: AppEvent) {
         let _ = self.tx.send(event);
         self.ctx.request_repaint();
     }
 
-    fn notice(&self, level: Level, text: impl Into<String>) {
+    pub(super) fn repaint(&self) {
+        self.ctx.request_repaint();
+    }
+
+    pub(super) fn notice(&self, level: Level, text: impl Into<String>) {
         self.emit(AppEvent::Notice {
             level,
             text: text.into(),
@@ -81,7 +91,7 @@ impl Emitter {
     }
 }
 
-async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
+async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out: Emitter) {
     match cmd {
         UiCommand::TestConnection { test_id, config } => {
             let result = sessions.registry().test_connection(&config).await;
@@ -112,10 +122,15 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
             run_id,
             sql,
             max_rows,
+            keep_open,
             source_table,
         } => {
             sessions.set_running(tab_id, true).await;
-            let options = QueryOptions { max_rows };
+            let options = QueryOptions {
+                max_rows,
+                keep_open: Some(keep_open),
+                space: RowSpace::new(pool),
+            };
             let (result, tx_state) =
                 execute(epoch, tab_id, &sql, options, source_table, &sessions).await;
             sessions.set_running(tab_id, false).await;
@@ -153,30 +168,44 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
             None => out.notice(Level::Warning, "Todavía no hay nada que cancelar."),
         },
         UiCommand::CloseTab { tab_id } => sessions.close_tab(tab_id).await,
-        UiCommand::SaveTextFile {
-            path,
-            content,
-            note,
+        UiCommand::FetchMore {
+            epoch,
+            tab_id,
+            request,
+            read_id,
+            max_rows,
         } => {
-            let display = path.display().to_string();
-            let written = tokio::task::spawn_blocking(move || std::fs::write(&path, content)).await;
-            let note = note.map(|n| format!(" {n}")).unwrap_or_default();
-            match written {
-                Ok(Ok(())) if note.is_empty() => {
-                    out.notice(Level::Success, format!("Exportado a {display}"));
-                }
-                Ok(Ok(())) => {
-                    out.notice(Level::Warning, format!("Exportado a {display}.{note}"));
-                }
-                Ok(Err(e)) => {
-                    out.notice(
-                        Level::Error,
-                        format!("No se pudo escribir '{display}': {e}"),
-                    );
-                }
-                Err(e) => out.notice(Level::Error, format!("Error interno al exportar: {e}")),
+            sessions.set_running(tab_id, true).await;
+            let (result, tx_state) =
+                results::fetch_more(&sessions, epoch, tab_id, read_id, max_rows).await;
+            sessions.set_running(tab_id, false).await;
+            out.emit(AppEvent::PageRead {
+                tab_id,
+                request,
+                result,
+                tx_state,
+            });
+        }
+        UiCommand::EndRead { epoch, tab_id } => {
+            if let Ok(session) = sessions.for_tab(epoch, tab_id).await {
+                let _ = session.lock().await.end_read().await;
             }
         }
+        UiCommand::LoadRows(rows) => results::load_rows(rows, &out).await,
+        UiCommand::CopySelection { selection, format } => {
+            results::copy(selection, format, &out).await;
+        }
+        UiCommand::Summarize {
+            tab_id,
+            key,
+            selection,
+        } => results::summary(tab_id, key, selection, &out).await,
+        UiCommand::ExportResult {
+            result,
+            format,
+            target,
+            path,
+        } => results::export(result, format, target, path, &out).await,
     }
 }
 

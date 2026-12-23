@@ -1,4 +1,4 @@
-use dbcraft_core::ConnectionConfig;
+use dbcraft_core::{ConnectionConfig, TableQuery};
 use uuid::Uuid;
 
 /// What happens once the user accepts a confirmation dialog.
@@ -6,6 +6,11 @@ pub enum ConfirmedAction {
     RunStatements {
         tab_id: Uuid,
         statements: Vec<String>,
+    },
+    RunTableQuery {
+        tab_id: Uuid,
+        query: TableQuery,
+        sql: String,
     },
     CloseTab(Uuid),
     Connect(Box<ConnectionConfig>),

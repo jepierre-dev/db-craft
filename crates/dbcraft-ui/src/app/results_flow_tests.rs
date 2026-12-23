@@ -1,0 +1,365 @@
+//! The whole program, without a window, against real databases.
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use dbcraft_core::{
+    build_diff_sql, ConnectionConfig, DbValue, DriverRegistry, ExportFormat, InsertTarget,
+    ObjectKind, ObjectPath, RowPool, SortDirection,
+};
+use dbcraft_postgres::PostgresDriver;
+use dbcraft_sqlite::SqliteDriver;
+use dbcraft_storage::{AppStore, SpillDir};
+use eframe::App;
+
+use super::*;
+use crate::state::CellPos;
+
+struct Program {
+    ctx: egui::Context,
+    app: DbCraftApp,
+    pool: std::sync::Arc<RowPool>,
+}
+
+impl Program {
+    fn new(memory: usize, spill: &Path) -> Self {
+        let ctx = egui::Context::default();
+        let mut registry = DriverRegistry::new();
+        registry.register(SqliteDriver::new());
+        registry.register(PostgresDriver::new());
+        let storage = Box::new(SpillDir::open(spill.to_path_buf()));
+        let pool = RowPool::new(memory, Some(storage));
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let store = AppStore::open_in_memory();
+        let app = DbCraftApp::new(&cc, registry, store, std::sync::Arc::clone(&pool));
+        Self { ctx, app, pool }
+    }
+
+    fn frame(&mut self) {
+        let mut frame = eframe::Frame::_new_kittest();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let app = &mut self.app;
+        let _ = self.ctx.run(input, |ctx| app.update(ctx, &mut frame));
+    }
+
+    fn wait(&mut self, what: &str, done: impl Fn(&DbCraftApp) -> bool) {
+        let start = Instant::now();
+        while !done(&self.app) {
+            assert!(start.elapsed().as_secs() < 20, "nunca ocurrió: {what}");
+            self.frame();
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        self.frame();
+    }
+
+    fn connect(&mut self, config: ConnectionConfig) {
+        self.app.connect_now(config);
+        self.wait("conectar", |app| app.active_connection.is_some());
+    }
+
+    fn tab(&self) -> &QueryTab {
+        self.app.active_tab().unwrap()
+    }
+
+    fn tab_mut(&mut self) -> &mut QueryTab {
+        let idx = self.app.active_tab_idx;
+        &mut self.app.tabs[idx]
+    }
+
+    fn rows(&self) -> &ResultSet {
+        rows(&self.app).expect("rows on screen")
+    }
+
+    fn settle(&mut self) {
+        self.wait("terminar", |app| {
+            let tab = app.active_tab().unwrap();
+            tab.run.is_none() && tab.view.paging.request.is_none()
+        });
+    }
+
+    fn run(&mut self, sql: &str) {
+        let id = self.tab().id;
+        self.app.start_statements(id, vec![sql.to_string()], None);
+        self.settle();
+        assert_eq!(self.tab().last_error, None, "{sql}");
+    }
+
+    fn filter(&mut self, filter: &str) {
+        let query = TableQuery {
+            filter: filter.to_string(),
+            ..self.tab().view.query.clone()
+        };
+        self.app.request_table_query(query);
+        self.settle();
+    }
+}
+
+fn rows(app: &DbCraftApp) -> Option<&ResultSet> {
+    match &app.active_tab()?.last_result {
+        Some(ExecutionOutcome::Rows(rs)) => Some(rs),
+        _ => None,
+    }
+}
+
+/// Folder of a test, deleted at the end.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("dbcraft-flow-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sqlite(folder: &Folder, rows: usize) -> (Program, ObjectPath) {
+    let mut program = Program::new(usize::MAX, &folder.0.join("spill"));
+    let file = folder.0.join("datos.db");
+    program.connect(ConnectionConfig::sqlite_file("x", file.to_string_lossy()));
+    program.run("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)");
+    program.run(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows}) \
+         INSERT INTO items SELECT i, 'item ' || i FROM n"
+    ));
+    let path = ObjectPath::new(ObjectKind::Table, vec!["items".to_string()]);
+    program.app.max_rows = 100;
+    program.app.open_table_preview(path.clone());
+    program.settle();
+    (program, path)
+}
+
+fn check_reading(program: &mut Program, total: usize) {
+    assert_eq!(program.rows().rows.len(), 100, "only the first page");
+    assert!(program.rows().truncated);
+    program.app.read_more(false);
+    program.settle();
+    assert_eq!(program.rows().rows.len(), 200);
+    program.app.read_more(true);
+    program.wait("leer todo", |app| rows(app).is_some_and(|rs| !rs.truncated));
+    let rs = program.rows();
+    assert_eq!(rs.rows.len(), total);
+    let last = DbValue::Int(total as i64);
+    assert_eq!(rs.rows.value(total - 1, 0), Some(last));
+}
+
+/// Edits a cell while the read of the rest is still open.
+fn check_editing(program: &mut Program, table: &ObjectPath) {
+    assert!(program.rows().more.is_some());
+    let original = program.rows().rows.row(1).unwrap();
+    let changes = &mut program.tab_mut().changes;
+    changes.keep_original(1, original);
+    changes.stage_update(1, 1, DbValue::Text("editado".to_string()));
+    let tab = program.tab();
+    let engine = program.app.active_engine();
+    let sql = build_diff_sql(
+        table,
+        &program.rows().columns,
+        |row| tab.changes.original(row).cloned(),
+        &tab.changes,
+        '"',
+        engine,
+    )
+    .unwrap();
+    assert!(sql[0].ends_with("WHERE \"id\" = 2;"), "{sql:?}");
+    let id = tab.id;
+    program.app.apply_row_edits(id, sql);
+    program.wait("aplicar", |app| {
+        let tab = app.active_tab().unwrap();
+        tab.run.is_none() && tab.pending_changes() == 0
+    });
+    program.settle();
+    program.filter("id = 2");
+    let edited = DbValue::Text("editado".to_string());
+    assert_eq!(program.rows().rows.value(0, 1), Some(edited));
+    program.filter("");
+}
+
+#[test]
+fn a_table_is_read_by_pages_and_recorded_once_in_the_history() {
+    let folder = Folder::new();
+    let (mut program, _) = sqlite(&folder, 25_000);
+    let before = program.app.history.len();
+    check_reading(&mut program, 25_000);
+    assert_eq!(program.app.history.len(), before, "pages are not queries");
+    assert_eq!(program.app.history[0].sql, "SELECT * FROM \"items\"");
+    assert_eq!(program.app.history[0].row_count, Some(100));
+}
+
+#[test]
+fn rows_can_be_edited_while_there_is_more_to_read() {
+    let folder = Folder::new();
+    let (mut program, table) = sqlite(&folder, 500);
+    check_editing(&mut program, &table);
+    let history = &program.app.history;
+    assert!(history
+        .iter()
+        .any(|h| h.sql.starts_with("UPDATE") && h.success));
+}
+
+#[test]
+fn sorting_and_filtering_happen_in_the_server_and_respect_the_draft() {
+    let folder = Folder::new();
+    let (mut program, _) = sqlite(&folder, 500);
+    let mut query = TableQuery::default();
+    query.cycle_sort("id", false);
+    query.cycle_sort("id", false);
+    assert_eq!(query.direction("id"), Some(SortDirection::Descending));
+    program.app.request_table_query(query);
+    program.settle();
+    assert_eq!(program.rows().rows.value(0, 0), Some(DbValue::Int(500)));
+    assert!(program.tab().sql.contains("ORDER BY \"id\" DESC"));
+    assert!(program.tab().source_table.is_some(), "still editable");
+
+    program.filter("id <= 3");
+    assert_eq!(program.rows().rows.len(), 3);
+    assert_eq!(program.rows().rows.value(0, 0), Some(DbValue::Int(3)));
+
+    // Neither a second statement nor a wrong column changes anything, and it can be fixed.
+    let runs = program.app.history.len();
+    program.filter("1 = 1; DELETE FROM items");
+    assert_eq!(program.app.history.len(), runs, "it must not even run");
+    program.filter("no_existe = 1");
+    assert!(program.tab().last_error.is_some());
+    program.filter("id = 7");
+    assert_eq!(program.tab().last_error, None);
+    assert_eq!(program.rows().rows.len(), 1);
+
+    // With a draft it asks first.
+    let changes = &mut program.tab_mut().changes;
+    changes.stage_update(0, 1, DbValue::Null);
+    program.filter("id = 8");
+    let confirmation = program.app.confirmation.take().expect("a warning");
+    assert!(confirmation.reasons[0].contains("se perderán"));
+    assert_eq!(program.rows().rows.value(0, 0), Some(DbValue::Int(7)));
+    let ctx = program.ctx.clone();
+    program.app.run_confirmed(confirmation.action, &ctx);
+    program.settle();
+    assert_eq!(program.rows().rows.value(0, 0), Some(DbValue::Int(8)));
+}
+
+#[test]
+fn a_result_larger_than_the_memory_is_exported_and_added_whole() {
+    let folder = Folder::new();
+    let spill = folder.0.join("spill");
+    let mut program = Program::new(100_000, &spill);
+    program.connect(ConnectionConfig::sqlite_memory("x"));
+    program.run(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000) \
+         SELECT i, 'texto ' || i AS t FROM n",
+    );
+    program.app.read_more(true);
+    program.wait("leer todo", |app| rows(app).is_some_and(|rs| !rs.truncated));
+    assert!(program.pool.memory_used() <= 100_000);
+    assert_eq!(std::fs::read_dir(&spill).unwrap().count(), 1);
+
+    let last = CellPos {
+        row: 29_999,
+        col: 0,
+    };
+    let tab = program.tab_mut();
+    tab.selected_cell = Some(CellPos { row: 0, col: 0 });
+    tab.view.anchor = Some(last);
+    program.wait("sumar", |app| {
+        app.active_tab().unwrap().view.summary.ready.is_some()
+    });
+    let (_, summary) = program.tab().view.summary.ready.as_ref().unwrap();
+    let summary = summary.as_ref().unwrap();
+    assert_eq!(summary.sum.as_deref(), Some("450015000"));
+    assert_eq!(summary.average.as_deref(), Some("15000.5"));
+
+    // The last row is only on disk: it is brought in the background.
+    program.tab_mut().selected_cell = Some(last);
+    let rows_count = program.rows().rows.len();
+    let grid = &mut program.tab_mut().view.grid;
+    grid.scroll_to(0.0, f64::MAX, rows_count);
+    program.wait("traer del disco", |app| {
+        rows(app).unwrap().rows.view(29_999).is_some()
+    });
+
+    let path = folder.0.join("salida.csv");
+    program.app.worker.send(UiCommand::ExportResult {
+        result: program.rows().clone(),
+        format: ExportFormat::Csv,
+        target: InsertTarget {
+            table: "t".to_string(),
+            quote: '"',
+            engine: dbcraft_core::EngineKind::Sqlite,
+        },
+        path: path.clone(),
+    });
+    let expected = 30_001;
+    let start = Instant::now();
+    let lines = || std::fs::read_to_string(&path).map_or(0, |text| text.lines().count());
+    while lines() != expected {
+        assert!(start.elapsed().as_secs() < 20, "{} lines", lines());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Replacing the result deletes the file with its rows.
+    program.run("SELECT 1");
+    program.wait("borrar el temporal", |_| {
+        std::fs::read_dir(&spill).unwrap().count() == 0
+    });
+}
+
+fn postgres() -> (Program, Folder, ObjectPath) {
+    let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL is not set");
+    let mut config = ConnectionConfig::postgres("live", "", 0, "", "", None);
+    config.url = Some(url);
+    config.move_url_password_to_secret();
+    let folder = Folder::new();
+    let mut program = Program::new(usize::MAX, &folder.0.join("spill"));
+    program.connect(config);
+    let name = format!("flow_{}", Uuid::new_v4().simple());
+    program.run(&format!(
+        "CREATE TABLE {name} (id int PRIMARY KEY, name text)"
+    ));
+    program.run(&format!(
+        "INSERT INTO {name} SELECT g, 'item ' || g FROM generate_series(1, 25000) g"
+    ));
+    let path = ObjectPath::new(ObjectKind::Table, vec!["public".to_string(), name]);
+    program.app.max_rows = 100;
+    program.app.open_table_preview(path.clone());
+    program.settle();
+    (program, folder, path)
+}
+
+#[test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+fn postgres_tables_are_read_edited_and_never_left_locked() {
+    let (mut program, _folder, table) = postgres();
+    assert_eq!(program.tab().tx_state, TxState::Idle);
+    // Reading goes first: PostgreSQL moves an updated row to the end of the table.
+    check_reading(&mut program, 25_000);
+    program.run(&format!("SELECT * FROM {}", table.quoted('"')));
+    check_editing(&mut program, &table);
+
+    program.filter("id > 10");
+    assert!(program.rows().more.is_some());
+    program.app.close_read();
+    program.frame();
+    assert!(program.rows().more.is_none());
+    assert!(program.tab().view.paging.stopped.is_some());
+    program.run(&format!("DROP TABLE {}", table.quoted('"')));
+}
+
+#[test]
+fn production_reads_are_released_sooner() {
+    let folder = Folder::new();
+    let (mut program, _) = sqlite(&folder, 1);
+    assert_eq!(program.app.idle_read_limit(), Duration::from_secs(60));
+    let connection = program.app.active_connection.as_mut().unwrap();
+    connection.config.color_tag = Some("prod".to_string());
+    assert_eq!(program.app.idle_read_limit(), Duration::from_secs(15));
+}
