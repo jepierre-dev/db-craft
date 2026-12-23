@@ -52,11 +52,7 @@ pub fn save_design_script(app: &mut DbCraftApp) {
 
 fn save(app: &DbCraftApp, extension: &str, filter: &str, content: String) {
     if let Some(path) = choose_file(app, extension, filter) {
-        app.worker.send(UiCommand::SaveTextFile {
-            path,
-            content,
-            note: None,
-        });
+        app.worker.send(UiCommand::SaveDiagram { path, content });
     }
 }
 

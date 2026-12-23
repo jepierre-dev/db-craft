@@ -7,7 +7,7 @@ use dbcraft_schema::{Migration, MigrationResult};
 
 use crate::runtime::sessions::design_work::LIMITS;
 use crate::runtime::sessions::Sessions;
-use crate::runtime::Epoch;
+use crate::runtime::{sql_files, Epoch};
 
 pub enum DesignCommand {
     /// Finds out what each loss of a plan amounts to.
@@ -82,7 +82,7 @@ pub async fn handle(
             let writing = tokio::task::spawn_blocking(move || {
                 let migration = Migration::new(*base, *design, MigrationOptions::default());
                 let script = script_text(&migration.plan);
-                std::fs::write(&path, script).map(|()| path)
+                sql_files::save(&path, script.as_bytes(), None).map(|()| path)
             });
             let result = match writing.await {
                 Ok(written) => written.map_err(|e| e.to_string()),

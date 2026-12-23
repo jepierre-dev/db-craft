@@ -142,7 +142,13 @@ async fn count_one(
     sql: &str,
     limit: Duration,
 ) -> Option<i64> {
-    let running = session.execute(sql, QueryOptions { max_rows: 1 });
+    // One row and nothing left open: `keep_open` is only for results that somebody is reading.
+    let options = QueryOptions {
+        max_rows: 1,
+        keep_open: None,
+        ..QueryOptions::default()
+    };
+    let running = session.execute(sql, options);
     tokio::pin!(running);
     let mut wait = limit;
     let mut in_time = true;
@@ -160,8 +166,8 @@ async fn count_one(
         }
     };
     match outcome {
-        Ok(ExecutionOutcome::Rows(rows)) if in_time => match rows.rows.first()?.first()? {
-            DbValue::Int(count) => Some(*count),
+        Ok(ExecutionOutcome::Rows(rows)) if in_time => match rows.rows.value(0, 0)? {
+            DbValue::Int(count) => Some(count),
             DbValue::Decimal(text) => text.parse().ok(),
             _ => None,
         },

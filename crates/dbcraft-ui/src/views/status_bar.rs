@@ -1,9 +1,11 @@
 use dbcraft_core::TxState;
 use egui::{FontId, Margin, RichText, Stroke};
 
+use crate::app::results::summary_key;
 use crate::app::DbCraftApp;
+use crate::state::{BottomTab, QueryTab};
 use crate::theme;
-use crate::views::{database_label, transport_warning};
+use crate::views::{count, database_label, transport_warning};
 
 pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
     let p = app.palette();
@@ -63,11 +65,19 @@ pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
                     };
                     let position = format!("Lín. {}, col. {}", tab.cursor_line, tab.cursor_col);
                     ui.label(RichText::new(position).color(p.text_secondary).small());
-                    ui.label(
-                        RichText::new("Ctrl+K para buscar")
-                            .color(p.text_muted)
-                            .small(),
-                    );
+                    let summary =
+                        selection_summary(tab).filter(|_| app.bottom_tab == BottomTab::Results);
+                    if let Some(text) = summary {
+                        let width = (ui.available_width() - 90.0).max(80.0);
+                        let font = FontId::proportional(11.5);
+                        theme::elided_label(ui, &text, font, p.text_primary, width);
+                    } else {
+                        ui.label(
+                            RichText::new("Ctrl+K para buscar")
+                                .color(p.text_muted)
+                                .small(),
+                        );
+                    }
                     if let Some(run) = &tab.run {
                         let seconds = run.started.elapsed().as_secs_f32();
                         let text = format!("Ejecutando {seconds:.1} s");
@@ -83,4 +93,48 @@ pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
                 });
             });
         });
+}
+
+/// Count, sum, average and extremes of the selected cells. The numbers are exact.
+fn selection_summary(tab: &QueryTab) -> Option<String> {
+    let wanted = summary_key(tab)?;
+    let cells = count(wanted.range.cells(), "celda");
+    let Some((_, result)) = tab
+        .view
+        .summary
+        .ready
+        .as_ref()
+        .filter(|(key, _)| *key == wanted)
+    else {
+        return Some(format!("{cells} · calculando..."));
+    };
+    let summary = match result {
+        Ok(summary) => summary,
+        Err(err) => return Some(format!("{cells} · sin calcular · {err}")),
+    };
+    let mut parts = vec![cells];
+    if summary.nulls > 0 {
+        parts.push(format!("NULL: {}", summary.nulls));
+    }
+    for (label, value) in [
+        ("Suma", &summary.sum),
+        ("Promedio", &summary.average),
+        ("Mín.", &summary.min),
+        ("Máx.", &summary.max),
+    ] {
+        if let Some(value) = value {
+            parts.push(format!("{label}: {}", shorten(value)));
+        }
+    }
+    Some(parts.join(" · "))
+}
+
+/// Long texts would push the rest of the numbers out of the bar.
+fn shorten(value: &str) -> String {
+    const MAX: usize = 40;
+    let line = value.replace(['\r', '\n'], " ");
+    match line.char_indices().nth(MAX) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
 }

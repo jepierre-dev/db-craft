@@ -6,6 +6,7 @@ mod migration;
 mod model;
 mod object_id;
 mod risk;
+mod size;
 mod table;
 
 pub use constraint::{Constraint, ConstraintKind, ForeignKey, ReferentialAction};

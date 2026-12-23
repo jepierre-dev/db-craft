@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_trait::async_trait;
 use dbcraft_core::domain::schema::{MigrationError, MigrationReport, MigrationRequest};
 use dbcraft_core::{
-    CancelHandle, ConnectionConfig, DatabaseDriver, DatabaseSession, DbValue, DriverRegistry,
+    CancelHandle, CellRef, ConnectionConfig, DatabaseDriver, DatabaseSession, DriverRegistry,
     EngineCapabilities, EngineKind, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions,
-    ResultSet, ServerInfo, TableDetails, TxState,
+    ResultSet, RowPage, RowSpace, RowStoreBuilder, ServerInfo, TableDetails, TxState,
 };
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -144,15 +144,31 @@ impl DatabaseSession for Engine {
         self.work().await?;
         Ok(ExecutionOutcome::Rows(ResultSet {
             columns: Vec::new(),
-            rows: vec![vec![DbValue::Int(sql.len() as i64)]],
+            rows: number(sql.len() as i64),
             elapsed_ms: 0,
             truncated: false,
+            more: None,
         }))
+    }
+
+    async fn fetch_more(&mut self, _: u64, _: usize) -> Result<RowPage, DbError> {
+        unimplemented!()
+    }
+
+    async fn end_read(&mut self) -> Result<(), DbError> {
+        Ok(())
     }
 
     async fn close(self: Box<Self>) -> Result<(), DbError> {
         Ok(())
     }
+}
+
+fn number(value: i64) -> dbcraft_core::RowStore {
+    let mut rows = RowStoreBuilder::new(1, RowSpace::unlimited());
+    rows.push(CellRef::Int(value));
+    rows.end_row().unwrap();
+    rows.finish().unwrap()
 }
 
 pub fn run(test: impl std::future::Future<Output = ()>) {

@@ -967,12 +967,14 @@ dependencies = [
 name = "dbcraft-storage"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "chrono",
  "dbcraft-core",
  "directories",
  "keyring",
  "rusqlite",
  "serde",
+ "serde_json",
  "thiserror 2.0.24",
  "uuid",
 ]

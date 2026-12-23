@@ -6,7 +6,7 @@ DB Craft wants to be a light, native client for people who know SQL. When a feat
 
 ## Phase 0: a project others can trust
 
-- Enable private vulnerability reports and choose a private contact for conduct reports.
+- Choose a private contact for conduct reports.
 - Require the new CI jobs (live PostgreSQL tests, licenses and advisories) before merging.
 - Update egui and eframe. The current version brings a dependency with known vulnerabilities, used only while compiling on Linux.
 - Decide what replaces chrono, which is no longer maintained.

@@ -1,6 +1,7 @@
 use dbcraft_core::{ConnectionConfig, EngineKind, TxState};
 use egui::{CornerRadius, FontId, Margin, RichText, Stroke};
 
+use crate::app::editing::EditorCommand;
 use crate::app::DbCraftApp;
 use crate::state::RunScope;
 use crate::theme::{self, Icon, Palette};
@@ -15,6 +16,11 @@ enum Action {
     Switch(ConnectionConfig),
     NewConnection,
     QuickSql(&'static str),
+    OpenFile,
+    SaveFile { choose_path: bool },
+    Edit(EditorCommand),
+    Find,
+    DiscardConsoles,
 }
 
 /// Controls of the active console: run, target database, row limit and transaction.
@@ -57,8 +63,10 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
                 }
 
                 // The rest of the row needs a fixed width, so the selector takes what is left.
-                let compact = ui.available_width() < 430.0;
-                let others = if compact { 190.0 } else { 250.0 };
+                let compact = ui.available_width() < 505.0;
+                let large = app.active_tab().is_some_and(|t| t.large);
+                let others = if compact { 265.0 } else { 325.0 };
+                let others = if large { others + 92.0 } else { others };
                 let selector_width = (ui.available_width() - others).clamp(90.0, 230.0);
                 target_selector(app, ui, p, selector_width, &mut action);
 
@@ -73,6 +81,16 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
                     action = Some(Action::Explain);
                 }
 
+                console_menu(ui, p, app.discardable_consoles(), &mut action);
+                if large {
+                    ui.scope(|ui| theme::compact_tag(ui, "TEXTO GRANDE", p.warning, p.warning_bg))
+                        .response
+                        .on_hover_text(
+                            "Para que escribir siga siendo ágil, no se colorea ni se marca la \
+                             sentencia actual.\nCtrl+Enter sigue ejecutando la del cursor.",
+                        );
+                }
+
                 ui.separator();
                 let previous_limit = app.max_rows;
                 egui::ComboBox::from_id_salt("max_rows_combo")
@@ -85,7 +103,9 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
                         }
                     })
                     .response
-                    .on_hover_text("Máximo de filas que se cargan por consulta");
+                    .on_hover_text(
+                        "Filas que se leen cada vez. Al desplazarte hacia el final se leen más.",
+                    );
                 if app.max_rows != previous_limit {
                     app.remember("max_rows", &app.max_rows.to_string());
                 }
@@ -115,8 +135,49 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
         Some(Action::Switch(cfg)) => app.connect_to_saved(cfg),
         Some(Action::NewConnection) => app.conn_form.open_new(EngineKind::Postgres),
         Some(Action::QuickSql(sql)) => app.run_quick_sql(sql),
+        Some(Action::OpenFile) => app.open_sql_file(),
+        Some(Action::SaveFile { choose_path }) => app.save_active_tab(choose_path),
+        Some(Action::Edit(command)) => {
+            app.run_editor_command(command);
+            app.focus_editor = true;
+        }
+        Some(Action::Find) => app.find.show(true, ""),
+        Some(Action::DiscardConsoles) => app.ask_to_discard_consoles(),
         None => {}
     }
+}
+
+fn console_menu(ui: &mut egui::Ui, p: &Palette, discardable: usize, action: &mut Option<Action>) {
+    theme::chevron_menu(ui, p, "SQL", |ui| {
+        let mut entry = |ui: &mut egui::Ui, label: &str, chosen: Action| {
+            if ui.button(label).clicked() {
+                *action = Some(chosen);
+                ui.close_menu();
+            }
+        };
+        entry(ui, "Abrir archivo... (Ctrl+O)", Action::OpenFile);
+        let save = |choose_path| Action::SaveFile { choose_path };
+        entry(ui, "Guardar (Ctrl+S)", save(false));
+        entry(ui, "Guardar como... (Ctrl+Mayús+S)", save(true));
+        ui.separator();
+        let format = Action::Edit(EditorCommand::Format);
+        entry(ui, "Formatear (Ctrl+Alt+L)", format);
+        entry(ui, "Buscar y reemplazar (Ctrl+R)", Action::Find);
+        if discardable > 0 {
+            ui.separator();
+            let label = format!("Descartar consolas ilegibles ({discardable})...");
+            entry(ui, &label, Action::DiscardConsoles);
+        }
+    });
+}
+
+/// Saved connection the active console was last used with, when nothing is connected.
+fn remembered_connection(app: &DbCraftApp) -> Option<&ConnectionConfig> {
+    if app.active_connection.is_some() || app.connecting.is_some() {
+        return None;
+    }
+    let id = app.active_tab()?.connection_id?;
+    app.saved_connections.iter().find(|c| c.id == id)
 }
 
 fn target_selector(
@@ -134,13 +195,23 @@ fn target_selector(
                 .color(p.text_primary)
                 .strong()
         }
-        (None, None) => RichText::new("Elegir base de datos")
-            .color(p.warning)
-            .strong(),
+        (None, None) => {
+            let text = match remembered_connection(app) {
+                Some(cfg) => format!("Sin conectar · {}", cfg.name),
+                None => "Elegir base de datos".to_string(),
+            };
+            RichText::new(text).color(p.warning).strong()
+        }
     };
 
     if let Some(color) = app.active_env_color() {
         theme::status_dot(ui, color, true);
+    }
+    if let Some(cfg) = remembered_connection(app) {
+        let tip = format!("Conectar a «{}», la última usada en esta consola", cfg.name);
+        if theme::icon_button(ui, p, Icon::Database, p.accent_fg, &tip, true).clicked() {
+            *action = Some(Action::Switch(cfg.clone()));
+        }
     }
     egui::ComboBox::from_id_salt("console_target_db_combo")
         .selected_text(selected)

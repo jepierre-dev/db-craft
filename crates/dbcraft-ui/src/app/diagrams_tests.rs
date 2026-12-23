@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, ServerInfo};
+use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, RowPool, ServerInfo};
 use dbcraft_diagram::sample;
 use dbcraft_storage::AppStore;
 
@@ -12,7 +12,8 @@ pub fn app() -> (DbCraftApp, egui::Context) {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
     let store = AppStore::open_in_memory();
-    let mut app = DbCraftApp::new(&cc, DriverRegistry::new(), store);
+    let pool = RowPool::new(usize::MAX, None);
+    let mut app = DbCraftApp::new(&cc, DriverRegistry::new(), store, pool);
     let config = ConnectionConfig::sqlite_memory("Tienda");
     app.save_connection_entry(&config);
     connect(&mut app, config, 1);

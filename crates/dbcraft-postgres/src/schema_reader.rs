@@ -8,44 +8,59 @@ use dbcraft_core::{EngineKind, TxState};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Error, IsolationLevel, Row};
 
+use crate::catalog_race::{ReadError, ATTEMPTS, LIMIT_WAIT, UNDO};
 use crate::schema_keys::{read_constraint, read_index, unvalidated_not_null};
 use crate::schema_opaque_sql::{COMMENTS, OBJECTS, SETTINGS};
 use crate::schema_relation::Relation;
 use crate::schema_sql::{COLUMNS, CONSTRAINTS, ENUMS, INDEXES, ORIGIN, RELATIONS};
 
-/// Reads the whole database in a single consistent snapshot, whatever is running meanwhile.
+/// Reads the whole database in a single snapshot, and starts over if something disappears.
 pub(crate) async fn read_schema(
     client: &mut Client,
     tx_state: TxState,
-) -> Result<SchemaModel, Error> {
-    if tx_state == TxState::Idle {
-        let tx = client
-            .build_transaction()
-            .isolation_level(IsolationLevel::RepeatableRead)
-            .read_only(true)
-            .start()
-            .await?;
-        tx.batch_execute("SET LOCAL search_path = ''").await?;
-        let rows = CatalogRows::fetch(tx.client()).await?;
-        tx.commit().await?;
-        return Ok(rows.into_model());
+) -> Result<SchemaModel, ReadError> {
+    if tx_state != TxState::Idle {
+        return read_inside(client).await;
     }
-    read_inside(client).await
+    let mut attempt = 1;
+    loop {
+        match read_snapshot(client).await {
+            Err(ReadError::Changing(_)) if attempt < ATTEMPTS => attempt += 1,
+            result => return result.map(CatalogRows::into_model),
+        }
+    }
+}
+
+async fn read_snapshot(client: &mut Client) -> Result<CatalogRows, ReadError> {
+    let tx = client
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await?;
+    tx.batch_execute(&format!("SET LOCAL search_path = ''; {LIMIT_WAIT}"))
+        .await?;
+    let rows = CatalogRows::fetch(tx.client()).await?;
+    tx.commit().await?;
+    Ok(rows)
 }
 
 /// Reads the schema as seen by the transaction that is already open.
-pub(crate) async fn read_inside(client: &Client) -> Result<SchemaModel, Error> {
-    // Whatever the transaction is for, a savepoint leaves both its state and `search_path` intact.
-    client
-        .batch_execute("SAVEPOINT dbcraft_read_schema; SET LOCAL search_path = ''")
-        .await?;
-    let rows = CatalogRows::fetch(client).await;
-    client
-        .batch_execute(
-            "ROLLBACK TO SAVEPOINT dbcraft_read_schema; RELEASE SAVEPOINT dbcraft_read_schema",
-        )
-        .await?;
-    rows.map(CatalogRows::into_model)
+pub(crate) async fn read_inside(client: &Client) -> Result<SchemaModel, ReadError> {
+    let mut attempt = 1;
+    loop {
+        // Whatever the transaction is for, a savepoint leaves both its state and `search_path`
+        // intact, also if reading fails.
+        client
+            .batch_execute("SAVEPOINT dbcraft_read; SET LOCAL search_path = ''")
+            .await?;
+        let rows = CatalogRows::fetch(client).await;
+        client.batch_execute(UNDO).await?;
+        match rows {
+            Err(ReadError::Changing(_)) if attempt < ATTEMPTS => attempt += 1,
+            result => return result.map(CatalogRows::into_model),
+        }
+    }
 }
 
 struct CatalogRows {
@@ -59,7 +74,7 @@ struct CatalogRows {
 }
 
 impl CatalogRows {
-    async fn fetch(client: &Client) -> Result<Self, Error> {
+    async fn fetch(client: &Client) -> Result<Self, ReadError> {
         // Sent together, so that a distant server does not cost a round trip for each one.
         let query = |sql| client.query(sql, &[]);
         let (origin, relations, columns, constraints, indexes, enums, objects, settings, comments) = tokio::join!(
@@ -94,15 +109,15 @@ impl CatalogRows {
                 Err(error) if error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) => {
                     failure.get_or_insert(error);
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
         if let Some(error) = failure {
-            return Err(error);
+            return Err(error.into());
         }
         let mut rows = rows.into_iter();
         let mut next = || rows.next().unwrap_or_default();
-        Ok(Self {
+        let rows = Self {
             origin: next(),
             relations: next(),
             columns: next(),
@@ -110,7 +125,36 @@ impl CatalogRows {
             indexes: next(),
             enums: next(),
             opaque: [next(), next(), next()],
-        })
+        };
+        match rows.is_complete() {
+            true => Ok(rows),
+            false => Err(ReadError::Changing("falta una definición".to_string())),
+        }
+    }
+
+    /// Some functions return NULL, instead of failing, for what is no longer there.
+    fn is_complete(&self) -> bool {
+        let has = |row: &Row, i: usize| row.get::<_, Option<&str>>(i).is_some();
+        let texts = |row: &Row| row.get::<_, Vec<Option<String>>>(12);
+        let always_defined = [
+            "function",
+            "view",
+            "materialized view",
+            "trigger",
+            "rule",
+            "policy",
+            "statistics",
+            "setting",
+        ];
+        self.constraints.iter().all(|row| has(row, 11))
+            && self.indexes.iter().all(|row| has(row, 9))
+            && self.indexes.iter().flat_map(texts).all(|t| t.is_some())
+            && self.opaque.iter().flatten().all(|row| {
+                let kind: Option<&str> = row.get(0);
+                has(row, 1)
+                    && has(row, 3)
+                    && kind.is_some_and(|k| has(row, 6) || !always_defined.contains(&k))
+            })
     }
 
     fn into_model(self) -> SchemaModel {

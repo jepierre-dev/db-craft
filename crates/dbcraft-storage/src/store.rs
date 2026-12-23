@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{redact_sql_secrets, ConnectionConfig, EngineKind, TlsMode};
 use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
+use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
 use crate::error::StorageError;
 use crate::models::QueryHistoryEntry;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
@@ -71,6 +73,15 @@ impl AppStore {
         self.db_path.as_deref()
     }
 
+    /// What another thread needs to open its own `ConsoleStore` over this database. `None` when
+    /// the store is in memory.
+    pub fn console_source(&self) -> Option<ConsoleSource> {
+        Some(ConsoleSource {
+            path: self.db_path.clone()?,
+            secrets: Arc::clone(&self.secrets),
+        })
+    }
+
     fn init_schema(&self) -> Result<(), StorageError> {
         self.conn.execute_batch(
             r#"
@@ -118,6 +129,7 @@ impl AppStore {
             );
             "#,
         )?;
+        self.conn.execute_batch(CONSOLES_SCHEMA)?;
         // Lightweight forward migrations for existing local databases.
         let _ = self
             .conn
@@ -196,6 +208,8 @@ impl AppStore {
     /// Saves (inserts or updates) a connection. Passwords are NEVER written to SQLite;
     /// they are stored in the OS credential vault via `SecretStore`.
     pub fn save_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
+        // First, so that sessions already open obey a new restriction even if saving fails.
+        MigrationGuard::connection_saved(config);
         let mut config = config.clone();
         config.move_url_password_to_secret();
         let now = Utc::now().to_rfc3339();
@@ -571,6 +585,18 @@ mod tests {
         store.delete_connection(id).unwrap();
         assert!(store.list_connections().unwrap().is_empty());
         assert!(store.secrets.get_password(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn saving_a_restriction_reaches_the_sessions_already_open() {
+        let store = AppStore::open_in_memory().unwrap();
+        let mut config = ConnectionConfig::sqlite_memory("x");
+        store.save_connection(&config).unwrap();
+        let session = MigrationGuard::open(&config);
+        assert!(session.allow_changes().is_ok());
+        config.color_tag = Some("prod".to_string());
+        store.save_connection(&config).unwrap();
+        assert!(session.allow_changes().is_err());
     }
 
     #[test]

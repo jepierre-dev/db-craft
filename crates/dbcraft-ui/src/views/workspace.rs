@@ -56,7 +56,7 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
     let mut close_idx = None;
     let mut add_tab = false;
     let reveal = std::mem::take(&mut app.reveal_active_tab);
-    let in_diagram = app.diagram.as_ref().is_some_and(|d| d.visible);
+    let in_diagram = app.diagram_in_front();
     let (mut show_diagram, mut close_diagram) = (false, false);
 
     egui::Frame::new()
@@ -78,7 +78,7 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                             let start_x = ui.cursor().left();
                             let (clicked, closed) = theme::underline_tab(
                                 ui,
-                                &tab.title,
+                                &tab.label(),
                                 selected,
                                 tab.is_running(),
                                 closable,

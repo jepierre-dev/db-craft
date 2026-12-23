@@ -39,7 +39,13 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // The thread of a session closes the file a little after the session is dropped.
+        for _ in 0..100 {
+            if std::fs::remove_dir_all(&self.0).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
 
@@ -55,9 +61,14 @@ async fn run(session: &mut Session, sql: &str) {
 }
 
 async fn rows(session: &mut Session, sql: &str) -> Vec<Vec<DbValue>> {
-    let options = QueryOptions { max_rows: 10_000 };
+    let options = QueryOptions {
+        max_rows: 10_000,
+        ..QueryOptions::default()
+    };
     match session.execute(sql, options).await {
-        Ok(ExecutionOutcome::Rows(result)) => result.rows,
+        Ok(ExecutionOutcome::Rows(result)) => (0..result.rows.len())
+            .map(|row| result.rows.row(row).unwrap())
+            .collect(),
         other => panic!("{other:?}\n{sql}"),
     }
 }

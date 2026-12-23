@@ -49,7 +49,7 @@ impl DbCraftApp {
     }
 
     pub(crate) fn close_diagram(&mut self) {
-        self.stop_reading();
+        self.stop_diagram_read();
         self.interrupt_design();
         self.diagram = None;
         self.follow_review();
@@ -75,7 +75,7 @@ impl DbCraftApp {
                 return;
             }
         }
-        self.stop_reading();
+        self.stop_diagram_read();
         let (Some(active), Some(diagram)) = (&self.active_connection, &mut self.diagram) else {
             return;
         };
@@ -89,7 +89,7 @@ impl DbCraftApp {
         });
     }
 
-    fn stop_reading(&mut self) {
+    fn stop_diagram_read(&mut self) {
         let diagram = self.diagram.as_mut();
         if let Some(read_id) = diagram.and_then(|d| d.reading.take()) {
             self.worker.send(UiCommand::CancelDiagramRead { read_id });
@@ -98,7 +98,7 @@ impl DbCraftApp {
 
     /// The user does not want to wait, or the connection is gone. What was already drawn stays.
     pub(crate) fn abandon_diagram_read(&mut self) {
-        self.stop_reading();
+        self.stop_diagram_read();
         self.diagram.take_if(|d| d.source.is_none());
     }
 
