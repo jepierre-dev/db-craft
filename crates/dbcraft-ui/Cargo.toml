@@ -9,6 +9,7 @@ chrono.workspace = true
 dbcraft-core.workspace = true
 dbcraft-postgres.workspace = true
 dbcraft-sqlite.workspace = true
+dbcraft-ssh.workspace = true
 dbcraft-storage.workspace = true
 eframe.workspace = true
 egui.workspace = true

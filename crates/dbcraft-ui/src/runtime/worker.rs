@@ -188,7 +188,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
 
 async fn connect(config: ConnectionConfig, sessions: &Sessions, out: &Emitter) {
     let mut public_config = config.clone();
-    public_config.password = None;
+    public_config.forget_secrets();
     match sessions.registry().open_session(&config).await {
         Ok(session) => {
             let info = session.server_info().clone();

@@ -1,4 +1,4 @@
-use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
+use dbcraft_core::{ConnectionConfig, EngineKind, SshConfig, TlsMode};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,8 @@ pub struct ConnectionForm {
     pub color_tag: Option<String>,
     /// `None` lets the connection decide from its host and URL.
     pub tls: Option<TlsMode>,
+    /// Not editable yet. Kept so that saving the form never turns a tunnel into a direct connection.
+    pub ssh: Option<SshConfig>,
     pub error: Option<(FormField, &'static str)>,
     pub test_status: Option<Result<String, String>>,
     /// Identifies the test in progress, so an answer for a form already closed is ignored.
@@ -54,6 +56,7 @@ impl Default for ConnectionForm {
             group: "Local".to_string(),
             color_tag: Some("local".to_string()),
             tls: None,
+            ssh: None,
             error: None,
             test_status: None,
             test_id: None,
@@ -92,6 +95,7 @@ impl ConnectionForm {
             group: cfg.group.clone().unwrap_or_default(),
             color_tag: cfg.color_tag.clone(),
             tls: cfg.tls,
+            ssh: cfg.ssh.clone(),
             ..Self::default()
         };
     }
@@ -157,6 +161,7 @@ impl ConnectionForm {
                     c.move_url_password_to_secret();
                 }
                 c.tls = self.tls;
+                c.ssh = self.ssh.clone();
                 c
             }
         };
@@ -173,6 +178,8 @@ impl ConnectionForm {
 
 #[cfg(test)]
 mod tests {
+    use dbcraft_core::SshAuthMethod;
+
     use super::*;
 
     #[test]
@@ -196,6 +203,20 @@ mod tests {
         let cfg = form.to_config();
         assert_eq!(cfg.url.as_deref(), Some("postgres://ana@db/app"));
         assert_eq!(cfg.password.as_deref(), Some("s3cret"));
+    }
+
+    #[test]
+    fn editing_a_connection_keeps_its_tunnel() {
+        let mut original = ConnectionConfig::postgres("pg", "db.interna", 5432, "app", "ana", None);
+        original.ssh = Some(SshConfig {
+            host: "bastion".to_string(),
+            port: 22,
+            username: "ana".to_string(),
+            auth: SshAuthMethod::Agent,
+        });
+        let mut form = ConnectionForm::default();
+        form.open_edit(&original);
+        assert_eq!(form.to_config().ssh, original.ssh);
     }
 
     #[test]

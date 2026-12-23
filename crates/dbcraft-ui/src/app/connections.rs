@@ -26,7 +26,7 @@ impl DbCraftApp {
             );
         }
         let mut public = cfg.clone();
-        public.password = None;
+        public.forget_secrets();
 
         if let Some(active) = self.active_connection.as_mut() {
             if active.config.id == public.id {
@@ -36,6 +36,8 @@ impl DbCraftApp {
                 // The rest describes the session already open. Showing "solo lectura" over a
                 // session that can still write would be worse than waiting for a reconnection.
                 let needs_reconnect = cfg.password.is_some()
+                    || cfg.ssh_secret.is_some()
+                    || active.config.ssh != public.ssh
                     || active.config.read_only != public.read_only
                     || active.config.host != public.host
                     || active.config.port != public.port
@@ -65,7 +67,7 @@ impl DbCraftApp {
         let mut copy = cfg.clone();
         copy.id = Uuid::new_v4();
         copy.name = format!("{} (copia)", cfg.name);
-        copy.password = None;
+        copy.forget_secrets();
         self.save_connection_entry(&copy);
         self.conn_form.open_edit(&copy);
     }

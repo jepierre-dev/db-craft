@@ -13,7 +13,7 @@ enum Action {
     Run(RunScope),
     Cancel,
     Explain,
-    Switch(ConnectionConfig),
+    Switch(Box<ConnectionConfig>),
     NewConnection,
     QuickSql(&'static str),
     OpenFile,
@@ -119,7 +119,7 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
         Some(Action::Run(scope)) => app.run_active_tab(scope),
         Some(Action::Cancel) => app.cancel_active_query(),
         Some(Action::Explain) => app.explain_active_tab(),
-        Some(Action::Switch(cfg)) => app.connect_to_saved(cfg),
+        Some(Action::Switch(cfg)) => app.connect_to_saved(*cfg),
         Some(Action::NewConnection) => app.conn_form.open_new(EngineKind::Postgres),
         Some(Action::QuickSql(sql)) => app.run_quick_sql(sql),
         Some(Action::OpenFile) => app.open_sql_file(),
@@ -191,7 +191,7 @@ fn target_selector(
     if let Some(cfg) = remembered_connection(app) {
         let tip = format!("Conectar a «{}», la última usada en esta consola", cfg.name);
         if theme::icon_button(ui, p, Icon::Database, p.accent_fg, &tip, true).clicked() {
-            *action = Some(Action::Switch(cfg.clone()));
+            *action = Some(Action::Switch(Box::new(cfg.clone())));
         }
     }
     egui::ComboBox::from_id_salt("console_target_db_combo")
@@ -210,7 +210,7 @@ fn target_selector(
                     .unwrap_or_default();
                 let text = format!("[{tag}] {}{group}", cfg.name);
                 if ui.selectable_label(is_current, text).clicked() && !is_current {
-                    *action = Some(Action::Switch(cfg.clone()));
+                    *action = Some(Action::Switch(Box::new(cfg.clone())));
                 }
             }
             ui.separator();
