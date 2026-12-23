@@ -63,4 +63,16 @@ impl Turn {
         self.stop.notify_one();
         result
     }
+
+    /// Asks the engine to stop and lets the work say how it ended. It can be asked again: between
+    /// two statements there is nothing to interrupt.
+    pub async fn interrupt(&self) -> Result<(), DbError> {
+        let mut phase = self.phase.lock().await;
+        if let Phase::Working(engine) = &*phase {
+            return engine.cancel().await;
+        }
+        *phase = Phase::Over;
+        self.stop.notify_one();
+        Ok(())
+    }
 }

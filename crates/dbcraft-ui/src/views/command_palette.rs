@@ -142,8 +142,8 @@ pub fn render_command_palette(app: &mut DbCraftApp, ctx: &egui::Context) {
             app.bottom_tab = BottomTab::History;
             app.show_consoles();
         }
-        Some(PaletteAction::Diagram(view)) => app.show_diagram(ctx, view),
-        Some(PaletteAction::SampleDiagram) => app.show_sample_diagram(ctx),
+        Some(PaletteAction::Diagram(view)) => app.request_diagram(ctx, Some(view)),
+        Some(PaletteAction::SampleDiagram) => app.request_diagram(ctx, None),
         Some(PaletteAction::ToggleTheme) => app.toggle_theme(ctx),
         None => {}
     }

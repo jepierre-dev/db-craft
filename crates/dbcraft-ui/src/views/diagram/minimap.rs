@@ -1,7 +1,7 @@
 use dbcraft_diagram::Point;
 use egui::{Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 
-use crate::state::{Camera, DiagramState};
+use crate::state::{Camera, DiagramState, MinimapUse};
 use crate::theme::Palette;
 
 const SIZE: Vec2 = Vec2::new(184.0, 124.0);
@@ -18,7 +18,18 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, canvas: Rect
     let bounds = scene.bounds();
     let visible = diagram.camera.visible(size);
     let all_in_view = visible.contains(bounds.min) && visible.contains(bounds.max);
-    if all_in_view || canvas.width() < SIZE.x * 2.0 || canvas.height() < SIZE.y * 2.0 {
+    let now = if all_in_view {
+        MinimapUse::AllInView
+    } else if canvas.width() < SIZE.x * 2.0 || canvas.height() < SIZE.y * 2.0 {
+        MinimapUse::NoRoom
+    } else {
+        MinimapUse::Useful
+    };
+    if std::mem::replace(&mut diagram.minimap_use, now) != now {
+        // The button that shows or hides it has already been drawn.
+        ui.ctx().request_repaint();
+    }
+    if now != MinimapUse::Useful || !diagram.minimap {
         return;
     }
 

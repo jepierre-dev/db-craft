@@ -1072,6 +1072,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcraft-design"
+version = "0.2.0"
+dependencies = [
+ "dbcraft-core",
+ "dbcraft-schema",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "dbcraft-diagram"
 version = "0.2.0"
 
@@ -1153,8 +1162,10 @@ dependencies = [
  "aws-lc-rs",
  "chrono",
  "dbcraft-core",
+ "dbcraft-design",
  "dbcraft-diagram",
  "dbcraft-postgres",
+ "dbcraft-schema",
  "dbcraft-sqlite",
  "dbcraft-ssh",
  "dbcraft-storage",

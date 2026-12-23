@@ -1,3 +1,4 @@
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{ConnectionConfig, ObjectKind, ObjectPath};
 use uuid::Uuid;
 
@@ -19,6 +20,8 @@ impl DbCraftApp {
 
     /// Saves a connection and updates every place that shows it.
     pub(crate) fn save_connection_entry(&mut self, cfg: &ConnectionConfig) {
+        // The storage does it too, but there may be none.
+        MigrationGuard::connection_saved(cfg);
         if let Some(Err(err)) = self.store.as_ref().map(|s| s.save_connection(cfg)) {
             self.messages.notify(
                 Level::Error,
@@ -285,6 +288,7 @@ impl DbCraftApp {
     }
 
     fn unsaved_work(&self) -> Vec<String> {
-        self.tabs.iter().flat_map(QueryTab::unsaved_work).collect()
+        let tabs = self.tabs.iter().flat_map(QueryTab::unsaved_work);
+        tabs.chain(self.design_without_connection()).collect()
     }
 }

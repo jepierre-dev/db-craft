@@ -2,6 +2,12 @@ mod connections;
 #[cfg(test)]
 mod console_results_tests;
 mod consoles;
+mod design;
+mod design_exit;
+#[cfg(test)]
+mod design_flow_tests;
+#[cfg(test)]
+mod design_held_tests;
 #[cfg(test)]
 mod diagram_flow_tests;
 mod diagrams;
@@ -29,6 +35,7 @@ mod window;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
     ConnectionConfig, DbError, DriverRegistry, EngineKind, MetadataNode, ObjectPath,
 };
@@ -52,6 +59,8 @@ pub struct ActiveConnection {
     pub info: ServerInfo,
     /// The last attempt found it cut. The next one opens it again.
     pub lost: bool,
+    /// What the engine will answer if asked to change the schema.
+    pub guard: MigrationGuard,
 }
 
 pub struct DbCraftApp {
@@ -292,6 +301,10 @@ impl DbCraftApp {
             || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
+            || self
+                .diagram
+                .as_ref()
+                .is_some_and(|d| d.refresh_prompt.is_some())
             || self.command_palette_open
             || self
                 .tabs
@@ -344,6 +357,7 @@ impl eframe::App for DbCraftApp {
             views::diff_modal::render_diff_modal(self, ctx);
             views::command_palette::render_command_palette(self, ctx);
             views::parameter_dialog::render_parameter_dialog(self, ctx);
+            views::diagram::render_refresh_dialog(self, ctx);
             views::discard_dialog::render_discard_dialog(self, ctx);
         }
         if self.confirmation.is_none() {

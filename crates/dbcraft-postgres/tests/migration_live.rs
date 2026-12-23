@@ -463,6 +463,7 @@ async fn a_busy_table_makes_it_give_up_on_time() {
         start.elapsed()
     );
     assert!(error.to_string().contains("300 ms"), "{error}");
+    assert!(error.is_in_use());
     run(&mut other, "ROLLBACK").await;
     assert_eq!(snapshot(&mut session, schema).await, before);
     // The limit was only for that transaction.

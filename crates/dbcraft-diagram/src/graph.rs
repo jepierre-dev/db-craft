@@ -1,3 +1,14 @@
+/// How something compares to what is really in the database, while the diagram is being edited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    #[default]
+    Same,
+    New,
+    Changed,
+    /// Still drawn, so that it can be seen that it goes away.
+    Removed,
+}
+
 /// Neutral input of the diagram. Whoever knows the database fills it in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiagramGraph {
@@ -11,6 +22,7 @@ pub struct Table {
     pub schema: String,
     pub name: String,
     pub columns: Vec<Column>,
+    pub mark: Mark,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,6 +35,7 @@ pub struct Column {
     pub nullable: bool,
     /// Unique by itself, not as part of a longer key.
     pub unique: bool,
+    pub mark: Mark,
 }
 
 /// Foreign key: `source` holds the reference and `target` is the referenced table.
@@ -37,6 +50,7 @@ pub struct Relation {
     pub source_columns: Vec<usize>,
     pub target: usize,
     pub target_columns: Vec<usize>,
+    pub mark: Mark,
 }
 
 impl DiagramGraph {

@@ -1,5 +1,5 @@
 use dbcraft_diagram::{
-    sample, to_mermaid, to_svg, Column, DiagramGraph, DiagramScene, Relation, SvgTheme, Table,
+    sample, to_mermaid, to_svg, Column, DiagramGraph, DiagramScene, Mark, Relation, SvgTheme, Table,
 };
 
 const HOSTILE: &str = "a\"b<script>&'c#%\\\n;";
@@ -13,11 +13,13 @@ fn hostile() -> DiagramGraph {
     };
     DiagramGraph {
         tables: vec![Table {
+            mark: Mark::Same,
             schema: "mi esquema".into(),
             name: HOSTILE.into(),
             columns: vec![column],
         }],
         relations: vec![Relation {
+            mark: Mark::Same,
             name: HOSTILE.into(),
             source: 0,
             source_columns: vec![0],

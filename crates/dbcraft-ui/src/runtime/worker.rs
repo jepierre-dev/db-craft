@@ -1,5 +1,6 @@
 use std::sync::{mpsc as std_mpsc, Arc};
 
+use dbcraft_core::domain::schema::SchemaModel;
 use dbcraft_core::{
     apply_row_edits, ConnectionConfig, DbError, DriverRegistry, ExecutionOutcome, ObjectPath,
     QueryOptions, RowPool, RowSpace, TxState,
@@ -10,7 +11,7 @@ use uuid::Uuid;
 use crate::runtime::results;
 use crate::runtime::sessions::{Sessions, Turn};
 use crate::runtime::{host_keys, sql_files, AppEvent, Epoch, UiCommand};
-use crate::state::{DiagramSource, Level};
+use crate::state::{DiagramRead, DiagramSource, Level};
 
 /// Bridges the immediate-mode egui thread with an asynchronous Tokio runtime.
 pub struct BackendWorker {
@@ -125,18 +126,26 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 result: result.map_err(|e| e.to_string()),
             });
         }
-        UiCommand::ReadDiagram { epoch, read_id } => {
-            let result = sessions.read_schema(epoch, read_id).await;
-            out.reached(epoch, &result);
-            out.emit(AppEvent::DiagramRead {
-                epoch,
-                read_id,
-                result: result
-                    .map(|model| DiagramSource::from_model(&model))
-                    .map_err(|e| e.to_string()),
-            });
+        UiCommand::ReadDiagram {
+            epoch,
+            read_id,
+            known,
+        } => {
+            let answer = |result: Result<DiagramRead, DbError>| {
+                out.reached(epoch, &result);
+                out.emit(AppEvent::DiagramRead {
+                    epoch,
+                    read_id,
+                    result: result.map_err(|e| e.to_string()),
+                });
+            };
+            read_diagram(epoch, read_id, known, &sessions, &answer).await;
         }
         UiCommand::CancelDiagramRead { read_id } => sessions.cancel_schema_read(read_id).await,
+        UiCommand::Design(command) => {
+            let emit = |event| out.emit(AppEvent::Design(event));
+            crate::runtime::design::handle(command, &sessions, &emit).await;
+        }
         UiCommand::SaveDiagram { path, content } => {
             let display = path.display().to_string();
             let write = move || sql_files::save(&path, content.as_bytes(), None);
@@ -275,6 +284,31 @@ async fn connect(config: ConnectionConfig, sessions: &Sessions, out: &Emitter) {
             error: err,
         }),
     }
+}
+
+/// Answers at once with what is in memory, if it helps, and again after asking the database.
+async fn read_diagram(
+    epoch: Epoch,
+    read_id: u64,
+    mut known: Option<Arc<SchemaModel>>,
+    sessions: &Sessions,
+    answer: &(dyn Fn(Result<DiagramRead, DbError>) + Sync),
+) {
+    if known.is_none() {
+        if let Some(kept) = sessions.kept_schema(epoch).await {
+            known = Some(Arc::clone(&kept.model));
+            answer(Ok(DiagramRead::Kept {
+                age: kept.age(),
+                source: DiagramSource::from_model(kept.model),
+            }));
+        }
+    }
+    let result = sessions.read_schema(epoch, read_id).await;
+    let result = result.map(|new| match known {
+        Some(old) if Arc::ptr_eq(&old, &new) || old == new => DiagramRead::Unchanged,
+        _ => DiagramRead::Changed(DiagramSource::from_model(new)),
+    });
+    answer(result);
 }
 
 async fn load_children(

@@ -97,7 +97,7 @@ pub(crate) fn normalized(sql: &str) -> String {
     out
 }
 
-fn is_plain(name: &str) -> bool {
+pub(crate) fn is_plain(name: &str) -> bool {
     name.bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         && !name.is_empty()

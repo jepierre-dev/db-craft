@@ -1,7 +1,7 @@
 use dbcraft_core::ConnectionConfig;
 use uuid::Uuid;
 
-use crate::state::TableListing;
+use crate::state::{DiagramView, TableListing};
 
 /// What happens once the user accepts a confirmation dialog.
 pub enum ConfirmedAction {
@@ -24,6 +24,11 @@ pub enum ConfirmedAction {
         port: u16,
     },
     ClearHistory,
+    /// Another diagram, or the example, in the place of one with changes.
+    ReplaceDiagram(Option<DiagramView>),
+    CloseDiagram,
+    /// Stop editing it, without what was changed.
+    DiscardDesign,
     CloseApp,
 }
 

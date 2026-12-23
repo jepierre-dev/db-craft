@@ -8,8 +8,10 @@ publish = false
 [dependencies]
 chrono.workspace = true
 dbcraft-core.workspace = true
+dbcraft-design.workspace = true
 dbcraft-diagram.workspace = true
 dbcraft-postgres.workspace = true
+dbcraft-schema.workspace = true
 dbcraft-sqlite.workspace = true
 dbcraft-ssh.workspace = true
 dbcraft-storage.workspace = true

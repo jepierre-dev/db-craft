@@ -1,6 +1,7 @@
 use egui::{FontId, Key, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
+use crate::state::ScriptCopy;
 use crate::theme::{self, sql_highlight};
 
 /// Asks before something that cannot be undone. Escape always means "no".
@@ -10,6 +11,11 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     };
     let p = app.palette();
     let (mut accepted, mut cancelled) = (false, false);
+    let mut save_script = false;
+    let offers_script = app.offers_script(&confirmation.action);
+    let script = app.diagram.as_ref().map(|d| d.script.clone());
+    let script = script.filter(|_| offers_script).unwrap_or_default();
+    let is_saving = script == ScriptCopy::Saving;
 
     let modal = egui::Modal::new(egui::Id::new("confirm_dialog"))
         .frame(theme::modal_frame(&p, app.theme_mode))
@@ -46,10 +52,24 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     });
             }
 
+            if let ScriptCopy::Failed(error) = &script {
+                ui.label(RichText::new(error).color(p.danger));
+            }
             ui.add_space(16.0);
             theme::button_row(ui, |ui| {
-                let accept = theme::danger_button(&p, confirmation.accept_label, true);
-                accepted = theme::clicked_once(&ui.add(accept));
+                let accept = theme::danger_button(&p, confirmation.accept_label, !is_saving);
+                accepted = theme::clicked_once(&ui.add_enabled(!is_saving, accept));
+                if offers_script {
+                    let label = if is_saving {
+                        "Guardando..."
+                    } else {
+                        "Guardar script"
+                    };
+                    let save = theme::secondary_button(&p, label);
+                    let tip = "Guarda los cambios del diagrama como SQL y después continúa";
+                    let save = ui.add_enabled(!is_saving, save).on_hover_text(tip);
+                    save_script = theme::clicked_once(&save);
+                }
                 let cancel = ui.add(theme::secondary_button(&p, "Cancelar"));
                 // The safe answer holds the focus: a reflex Enter destroys nothing.
                 if ui.memory(|m| m.focused().is_none()) {
@@ -61,7 +81,11 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
 
     if cancelled || theme::dismissed(&modal) || ctx.input(|i| i.key_pressed(Key::Escape)) {
         app.confirmation = None;
-    } else if accepted {
+        app.forget_script();
+    } else if save_script {
+        crate::views::diagram::save_design_script(app);
+    } else if accepted || script == ScriptCopy::Saved {
+        app.forget_script();
         if let Some(confirmation) = app.confirmation.take() {
             app.run_confirmed(confirmation.action, ctx);
         }

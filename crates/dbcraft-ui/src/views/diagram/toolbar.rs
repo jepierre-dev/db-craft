@@ -1,7 +1,7 @@
 use dbcraft_diagram::Point;
 use egui::{FontId, Id, Key, Margin, Modifiers, RichText, TextEdit, Ui};
 
-use super::{input, Request, BARS_HEIGHT};
+use super::{input, Request};
 use crate::state::DiagramState;
 use crate::theme::{self, icons, Icon, Palette};
 use crate::views::count;
@@ -14,8 +14,6 @@ const BUTTON_ZOOM: f32 = 1.25;
 
 pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request> {
     let mut request = None;
-    // What is left under the bar is the canvas, which is what the buttons act on.
-    let full = ui.available_rect_before_wrap();
     egui::Frame::new()
         .fill(p.bg_panel)
         .inner_margin(Margin::symmetric(8, 4))
@@ -23,7 +21,7 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Re
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let canvas = Point::new(full.width(), full.height() - BARS_HEIGHT);
+                let canvas = diagram.canvas;
                 search(diagram, ui, p, canvas);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     request = actions(diagram, ui, p, canvas);

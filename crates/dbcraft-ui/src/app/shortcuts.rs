@@ -73,7 +73,12 @@ impl DbCraftApp {
         if self.close_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
+        // What is being typed in the diagram is a change too.
+        if let Some(diagram) = &mut self.diagram {
+            diagram.finish_draft();
+        }
         let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
+        reasons.extend(self.design_lost_on_exit());
         reasons.extend(self.text_lost_on_exit());
         if reasons.is_empty() {
             return;
@@ -103,6 +108,10 @@ impl DbCraftApp {
             ConfirmedAction::DeleteConnection(id) => self.delete_connection_now(id),
             ConfirmedAction::ForgetSshHost { host, port } => self.forget_ssh_host_now(host, port),
             ConfirmedAction::ClearHistory => self.clear_history_now(),
+            ConfirmedAction::ReplaceDiagram(Some(view)) => self.show_diagram(ctx, view),
+            ConfirmedAction::ReplaceDiagram(None) => self.show_sample_diagram(ctx),
+            ConfirmedAction::CloseDiagram => self.close_diagram(),
+            ConfirmedAction::DiscardDesign => self.stop_design(),
             ConfirmedAction::CloseApp => {
                 self.close_confirmed = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);

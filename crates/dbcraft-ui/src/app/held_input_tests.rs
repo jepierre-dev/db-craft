@@ -51,7 +51,7 @@ fn hold(h: &mut Harness, modifiers: Modifiers, key: Key) {
 }
 
 /// Where a text is painted.
-fn place(h: &mut Harness, text: &str) -> Pos2 {
+pub(super) fn place(h: &mut Harness, text: &str) -> Pos2 {
     fn find(shape: &Shape, text: &str) -> Option<Pos2> {
         match shape {
             Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
@@ -66,7 +66,7 @@ fn place(h: &mut Harness, text: &str) -> Pos2 {
     found.unwrap_or_else(|| panic!("«{text}» is not on screen"))
 }
 
-fn click(h: &mut Harness, pos: Pos2) {
+pub(super) fn click(h: &mut Harness, pos: Pos2) {
     h.frame(vec![Event::PointerMoved(pos)], NONE);
     for pressed in [true, false] {
         let event = Event::PointerButton {
