@@ -25,7 +25,10 @@ pub(crate) async fn read_schema(
             .read_only(true)
             .start()
             .await?;
-        tx.batch_execute("SET LOCAL search_path = ''").await?;
+        // The text of a view needs its tables. Without a limit, a change that somebody left
+        // unconfirmed would keep this waiting forever.
+        tx.batch_execute("SET LOCAL search_path = ''; SET LOCAL lock_timeout = '5s'")
+            .await?;
         let rows = CatalogRows::fetch(tx.client()).await?;
         tx.commit().await?;
         return Ok(rows.into_model());

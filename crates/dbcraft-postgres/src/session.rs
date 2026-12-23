@@ -13,6 +13,7 @@ use dbcraft_core::{
 };
 use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{CancelToken, Client, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -240,9 +241,15 @@ impl DatabaseSession for PostgresSession {
         let tx_state = self.tx_state;
         self.finish_read().await;
         let client = wait_for_client(&mut self.client).await?;
-        schema_reader::read_schema(client, tx_state)
-            .await
-            .map_err(map_pg_err)
+        let schema = schema_reader::read_schema(client, tx_state).await;
+        schema.map_err(|err| match err.code() {
+            Some(&SqlState::LOCK_NOT_AVAILABLE) => DbError::Query(
+                "una transacción sin terminar tiene bloqueada alguna tabla. Si es la de una de \
+                 tus consolas, confírmala o reviértela y vuelve a intentarlo"
+                    .to_string(),
+            ),
+            _ => map_pg_err(err),
+        })
     }
 
     async fn schema_version(&mut self) -> Result<Option<String>, DbError> {
