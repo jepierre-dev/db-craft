@@ -432,3 +432,24 @@ async fn cancelling_a_read_of_the_schema_does_not_stop_the_open_read() {
     let ids: Vec<_> = (0..25).map(|r| rs.rows.value(r, 0).unwrap()).collect();
     assert_eq!(ids, (1..=25).map(DbValue::Int).collect::<Vec<_>>());
 }
+
+/// Asked at once, so it often gets there before the statement starts.
+#[tokio::test]
+async fn cancelling_a_statement_that_is_about_to_start_is_not_forgotten() {
+    let mut session = session_with(&["CREATE TABLE t (id INTEGER)"]).await;
+    let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) \
+                   SELECT count(*) FROM n";
+    let write = format!("INSERT INTO t {endless}");
+    for i in 0..200 {
+        let sql = if i % 2 == 0 { endless } else { &write };
+        let cancel = session.cancel_handle();
+        let running = session.execute(sql, QueryOptions::default());
+        let both = async { tokio::join!(running, cancel.cancel()) };
+        let limit = std::time::Duration::from_secs(10);
+        let (result, _) = tokio::time::timeout(limit, both).await.expect("forgotten");
+        assert!(matches!(result, Err(DbError::Cancelled)), "{result:?}");
+        assert_eq!(count(session.as_mut(), "SELECT 7").await, DbValue::Int(7));
+    }
+    let rows = count(session.as_mut(), "SELECT count(*) FROM t").await;
+    assert_eq!(rows, DbValue::Int(0));
+}

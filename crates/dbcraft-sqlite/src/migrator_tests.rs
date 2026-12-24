@@ -22,7 +22,7 @@ impl Bench {
         let id = ObjectId::generate();
         let folder = std::env::temp_dir().join(format!("dbcraft-test-{}", &id.as_str()[2..]));
         std::fs::create_dir(&folder).unwrap();
-        let conn = Connection::open(folder.join("a.db")).unwrap();
+        let mut conn = Connection::open(folder.join("a.db")).unwrap();
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              CREATE TABLE p (id INTEGER PRIMARY KEY, a TEXT);
@@ -41,7 +41,7 @@ impl Bench {
         assert!(plan.steps.len() > 8 && plan.checks.len() == 2);
         Self {
             folder,
-            cancellation: Arc::new(Cancellation::new(conn.get_interrupt_handle())),
+            cancellation: Arc::new(Cancellation::new(&mut conn).unwrap()),
             conn,
             config: ConnectionConfig::sqlite_memory("x"),
             request: MigrationRequest {
