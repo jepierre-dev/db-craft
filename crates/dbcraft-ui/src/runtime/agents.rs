@@ -37,6 +37,8 @@ pub enum AgentRequest {
     SetEnabled(bool),
     SetAccess {
         id: Uuid,
+        /// The level that the user had in front.
+        shown: AgentAccess,
         level: AgentAccess,
     },
     /// Sent only after the user accepts, in its own dialog, that agents read this production.
@@ -175,7 +177,10 @@ impl<E: Fn(AgentEvent)> Desk<E> {
         let result = match request {
             AgentRequest::Watch(_) => Ok(()),
             AgentRequest::SetEnabled(enabled) => self.store.set_agents_enabled(enabled),
-            AgentRequest::SetAccess { id, level } => self.store.set_agent_access(id, level),
+            AgentRequest::SetAccess { id, shown, level } => {
+                let done = self.store.change_agent_access(id, shown, level);
+                self.tell_if_not(done)
+            }
             AgentRequest::AllowProductionRead(id) => {
                 let allowed = self.store.allow_production_read(id);
                 self.tell_if_not(allowed)

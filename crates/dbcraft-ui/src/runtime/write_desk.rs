@@ -429,7 +429,8 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         self.limits
             .reject(connection, asked.fingerprint, Instant::now());
         if withdraw_permission {
-            if let Err(err) = self.store.set_agent_access(connection, AgentAccess::Read) {
+            // Only downwards: another window may have left less than reading.
+            if let Err(err) = self.store.lower_agent_access(connection, AgentAccess::Read) {
                 (self.emit)(DeskEvent::Failed(format!(
                     "No se pudo quitar la escritura a los agentes. Quítala en «Agentes de IA». {err}"
                 )));
