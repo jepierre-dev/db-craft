@@ -69,7 +69,13 @@ pub struct Client {
 
 impl Client {
     pub fn start(program: &Path, folder: &Folder, password: &str) -> Self {
+        Self::start_in(&folder.0, program, folder, password)
+    }
+
+    /// `current` is the folder where the client starts it, often the project of the user.
+    pub fn start_in(current: &Path, program: &Path, folder: &Folder, password: &str) -> Self {
         let mut process = Command::new(program)
+            .current_dir(current)
             .env("DBCRAFT_DATA_DIR", &folder.0)
             .env("DBCRAFT_TEST_PASSWORD", password)
             .env("DBCRAFT_TEST_SSH_PASSWORD", SSH_PASSWORD)

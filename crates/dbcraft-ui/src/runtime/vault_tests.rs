@@ -12,6 +12,7 @@ pub(crate) struct SlowVault {
     /// Accounts whose question nobody answers yet.
     unanswered: Mutex<Vec<String>>,
     answered: Condvar,
+    /// Questions about connections. The consoles read their key whenever they need it.
     pub asked: AtomicUsize,
 }
 
@@ -33,7 +34,12 @@ impl SlowVault {
     }
 
     fn ask(&self, account: &str) {
-        self.asked.fetch_add(1, Ordering::SeqCst);
+        if ["conn:", "ssh-"]
+            .iter()
+            .any(|kind| account.starts_with(kind))
+        {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+        }
         let waits = |held: &mut Vec<String>| held.iter().any(|h| account.contains(h.as_str()));
         let held = self.unanswered.lock().unwrap();
         drop(self.answered.wait_while(held, waits).unwrap());
@@ -59,14 +65,14 @@ const LONGEST: Duration = Duration::from_secs(20);
 
 struct Scene {
     slow: Arc<SlowVault>,
-    secrets: ConnectionSecrets,
+    secrets: SecretReader,
     vault: Vault,
 }
 
 fn scene() -> Scene {
     let slow = Arc::new(SlowVault::default());
     Scene {
-        secrets: ConnectionSecrets::new(slow.clone()),
+        secrets: SecretReader::new(slow.clone()),
         slow,
         vault: Vault::new(egui::Context::default()),
     }
@@ -107,7 +113,8 @@ fn what_is_read_after_saving_is_what_was_saved() {
     s.slow.hold(config.id);
     let secrets = s.secrets.clone();
     let changes = SecretChanges::to_save(&config, Vec::new());
-    s.vault.change(config.id, secrets.clone(), changes);
+    s.vault
+        .change(config.id, SecretWriter::new(s.slow.clone()), changes);
     let mut asking = config.clone();
     asking.password = None;
     let _read = s.vault.resolve(secrets, asking);

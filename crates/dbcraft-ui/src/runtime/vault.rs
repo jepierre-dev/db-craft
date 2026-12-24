@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use dbcraft_core::ConnectionConfig;
-use dbcraft_storage::{ConnectionSecrets, SecretChanges, StorageError};
+use dbcraft_storage::{SecretChanges, SecretReader, SecretWriter, StorageError};
 use uuid::Uuid;
 
 pub enum VaultEvent {
@@ -52,7 +52,7 @@ impl Vault {
         }
     }
 
-    pub fn resolve(&mut self, secrets: ConnectionSecrets, config: ConnectionConfig) -> PendingRead {
+    pub fn resolve(&mut self, secrets: SecretReader, config: ConnectionConfig) -> PendingRead {
         let (request, wanted) = (Uuid::new_v4(), Arc::new(()));
         let still_wanted = Arc::downgrade(&wanted);
         let id = config.id;
@@ -69,7 +69,7 @@ impl Vault {
     }
 
     /// `id` is the connection. Returns the number of the request.
-    pub fn change(&mut self, id: Uuid, secrets: ConnectionSecrets, changes: SecretChanges) -> Uuid {
+    pub fn change(&mut self, id: Uuid, secrets: SecretWriter, changes: SecretChanges) -> Uuid {
         let request = Uuid::new_v4();
         let answer = move |result| VaultEvent::Changed { request, result };
         self.start(id, move || Some(secrets.apply(&changes)), answer);

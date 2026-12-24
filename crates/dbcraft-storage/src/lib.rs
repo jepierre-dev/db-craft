@@ -12,7 +12,7 @@ mod ssh;
 pub mod store;
 
 pub use agent_activity::{AgentActivityEntry, AgentCall, AgentOutcome};
-pub use connection_secrets::{ConnectionSecrets, SecretChanges};
+pub use connection_secrets::{SecretChanges, SecretReader, SecretWriter};
 pub use consoles::{ConsoleSource, ConsoleStore};
 pub use error::StorageError;
 pub use host_keys::SshHostKeys;

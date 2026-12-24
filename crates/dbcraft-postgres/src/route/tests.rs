@@ -131,8 +131,16 @@ async fn cancelling_takes_the_same_tunnel_with_the_same_verified_tls() {
 async fn a_valid_certificate_of_another_server_is_rejected() {
     let tunnel = FakeTunnel::start().await;
     let result = connect(&tunnel, "postgres://ana@otra.interna.test/app").await;
-    let message = result.err().unwrap().to_string();
-    assert!(message.contains("otro servidor"), "{message}");
+    let error = result.err().unwrap();
+    // The user needs the names to find the mistake, but they stay out of the reason, which is
+    // what everybody else gets.
+    let message = error.to_string();
+    assert!(message.contains("otra.interna.test"), "{message}");
+    let DbError::Certificate { reason, .. } = error else {
+        panic!("{message}");
+    };
+    assert!(reason.contains("otro servidor"), "{reason}");
+    assert!(!reason.contains("interna.test"), "{reason}");
 }
 
 #[tokio::test]

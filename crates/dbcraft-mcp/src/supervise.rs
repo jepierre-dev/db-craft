@@ -45,29 +45,16 @@ impl Supervisor<'_> {
         cancel: Option<Arc<dyn CancelHandle>>,
     ) -> Result<T, CallError> {
         pin!(work);
-        let stop = cancelled(self.signal.clone());
-        pin!(stop);
-        let expired = sleep_until(self.deadline + GRACE);
-        pin!(expired);
-        let mut recheck = interval_at(Instant::now() + RECHECK, RECHECK);
-        let reason = loop {
-            tokio::select! {
-                result = &mut work => {
-                    return result.map_err(|e| match e {
-                        DbError::Connection(_) | DbError::Ssh(_) if cancel.is_some() => {
-                            CallError::Lost
-                        }
-                        other => CallError::from_engine(other, self.config),
-                    });
-                }
-                () = &mut stop => break CallError::Cancelled,
-                () = &mut expired => break CallError::TimedOut,
-                _ = recheck.tick() => {
-                    if let Err(err) = self.gate.check_again(self.config, self.needed).await {
-                        break err;
+        let reason = tokio::select! {
+            result = &mut work => {
+                return result.map_err(|e| match e {
+                    DbError::Connection(_) | DbError::Ssh(_) if cancel.is_some() => {
+                        CallError::Lost
                     }
-                }
+                    other => CallError::from_engine(other, self.config),
+                });
             }
+            reason = self.stopped() => reason,
         };
         if let Some(cancel) = cancel {
             // A request that arrives between two statements has no effect, so it is repeated
@@ -80,6 +67,36 @@ impl Supervisor<'_> {
             }
         }
         Err(reason)
+    }
+
+    /// The same for what is done before there is any database to tell.
+    pub async fn wait<T>(
+        &self,
+        work: impl Future<Output = Result<T, CallError>>,
+    ) -> Result<T, CallError> {
+        tokio::select! {
+            result = work => result,
+            reason = self.stopped() => Err(reason),
+        }
+    }
+
+    /// Resolves when the operation has to stop, with the reason.
+    async fn stopped(&self) -> CallError {
+        tokio::select! {
+            () = cancelled(self.signal.clone()) => CallError::Cancelled,
+            () = sleep_until(self.deadline + GRACE) => CallError::TimedOut,
+            reason = self.withdrawn() => reason,
+        }
+    }
+
+    async fn withdrawn(&self) -> CallError {
+        let mut recheck = interval_at(Instant::now() + RECHECK, RECHECK);
+        loop {
+            recheck.tick().await;
+            if let Err(err) = self.gate.check_again(self.config, self.needed).await {
+                return err;
+            }
+        }
     }
 
     /// Time left for the engine.

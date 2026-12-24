@@ -224,13 +224,13 @@ fn reading_production_needs_its_own_yes() {
     moved.color_tag = Some("dev".to_string());
     panel.store.save_connection(&moved).unwrap();
     panel.click("Permitir la lectura");
+    // Not the change itself, which the panel may have read before the answer.
+    let notice = "La conexión ha cambiado. Revisa su permiso.";
     panel.h.wait_for("aviso", |app| {
-        let Some(Ok(access)) = &app.agents.access else {
-            return false;
-        };
-        access.connections.iter().any(|c| !c.is_production)
+        let mut messages = app.messages.entries().iter();
+        messages.any(|m| m.text == notice)
     });
-    assert!(panel.sees("La conexión ha cambiado. Revisa su permiso."));
+    assert!(panel.sees(notice));
     assert!(!panel.grant(prod.id).production_read_confirmed);
 }
 
@@ -503,6 +503,9 @@ fn an_application_is_connected_undone_and_disconnected() {
 fn activity_is_listed_and_cleared() {
     let mut panel = Panel::open(&[]);
     panel.click("Actividad");
+    panel
+        .h
+        .wait_for("actividad", |app| app.agents.activity.is_some());
     assert!(panel.sees("Ningún agente ha usado DB Craft todavía."));
     let call = AgentCall {
         client: Some("Agente\nraro".to_string()),
@@ -514,10 +517,13 @@ fn activity_is_listed_and_cleared() {
     let outcome = AgentOutcome::Denied;
     let result = panel.store.finish_agent_call(id, outcome, None, 3);
     result.unwrap();
-    panel.h.wait_for(
-        "actividad",
-        |app| matches!(&app.agents.activity, Some(Ok(entries)) if !entries.is_empty()),
-    );
+    // The panel may also read between the two writes, when the call has not ended yet.
+    panel.h.wait_for("actividad", |app| {
+        let Some(Ok(entries)) = &app.agents.activity else {
+            return false;
+        };
+        entries.first().is_some_and(|e| e.outcome == outcome)
+    });
     assert!(panel.sees("Consultó filas · Denegado"));
 
     let long = format!("DELETE FROM t WHERE id IN ({}7)", "1, ".repeat(400));
@@ -540,7 +546,8 @@ fn activity_is_listed_and_cleared() {
             let Some(Ok(entries)) = &app.agents.activity else {
                 return false;
             };
-            entries[0].outcome == outcome && entries[0].sql.as_deref() == Some(sql)
+            let last = entries.first();
+            last.is_some_and(|e| e.outcome == outcome && e.sql.as_deref() == Some(sql))
         });
         panel.click(title);
         assert!(panel.sees(sql), "whole, not cut");
@@ -572,7 +579,10 @@ fn the_panel_takes_the_place_of_the_explorer_and_keeps_quiet() {
 
     panel.h.app.toggle_agents();
     panel.h.app.show_agents_tab(AgentsTab::Access);
-    std::thread::sleep(Duration::from_millis(300));
+    // The last thing it reads when it is opened.
+    panel
+        .h
+        .wait_for("actividad", |app| app.agents.activity.is_some());
     let worker = panel.h.app.agents_worker.take().unwrap();
     worker.drain_events();
     // Longer than a reading: nothing changed, so there is nothing to repaint.

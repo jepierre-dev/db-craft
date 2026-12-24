@@ -11,7 +11,7 @@ use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
-use crate::connection_secrets::{ConnectionSecrets, SecretChanges};
+use crate::connection_secrets::{SecretChanges, SecretReader, SecretWriter};
 use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
 use crate::error::StorageError;
 use crate::host_keys::{SshHostKeys, HOST_KEYS_SCHEMA};
@@ -220,13 +220,13 @@ impl AppStore {
         MigrationGuard::connection_saved(config);
         let changes = self.changes_to_save(config, None)?;
         // Secrets first: if the vault fails, what was saved before stays as it was.
-        self.connection_secrets().apply(&changes)?;
+        self.secret_writer().apply(&changes)?;
         self.save_details(config)
     }
 
-    /// The vault side of the connections, to use it from another thread.
-    pub fn connection_secrets(&self) -> ConnectionSecrets {
-        ConnectionSecrets::new(Arc::clone(&self.secrets))
+    /// To save and delete secrets without holding the store, like `secret_reader`.
+    pub fn secret_writer(&self) -> SecretWriter {
+        SecretWriter::new(Arc::clone(&self.secrets))
     }
 
     /// What the vault has to do before `save_details`. `before` is the connection as it was, if
@@ -385,14 +385,19 @@ impl AppStore {
         &self,
         config: &ConnectionConfig,
     ) -> Result<ConnectionConfig, StorageError> {
-        self.connection_secrets().resolve(config)
+        self.secret_reader().resolve(config)
+    }
+
+    /// To read secrets without holding the store: the vault may take as long as the user does.
+    pub fn secret_reader(&self) -> SecretReader {
+        SecretReader::new(Arc::clone(&self.secrets))
     }
 
     /// Deletes a saved connection and purges its stored secrets from the OS keyring.
     pub fn delete_connection(&self, connection_id: Uuid) -> Result<(), StorageError> {
         // Secrets first: if the vault fails, the row survives and the user can retry.
         let changes = SecretChanges::to_delete(connection_id);
-        self.connection_secrets().apply(&changes)?;
+        self.secret_writer().apply(&changes)?;
         self.delete_details(connection_id)
     }
 

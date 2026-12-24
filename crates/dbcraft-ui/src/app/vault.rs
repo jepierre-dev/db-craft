@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use dbcraft_core::ConnectionConfig;
-use dbcraft_storage::{ConnectionSecrets, SecretChanges};
+use dbcraft_storage::{SecretChanges, SecretReader};
 use uuid::Uuid;
 
 use crate::app::DbCraftApp;
@@ -48,9 +48,9 @@ impl DbCraftApp {
     pub(super) fn read_secrets(&mut self, config: &mut ConnectionConfig) -> Option<PendingRead> {
         config.move_url_password_to_secret();
         let store = self.store.as_ref()?;
-        let missing = ConnectionSecrets::are_missing(config);
+        let missing = SecretReader::are_missing(config);
         missing.then(|| {
-            let secrets = store.connection_secrets();
+            let secrets = store.secret_reader();
             self.vault.resolve(secrets, config.clone())
         })
     }
@@ -80,7 +80,7 @@ impl DbCraftApp {
                 return;
             }
         };
-        let secrets = store.connection_secrets();
+        let secrets = store.secret_writer();
         let request = self.vault.change(config.id, secrets, changes);
         let config = Box::new(config.clone());
         let change = VaultChange::Save {
@@ -106,7 +106,7 @@ impl DbCraftApp {
             self.forget_connection(id);
             return;
         };
-        let secrets = store.connection_secrets();
+        let secrets = store.secret_writer();
         let request = self.vault.change(id, secrets, SecretChanges::to_delete(id));
         self.vault_changes.insert(request, VaultChange::Delete(id));
     }

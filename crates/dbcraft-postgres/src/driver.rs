@@ -53,7 +53,7 @@ pub(crate) fn map_pg_err(err: tokio_postgres::Error) -> DbError {
 /// Explains why a connection could not be opened, including the underlying cause.
 pub(crate) fn map_connect_err(err: tokio_postgres::Error) -> DbError {
     if let Some(explanation) = tls::explain(&err) {
-        return DbError::Connection(explanation);
+        return explanation;
     }
     // Servers that insist on TLS reject the login itself, so the code looks like bad credentials.
     let wants_tls = err.as_db_error().is_some_and(|e| {

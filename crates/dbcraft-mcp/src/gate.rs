@@ -1,11 +1,15 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use dbcraft_core::{AgentAccess, ConnectionConfig, DbError, EngineKind};
 use dbcraft_storage::{AgentCall, AgentOutcome, AppStore, StorageError};
 use thiserror::Error;
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::ssh_errors::explain;
+use crate::vault::Vault;
 
 /// Why a call ends without a result. The text is for the agent.
 #[derive(Debug, Error)]
@@ -43,6 +47,17 @@ pub(crate) enum CallError {
     Busy,
     #[error("No se pudieron leer los datos locales de DB Craft.")]
     Storage,
+    #[error(
+        "El llavero del sistema no respondió a tiempo. Puede estar esperando a que el usuario dé \
+         permiso o lo desbloquee: pídeselo y vuelve a intentarlo."
+    )]
+    Vault,
+    /// This process may have been started in any folder, so it would be anybody's file.
+    #[error(
+        "La conexión no guarda la ruta completa de su archivo. Pide al usuario que la abra y la \
+         guarde de nuevo en DB Craft."
+    )]
+    RelativePath,
 }
 
 impl CallError {
@@ -53,14 +68,15 @@ impl CallError {
             | Self::AmbiguousConnection
             | Self::NotAllowed(_) => AgentOutcome::Denied,
             Self::Blocked(_) => AgentOutcome::Blocked,
-            Self::TimedOut => AgentOutcome::TimedOut,
+            Self::TimedOut | Self::Vault => AgentOutcome::TimedOut,
             Self::Cancelled => AgentOutcome::Cancelled,
             Self::Invalid(_)
             | Self::Engine(_)
             | Self::Tunnel(_)
             | Self::Lost
             | Self::Busy
-            | Self::Storage => AgentOutcome::Failed,
+            | Self::Storage
+            | Self::RelativePath => AgentOutcome::Failed,
         }
     }
 
@@ -71,6 +87,8 @@ impl CallError {
             DbError::Blocked(reason) => Self::Blocked(reason),
             DbError::UnsupportedOperation(reason) => Self::Invalid(format!("Rechazada: {reason}.")),
             DbError::Ssh(error) => Self::Tunnel(explain(&error)),
+            // The detail names the server.
+            DbError::Certificate { reason, .. } => Self::Engine(reason),
             other => {
                 let secrets = [&config.password, &config.ssh_secret];
                 let secrets = secrets.into_iter().flatten().filter(|s| !s.is_empty());
@@ -87,16 +105,20 @@ impl CallError {
 #[derive(Clone)]
 pub(crate) struct Gate {
     store: Arc<Mutex<AppStore>>,
+    /// Apart from the store, which everybody needs.
+    vault: Vault,
 }
 
 impl Gate {
     pub fn new(store: AppStore) -> Self {
         Self {
+            vault: Vault::new(store.secret_reader()),
             store: Arc::new(Mutex::new(store)),
         }
     }
 
-    /// The store reads files and may ask the credential vault: never on the async thread.
+    /// The store reads files: never on the async thread. It must not ask the vault here, because
+    /// everybody else would have to wait for its answer.
     async fn with<T: Send + 'static>(
         &self,
         action: impl FnOnce(&AppStore) -> Result<T, StorageError> + Send + 'static,
@@ -169,14 +191,28 @@ impl Gate {
         }
     }
 
-    /// Adds the password, right before connecting.
-    pub async fn unlock(&self, config: ConnectionConfig) -> Result<ConnectionConfig, CallError> {
+    /// Adds the password. The answer may take long, so the permission has to be checked again
+    /// before connecting.
+    pub async fn unlock(
+        &self,
+        config: ConnectionConfig,
+        limit: Duration,
+    ) -> Result<ConnectionConfig, CallError> {
         if config.engine == EngineKind::Sqlite {
             // A file has no password, and the vault may not even exist.
             return Ok(config);
         }
-        self.with(move |store| store.resolve_with_secret(&config))
-            .await
+        let unlocking = timeout(limit, self.vault.unlock(config));
+        unlocking.await.unwrap_or(Err(CallError::Vault))
+    }
+
+    /// Whether it is clear which database it is. Only asked once the call is on record.
+    pub fn check_path(config: &ConnectionConfig) -> Result<(), CallError> {
+        let is_file = config.engine == EngineKind::Sqlite;
+        if is_file && !Path::new(config.database.trim()).is_absolute() {
+            return Err(CallError::RelativePath);
+        }
+        Ok(())
     }
 
     pub async fn begin(&self, call: AgentCall) -> Result<i64, CallError> {
@@ -187,5 +223,23 @@ impl Gate {
         let work = self.with(move |store| store.finish_agent_call(id, outcome, rows, elapsed_ms));
         // Already reported to the error stream. The entry stays as not finished.
         let _ = work.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_does_not_get_the_names_of_a_certificate() {
+        let config = ConnectionConfig::postgres("pg", "db.interna", 5432, "app", "ana", None);
+        let err = DbError::Certificate {
+            reason: "su certificado es de otro servidor".to_string(),
+            detail: "not valid for name db.interna, only for otra.interna".to_string(),
+        };
+        let CallError::Engine(text) = CallError::from_engine(err, &config) else {
+            panic!("it comes from the server");
+        };
+        assert_eq!(text, "su certificado es de otro servidor");
     }
 }

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
 use uuid::Uuid;
 
@@ -153,6 +155,19 @@ impl ConnectionForm {
         None
     }
 
+    /// Where a file written without its folder is, as the application would open it now. `None` if
+    /// there is nothing to complete. It is what gets saved, because other programs that use the
+    /// connection start in other folders.
+    pub fn full_path(&self) -> Option<String> {
+        let path = self.database.trim();
+        let is_file = self.engine == EngineKind::Sqlite && !path.is_empty() && path != ":memory:";
+        if !is_file || Path::new(path).is_absolute() {
+            return None;
+        }
+        let full = std::path::absolute(path).ok()?;
+        full.to_str().map(str::to_string)
+    }
+
     pub fn to_config(&self) -> ConnectionConfig {
         let or_default = |value: &str, default: &str| match value.trim() {
             "" => default.to_string(),
@@ -161,7 +176,8 @@ impl ConnectionForm {
         let mut cfg = match self.engine {
             EngineKind::Sqlite => ConnectionConfig::sqlite_file(
                 or_default(&self.name, "SQLite"),
-                or_default(&self.database, ":memory:"),
+                self.full_path()
+                    .unwrap_or_else(|| or_default(&self.database, ":memory:")),
             ),
             EngineKind::Postgres => {
                 let mut c = ConnectionConfig::postgres(
@@ -220,6 +236,26 @@ mod tests {
         let cfg = form.to_config();
         assert_eq!(cfg.url.as_deref(), Some("postgres://ana@db/app"));
         assert_eq!(cfg.password.as_deref(), Some("s3cret"));
+    }
+
+    #[test]
+    fn a_file_is_saved_with_its_folder() {
+        let saved = |path: &str| {
+            let mut form = ConnectionForm::default();
+            // As saved by a previous version.
+            form.open_edit(&ConnectionConfig::sqlite_file("ventas", path));
+            assert_eq!(form.database, path, "it is not changed until it is saved");
+            let config = form.to_config();
+            assert_eq!(form.full_path().is_some(), config.database != path);
+            config.database
+        };
+        let folder = std::env::current_dir().unwrap();
+        for path in ["ventas.db", "datos/ventas.db"] {
+            assert_eq!(Path::new(&saved(path)), folder.join(path));
+        }
+        let full = folder.join("ventas.db").to_str().unwrap().to_string();
+        assert_eq!(saved(&full), full);
+        assert_eq!(saved(":memory:"), ":memory:");
     }
 
     #[test]

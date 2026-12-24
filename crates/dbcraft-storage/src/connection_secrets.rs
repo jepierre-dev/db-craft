@@ -10,9 +10,13 @@ use crate::error::StorageError;
 use crate::secrets::{password_account, SecretStore};
 use crate::ssh;
 
-/// Secrets of the saved connections, for any thread.
+/// Reads the secrets of the connections, and nothing else.
 #[derive(Clone)]
-pub struct ConnectionSecrets(Arc<dyn SecretStore>);
+pub struct SecretReader(Arc<dyn SecretStore>);
+
+/// Saves and deletes them.
+#[derive(Clone)]
+pub struct SecretWriter(Arc<dyn SecretStore>);
 
 /// What the vault has to do to save or delete a connection.
 #[derive(Default)]
@@ -56,7 +60,7 @@ impl SecretChanges {
     }
 }
 
-impl ConnectionSecrets {
+impl SecretWriter {
     pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
         Self(secrets)
     }
@@ -67,6 +71,12 @@ impl ConnectionSecrets {
         }
         let mut unused = changes.delete.iter();
         unused.try_for_each(|account| self.0.delete_secret(account))
+    }
+}
+
+impl SecretReader {
+    pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
+        Self(secrets)
     }
 
     /// Whether `config` lacks something that may be in the vault.
@@ -154,7 +164,7 @@ mod tests {
 
     #[test]
     fn it_says_when_something_may_be_in_the_vault() {
-        let missing = ConnectionSecrets::are_missing;
+        let missing = SecretReader::are_missing;
         assert!(!missing(&ConnectionConfig::sqlite_memory("x")));
         let mut config = ConnectionConfig::postgres("pg", "db", 5432, "app", "ana", None);
         assert!(missing(&config));
@@ -170,7 +180,7 @@ mod tests {
 
     #[test]
     fn the_details_never_carry_a_secret_nor_need_the_vault() {
-        let secrets = ConnectionSecrets::new(Arc::new(MemorySecretStore::new()));
+        let secrets = SecretReader::new(Arc::new(MemorySecretStore::new()));
         let store = AppStore::open_in_memory().unwrap();
         let mut config = ConnectionConfig::postgres("pg", "db", 5432, "app", "ana", None);
         config.url = Some("postgres://ana:s3cret@db/app".to_string());

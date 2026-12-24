@@ -25,8 +25,6 @@ impl World {
         let (dir, vault) = (TempDir::new(), Arc::new(SlowVault::default()));
         let store = AppStore::open_at_path(&dir.0.join("app.sqlite"), vault.clone()).unwrap();
         let h = Harness::new(store);
-        // Reading the consoles asks for their key.
-        vault.asked.store(0, Ordering::SeqCst);
         Self {
             h,
             vault,
@@ -150,8 +148,6 @@ fn a_password_just_typed_does_not_wait_to_be_saved() {
 #[test]
 fn what_needs_no_secret_never_asks_the_vault() {
     let mut w = World::new();
-    w.frames();
-    w.vault.asked.store(0, Ordering::SeqCst);
     let config = w.config(None);
     w.h.app.save_connection_entry(&config);
     w.h.app
