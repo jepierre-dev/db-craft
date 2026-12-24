@@ -93,11 +93,57 @@ pub trait CommitPermit: Send + Sync {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WriteReport {
-    /// Rows affected by each statement. `None` when the engine gives no number, as with `DROP`.
+    /// Every row that each statement changed, also those of `elsewhere`. `None` when nobody
+    /// counts them, as with `DROP`.
     pub affected: Vec<Option<u64>>,
+    /// How many of those are not the ones that the statement itself speaks of: in cascade, by
+    /// triggers or rules, or replaced by others. As long as `affected`.
+    pub elsewhere: Vec<u64>,
 }
 
-/// Why a change did not end well. All but `Unknown` mean that nothing was saved.
+impl WriteReport {
+    /// `own` are the rows that the statement speaks of, and `all`, every one that changed.
+    pub fn push(&mut self, own: u64, all: u64) {
+        self.affected.push(Some(all.max(own)));
+        self.elsewhere.push(all.saturating_sub(own));
+    }
+
+    pub fn push_uncounted(&mut self) {
+        self.affected.push(None);
+        self.elsewhere.push(0);
+    }
+
+    /// The last statement changed these too, but only later.
+    pub fn add_to_last(&mut self, rows: u64) {
+        if let (Some(affected), Some(elsewhere)) =
+            (self.affected.last_mut(), self.elsewhere.last_mut())
+        {
+            *affected = Some(affected.unwrap_or(0).saturating_add(rows));
+            *elsewhere = elsewhere.saturating_add(rows);
+        }
+    }
+
+    pub fn total(&self) -> u64 {
+        let rows = self.affected.iter().flatten();
+        rows.fold(0, |sum, rows| sum.saturating_add(*rows))
+    }
+
+    /// Everything counts for the maximum. Without one, nothing may change.
+    pub fn check(&self, max: Option<u64>) -> Result<(), WriteError> {
+        let (affected, max) = (self.total(), max.unwrap_or(0));
+        match affected > max {
+            true => Err(WriteError::TooManyRows { affected, max }),
+            false => Ok(()),
+        }
+    }
+}
+
+/// What nobody can put back, for whoever says that a change was undone.
+pub const NEVER_UNDONE: &str = "Los números que ya dio una secuencia no vuelven atrás, ni lo que \
+                                un trigger o una función haga fuera de la transacción.";
+
+/// Why a change did not end well. All but `Unknown` mean that nothing was saved, except for what
+/// `NEVER_UNDONE` says.
 #[derive(Debug, Error)]
 pub enum WriteError {
     /// `statement` counts from zero. `None` if it was none of them, as with the `COMMIT`.
@@ -107,8 +153,8 @@ pub enum WriteError {
         error: DbError,
     },
     #[error(
-        "Cambiaría {affected} filas y el máximo aprobado es {max}. Se deshizo todo: no se guardó \
-         nada"
+        "Cambiaría {affected} filas, contando las que cambian en cascada, por triggers o reglas, \
+         y el máximo aprobado es {max}. Se deshizo todo: no se guardó nada"
     )]
     TooManyRows { affected: u64, max: u64 },
     /// `CommitPermit` refused.
@@ -205,6 +251,25 @@ mod tests {
         for engine in [EngineKind::Postgres, EngineKind::Sqlite] {
             assert!(!covers("DELETE FROM a\0; DROP TABLE b", engine, 13));
         }
+    }
+
+    #[test]
+    fn every_row_counts_for_the_maximum() {
+        let mut report = WriteReport::default();
+        report.push_uncounted();
+        assert!(report.check(None).is_ok());
+        report.push(2, 102);
+        report.push(3, 1);
+        assert_eq!(report.affected, [None, Some(102), Some(3)]);
+        assert_eq!(report.elsewhere, [0, 100, 0]);
+        report.add_to_last(5);
+        assert_eq!((report.total(), report.elsewhere[2]), (110, 5));
+        assert!(report.check(Some(110)).is_ok());
+        let error = report.check(Some(109)).unwrap_err().to_string();
+        assert!(
+            error.contains("110 filas") && error.contains("es 109"),
+            "{error}"
+        );
     }
 
     #[test]

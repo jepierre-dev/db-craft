@@ -350,6 +350,7 @@ fn two_proposals_in_a_row_share_nothing() {
     };
     let end = WriteReport {
         affected: vec![Some(1)],
+        elsewhere: Vec::new(),
     };
     let id = *id;
     h.app.agent_writes.finish(id, WriteEnd::Ran(Ok(end)));
@@ -497,6 +498,7 @@ fn each_end_says_whether_something_was_saved() {
         (
             WriteEnd::Ran(Ok(WriteReport {
                 affected: vec![None],
+                elsewhere: Vec::new(),
             })),
             ["Cambios guardados", "el motor no da un número"],
         ),

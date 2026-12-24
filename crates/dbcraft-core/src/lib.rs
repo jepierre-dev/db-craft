@@ -12,9 +12,9 @@ pub use domain::{
 };
 pub use ports::{
     ApprovedWrite, ByteStream, CancelHandle, CommitPermit, DatabaseDriver, DatabaseSession,
-    GuardedAction, GuardedDriver, GuardedRequest, GuardedRows, GuardedSession, HostKeyStore,
-    ReadLimits, SpillFile, SpillStorage, StreamConnector, Truncation, TunnelProvider, WriteError,
-    WriteLimits, WriteReport, WriteSession,
+    Foresight, GuardedAction, GuardedDriver, GuardedRequest, GuardedRows, GuardedSession,
+    HostKeyStore, ReadLimits, SideEffect, SpillFile, SpillStorage, StreamConnector, Truncation,
+    TunnelProvider, WriteError, WriteLimits, WriteReport, WriteSession, NEVER_UNDONE,
 };
 pub use services::{
     apply_row_edits, assess_risk, assess_risks, build_diff_sql, build_explain_sql,

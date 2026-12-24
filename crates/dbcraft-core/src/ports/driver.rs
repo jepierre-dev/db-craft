@@ -4,6 +4,7 @@ use async_trait::async_trait;
 
 use crate::domain::{ConnectionConfig, DbError, EngineCapabilities, EngineKind, ServerInfo};
 use crate::ports::approved_write::WriteSession;
+use crate::ports::foresight::Foresight;
 use crate::ports::session::DatabaseSession;
 use crate::ports::tunnel::StreamConnector;
 
@@ -56,6 +57,17 @@ pub trait DatabaseDriver: Send + Sync {
         _tunnel: Arc<dyn StreamConnector>,
     ) -> Result<Box<dyn WriteSession>, DbError> {
         Err(no_writer(self.kind()))
+    }
+
+    /// Looks at what the statements of a proposed change would do in tables that they do not
+    /// name, before asking the user. It only reads, and only what needs neither a password nor
+    /// the network. Without anything to say, the answer is an empty one.
+    async fn foresee(
+        &self,
+        _config: &ConnectionConfig,
+        _statements: &[&str],
+    ) -> Result<Foresight, DbError> {
+        Ok(Foresight::default())
     }
 }
 

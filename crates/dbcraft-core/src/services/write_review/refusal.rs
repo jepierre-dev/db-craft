@@ -29,6 +29,8 @@ pub enum RefusalReason {
     ForbiddenFunction,
     Permissions,
     SystemTable,
+    HiddenWrite,
+    Temporary,
     NotInThisEngine,
     NotAdmitted,
 }
@@ -96,10 +98,18 @@ impl fmt::Display for RefusalReason {
             }
             Self::ForbiddenFunction => {
                 "usa una función que no se permite a los agentes: las que tocan archivos, otras \
-                 sesiones u otros servidores, o las que ejecutan SQL escrito dentro de un texto."
+                 sesiones u otros servidores, las que ejecutan SQL escrito dentro de un texto, o \
+                 «setval», que no se puede deshacer: usa ALTER SEQUENCE … RESTART."
             }
             Self::Permissions => "los roles, los permisos y los dueños no se cambian desde aquí.",
             Self::SystemTable => "las tablas internas del motor no se cambian desde aquí.",
+            Self::HiddenWrite => {
+                "parece cambiar filas dentro de lo que crea, y nadie las contaría. Hazlo en dos \
+                 sentencias. Si es el nombre de una columna, escríbelo entre comillas."
+            }
+            Self::Temporary => {
+                "lo temporal desaparece en cuanto termina el cambio. Usa un WITH o una tabla normal."
+            }
             Self::NotInThisEngine => "este motor no tiene esa sentencia.",
             Self::NotAdmitted => "esta clase de sentencia no se admite aquí.",
         };

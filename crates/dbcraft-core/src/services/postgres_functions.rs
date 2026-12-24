@@ -75,6 +75,8 @@ const FORBIDDEN: &[&str] = &[
     "pg_advisory_*",
     "pg_try_advisory_*",
     "set_config",
+    // It is not undone with the rest. `ALTER SEQUENCE … RESTART` is.
+    "setval",
     // SQL inside a text, which this check cannot see.
     "connectby",
     "crosstab*",
@@ -91,7 +93,7 @@ const FORBIDDEN: &[&str] = &[
 
 /// They write, but without the powers of a superuser all PostgreSQL says is «permission denied».
 /// In a change they are normal.
-const FORBIDDEN_IN_READS: &[&str] = &["nextval", "setval"];
+const FORBIDDEN_IN_READS: &[&str] = &["nextval"];
 
 /// Finds a call to a function that agents may not use when reading.
 ///

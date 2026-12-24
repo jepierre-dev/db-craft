@@ -19,10 +19,12 @@ use rusqlite::limits::Limit;
 use rusqlite::{Connection, Error, ErrorCode, OpenFlags};
 
 use crate::cancellation::{Cancellation, Cancelled, Operation};
+use crate::row_tally::Tally;
 
 const LOCK_RETRY: Duration = Duration::from_millis(20);
 
-type Hook = fn(AuthContext<'_>) -> Authorization;
+pub(crate) type Hook = fn(AuthContext<'_>) -> Authorization;
+pub(crate) const NO_AUTHORIZER: Option<Hook> = None;
 
 struct SqliteWriter {
     conn: Connection,
@@ -70,7 +72,7 @@ fn open(path: &str) -> Result<Connection, DbError> {
     Ok(conn)
 }
 
-fn harden(conn: &Connection) -> Result<(), Error> {
+pub(crate) fn harden(conn: &Connection) -> Result<(), Error> {
     // The waits are ours, so that they can be cancelled.
     conn.busy_timeout(Duration::ZERO)?;
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;")?;
@@ -81,7 +83,7 @@ fn harden(conn: &Connection) -> Result<(), Error> {
 
 /// Everything that is not listed is rejected, including what future versions of SQLite may add.
 /// Mostly transactions, savepoints, `ATTACH`, pragmas and triggers.
-fn authorize(context: AuthContext<'_>) -> Authorization {
+pub(crate) fn authorize(context: AuthContext<'_>) -> Authorization {
     let allowed = match context.action {
         AuthAction::Select
         | AuthAction::Read { .. }
@@ -214,16 +216,15 @@ impl Run {
     fn transaction(&mut self) -> Result<WriteReport, WriteError> {
         let kinds = self.review()?;
         self.begin()?;
-        self.conn
-            .authorizer(Some(authorize as Hook))
-            .map_err(|e| self.failed(None, &e))?;
 
         let mut report = WriteReport::default();
-        let mut total = 0u64;
-        for (i, (sql, kind)) in self.change.statements().zip(kinds).enumerate() {
+        let change = self.change.clone();
+        for (i, (sql, kind)) in change.statements().zip(kinds).enumerate() {
             let limit = Instant::now() + self.change.limits().statement_timeout;
             self.clock.set(Some(limit.min(self.end)));
             self.check(Some(i))?;
+            let tally = Tally::before(&mut self.conn, i, sql);
+            let tally = tally.map_err(|e| self.failed(Some(i), &e))?;
             self.run(sql).map_err(|e| self.failed(Some(i), &e))?;
             if self.conn.is_autocommit() {
                 return Err(WriteError::Unknown(format!(
@@ -231,16 +232,18 @@ impl Run {
                     i + 1
                 )));
             }
-            let affected = (kind == WriteKind::Rows).then(|| self.conn.changes());
-            report.affected.push(affected);
-            total = total.saturating_add(affected.unwrap_or(0));
-            let max = self.change.limits().max_rows.unwrap_or(0);
-            if total > max {
-                return Err(WriteError::TooManyRows {
-                    affected: total,
-                    max,
-                });
+            if kind == WriteKind::Rows {
+                let rows = tally.after(&mut self.conn);
+                let rows = rows.map_err(|e| self.failed(Some(i), &e))?;
+                report.push(rows.own, rows.all);
+            } else {
+                let refusal = tally.refusal_to_drop(&mut self.conn);
+                if let Some(error) = refusal.map_err(|e| self.failed(Some(i), &e))? {
+                    return Err(undone(Some(i), error));
+                }
+                report.push_uncounted();
             }
+            report.check(change.limits().max_rows)?;
         }
         Ok(report)
     }
@@ -275,7 +278,15 @@ impl Run {
         }
     }
 
-    fn run(&self, sql: &str) -> Result<(), Error> {
+    /// Only what the user approved needs the authorizer.
+    fn run(&mut self, sql: &str) -> Result<(), Error> {
+        self.conn.authorizer(Some(authorize as Hook))?;
+        let result = self.run_authorized(sql);
+        self.conn.authorizer(NO_AUTHORIZER)?;
+        result
+    }
+
+    fn run_authorized(&self, sql: &str) -> Result<(), Error> {
         // It fails if there is more than one.
         let mut statement = self.conn.prepare(sql)?;
         if statement.parameter_count() > 0 {

@@ -511,6 +511,7 @@ fn a_change_approved_a_short_while_ago_is_said() {
     let id = *id;
     let report = dbcraft_core::WriteReport {
         affected: vec![Some(1)],
+        elsewhere: Vec::new(),
     };
     h.app.agent_writes.finish(id, WriteEnd::Ran(Ok(report)));
     h.app.agent_writes.close();

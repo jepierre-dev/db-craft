@@ -158,8 +158,12 @@ herramienta aprueba.
   el ratón y pulsar «Aprobar», o sustituir DB Craft. El sistema no separa los programas de un mismo
   usuario.
 - **De lo que no se ve en el SQL.** Un trigger, una regla, una función, una vista o un borrado en
-  cascada pueden hacer más de lo que dice la sentencia, y el máximo de filas no siempre cuenta las
-  que cambien así.
+  cascada pueden cambiar más filas de las que nombra la sentencia. Esas filas ahora **sí** cuentan para
+  el máximo: en SQLite por `total_changes()` y en PostgreSQL por `pg_stat_xact_user_tables`, y pasarse
+  deshace todo. Lo que ese recuento no ve son las escrituras a tablas externas (`FOREIGN TABLE`) y al
+  catálogo, y los valores que ya dio una secuencia. En SQLite, además, la aprobación nombra las tablas
+  hijas que perderían filas y rechaza un `DROP TABLE` que vaciaría en cascada una tabla que no estaba
+  vacía.
 - **De nombres que llevan a otro sitio.** Sin esquema, `pedido` es la primera tabla con ese nombre en el
   `search_path` del usuario.
 - **De aprobar sin leer.** DB Craft comprueba que cada línea ha estado en pantalla, no que la hayas
