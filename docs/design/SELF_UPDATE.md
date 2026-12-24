@@ -10,14 +10,22 @@ see [Decisions for the maintainer](#decisions-for-the-maintainer).
 ## What the user sees
 
 - «Buscar actualizaciones» in `Ctrl+K`, and an icon at the bottom of the left bar. Both open the
-  same dialog.
-- One automatic check a day at most, which can be turned off in that dialog. It says nothing
-  unless there is something new: neither when offline nor when everything is up to date.
+  same dialog, which asks GitHub nothing by itself: that is what «Buscar ahora» is for.
+- One automatic check a day at most, which can be turned off in that dialog, for all the windows. It
+  says nothing unless there is something new: neither when offline nor when everything is up to date.
+- **Before the first automatic check, a notice in the corner**, with «De acuerdo» and «No buscar»:
+
+  > DB Craft buscará versiones nuevas en GitHub una vez al día. GitHub verá tu dirección IP, como
+  > cualquier web, y nada más sobre ti ni tus conexiones.
+
+  It stays until it is answered, and meanwhile nothing is asked. If nobody answers, but it has been
+  in sight for 30 seconds with the window in use, the next start goes ahead. If not, it is shown again.
 - When there is a newer version: a notice, a mark on the icon, and in the dialog its notes with
   «Actualizar», «Saltar esta versión» and «Cerrar». A skipped version is not announced again, but
   is still there if the user asks.
 - «Actualizar» downloads, checks and replaces the programs while the app goes on working. Then it
   offers to restart, now or later. A download goes on with the dialog closed.
+- An offer does not get old: the daily check goes on, and a newer version replaces it.
 - Where it cannot install, the button is «Abrir página de descarga» and the dialog says why.
 
 ## Checking
@@ -31,8 +39,12 @@ web server sees: the IP address and the time. Downloading a package also tells f
 - The version decides, not the «Pre-release» mark of GitHub, which every `0.x` has. For the same
   reason it asks for the list and not for `/releases/latest`, which skips what has that mark.
 - It runs in its own thread, which ends with the check. The automatic one waits 20 seconds after
-  startup. If GitHub could not be reached, it tries again after an hour; only a check that got an
-  answer counts as the one of the day.
+  startup, and reads the setting again just before: another window may have turned it off. If the
+  setting cannot be read, nothing is asked.
+- Only a check that got an answer counts as the one of the day. Without network, or if the thread
+  ends without saying anything, it tries again after an hour. If GitHub refuses (403, 429, 5xx) or its
+  answer makes no sense, it waits one hour, then two, four and so on, up to a day, or what
+  `Retry-After` says if it is longer. A new start does not shorten that wait.
 - The notes are shown as plain text, without links to click: they are not signed.
 
 ## Installing
@@ -44,13 +56,17 @@ only safe within the same disk.
    installed that version, there is only a restart left.
 2. **Signature.** Download `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`, and check them. Nothing else
    is downloaded if this fails.
-3. **Package.** Download it to disk, calculating its SHA-256 on the way, and compare.
-4. **Extract** only `dbcraft` and `dbcraft-mcp`, always to those two names.
+3. **Package.** Download it to disk, in an hour at most. Then read it back to calculate its SHA-256,
+   and compare.
+4. **Extract** only `dbcraft` and `dbcraft-mcp`, always to those two names, from the same open file
+   that has just been read: nobody can have put another in its place. On Windows nobody can write in
+   it either. The sums that the zip and the gzip have inside are checked too.
 5. **Try them.** Run both with `--version`. A program built for a newer system, blocked by the
    antivirus or of another version is found out here, with nothing replaced yet.
 6. **Replace**, first `dbcraft-mcp` and then `dbcraft`.
 
-It can be cancelled until step 6, which only takes some renames. `dbcraft-mcp` is only replaced if
+It can be cancelled until step 6, also while a new program does not answer. Closing the app only
+waits, up to 10 seconds, during step 6, which only takes some renames. `dbcraft-mcp` is only replaced if
 it was there: whoever deleted it does not get it back. The licences and the readme of the folder
 are not touched.
 
@@ -72,25 +88,51 @@ one takes its place, and there is an instant between the two.
 
 - Before replacing, the temporary files are deleted and nothing else has changed.
 - While replacing, the previous programs go back to their place.
-- If the program is killed or the power fails, `old-N` has no `done` mark, and the next start puts
-  the previous versions back. If `dbcraft` itself were missing (only possible without hard links),
-  it is in `.dbcraft-update/old-N`.
-- After a good update, the previous version stays in `old-N` until the new one has opened its
-  window. If it cannot, closing the app and moving the two files back is enough to return. What is
-  still running cannot be deleted on Windows, and goes at a later start.
+- If the program is killed or the power fails, `old-N` has no `done` mark, and the next start
+  decides with its `note`, written before replacing anything. It says which version was being
+  installed, over which one, and the sums of each program before and after:
+
+  | Installed programs | What is done |
+  |---|---|
+  | All are the new ones | Nothing: only the mark was missing |
+  | Each one is the previous, the new or missing | The previous ones go back |
+  | Any is something else | Nothing goes back: the user has installed another version by hand |
+  | The note is not whole | Nothing goes back: nothing had been replaced yet |
+
+  If `dbcraft` itself were missing (only possible without hard links), it is in
+  `.dbcraft-update/old-N`.
+- After a good update, the previous version stays in `old-N` until a program of the new version, or
+  of a later one, has had its window open for 20 seconds. Other windows of the old version do not
+  delete it. If the new one cannot open, closing the app and moving the two files back is enough to
+  return. What is still running cannot be deleted on Windows, and goes at a later start.
+- **Without a release key nothing of this folder is read or touched.** With one, only `dbcraft` and
+  `dbcraft-mcp` can come out of it. If the folder or an `old-N` is a link or a junction, it is
+  neither followed nor emptied.
 
 ### Restarting
 
 Restarting is closing the app: the same questions about open transactions, running statements,
 unsaved cells, texts and diagrams. If the user cancels, nothing happens and the new version waits.
-The new process starts at the very end, when the consoles are already saved.
+The new process starts at the very end, when the consoles are already saved and everything this one
+held has been let go: whatever is added to `on_exit` goes before `start_again`. If the new one cannot
+start, or fails in its first half second, a message of the system says so and where the program is.
+
+### Two versions at the same time
+
+A new `dbcraft-mcp` and a window of the old version can live together for days, and the other way
+round, because each program goes on until somebody closes it. Both use the same local database. So:
+
+**Every change of the local database has to work with the previous version of the other program.** A
+migration may add tables, and columns that can be missing or have a default value. It may not rename
+or delete what the previous version reads or writes, nor change what it means: that waits for a later
+version, once nothing uses it. An old program that finds a newer database has to go on working.
 
 ### When it is not possible
 
 | Case | How it is known |
 |---|---|
 | No release key in the program | The list of keys is empty |
-| Built with cargo, or renamed | The program is not called `dbcraft`, or Cargo's lock is next to it |
+| Built with cargo, or renamed | The program is not called `dbcraft` (with any capitals on Windows), or Cargo's lock is next to it |
 | Installed by a package manager | It is in a folder of Homebrew, Scoop, Chocolatey, WinGet, Nix, Snap or the Microsoft Store |
 | A folder that cannot be written | Creating a file fails. It never asks for more privileges |
 | A system without packages | Only Windows and Linux x86-64, and macOS arm64, have them |
@@ -225,7 +267,8 @@ openssl pkey -in dbcraft-release.pem -pubout -outform DER | tail -c 32 | od -An 
    list instead of to a version, and no version is shown as «Latest». The README is enough to say
    how mature the project is.
 4. **The automatic check is on by default.** Recommended, because there have been security fixes in
-   almost every version. It is the first connection that the app makes on its own.
+   almost every version. It is the first connection that the app makes on its own, and that is why it
+   says so before. It is one constant: `AUTOMATIC_BY_DEFAULT` in `app/updates.rs`.
 5. **Attestations** in `release.yml`. Recommended as an addition; it needs two more permissions in
    that workflow.
 

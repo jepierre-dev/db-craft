@@ -7,8 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- "Buscar actualizaciones", in `Ctrl+K` and at the bottom of the left bar. The app also looks for a new version once a day, asking only GitHub for the list of releases. It can be turned off there.
-- The app can download, check and install a new version, and go back if anything fails. It only does it with signed releases. Until they are, it opens the download page.
+- "Buscar actualizaciones", in `Ctrl+K` and at the bottom of the left bar. When there is a new version, it shows what it brings and opens its download page.
+- The app also looks for a new version once a day. It says so before the first time, and it can be turned off. It only asks GitHub for the list of releases, so GitHub sees your IP address.
 - `dbcraft --version`.
 
 ## [0.3.2] - 2026-12-24
