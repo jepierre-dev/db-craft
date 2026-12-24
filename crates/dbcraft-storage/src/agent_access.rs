@@ -90,9 +90,7 @@ const TABLES: &str = r#"
 impl AppStore {
     pub(crate) fn init_agent_tables(&self) -> Result<(), StorageError> {
         self.conn.execute_batch(TABLES)?;
-        self.conn
-            .execute_batch(crate::agent_activity::ACTIVITY_TABLE)?;
-        Ok(())
+        crate::agent_activity::init_activity_table(&self.conn)
     }
 
     /// The general switch. While it is off no agent can do anything, whatever each connection says.

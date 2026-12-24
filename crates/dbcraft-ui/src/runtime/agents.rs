@@ -165,7 +165,7 @@ impl<E: Fn(AgentEvent)> Desk<E> {
             self.access = Some(access.clone());
             (self.emit)(AgentEvent::Access(access));
         }
-        let activity = self.store.list_agent_activity(MAX_ACTIVITY);
+        let activity = self.store.list_agent_activity_and_approved(MAX_ACTIVITY);
         let activity = activity.map_err(|e| e.to_string());
         if self.activity.as_ref() != Some(&activity) {
             self.activity = Some(activity.clone());
