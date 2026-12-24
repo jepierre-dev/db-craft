@@ -189,9 +189,15 @@ impl DbCraftApp {
     }
 
     /// The user answered «no» to a question, or closed it.
+    /// Whatever comes next is another question, even with the same words.
+    pub(crate) fn take_confirmation(&mut self) -> Option<Confirmation> {
+        self.answered += 1;
+        self.confirmation.take()
+    }
+
     pub(crate) fn cancel_confirmation(&mut self) {
         self.forget_script();
-        let declined = self.confirmation.take().map(|c| c.action);
+        let declined = self.take_confirmation().map(|c| c.action);
         if let Some(ConfirmedAction::ChangeAgentApp { .. }) = declined {
             self.agents.busy = None;
             self.ask_agents(AgentRequest::ForgetProposal);

@@ -72,7 +72,9 @@ fn connection_row(
     let can_connect = !is_active && app.connecting.is_none() && !app.is_unusable(cfg.id);
 
     let size = Vec2::new(ui.available_width(), 27.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let name = cfg.id.to_string();
+    let (rect, resp) =
+        theme::with_name(ui, &name, |ui| ui.allocate_exact_size(size, Sense::click()));
     let hovered = ui.rect_contains_pointer(rect);
     if is_active {
         ui.painter()

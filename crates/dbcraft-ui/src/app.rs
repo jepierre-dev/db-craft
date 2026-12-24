@@ -49,6 +49,8 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod turning_buttons_tests;
+#[cfg(test)]
 mod two_windows_tests;
 pub(crate) mod undo_memory;
 mod vault;
@@ -106,6 +108,8 @@ pub struct DbCraftApp {
     pub(crate) saved_connections: Vec<ConnectionConfig>,
     /// What this window has read of each connection. Another one may have changed it since.
     versions: HashMap<Uuid, SavedAt>,
+    /// Connections that this window has deleted.
+    deleted_here: HashSet<Uuid>,
     pub(crate) active_connection: Option<ActiveConnection>,
     pub(crate) connecting: Option<Connecting>,
     pub(crate) failed_connection: Option<(ConnectionConfig, DbError)>,
@@ -162,6 +166,8 @@ pub struct DbCraftApp {
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
     pub(crate) confirmation: Option<Confirmation>,
+    /// Questions that are over, to tell the next one from them.
+    pub(crate) answered: u64,
     pub(crate) ssh_prompt: Option<SshPrompt>,
     pub(crate) discard_prompt: Option<DiscardPrompt>,
     pub(crate) parameter_prompt: Option<ParameterPrompt>,
@@ -280,6 +286,7 @@ impl DbCraftApp {
             store,
             saved_connections,
             versions,
+            deleted_here: HashSet::new(),
             active_connection: None,
             connecting: None,
             failed_connection: None,
@@ -322,6 +329,7 @@ impl DbCraftApp {
             }),
             conn_form: ConnectionForm::default(),
             confirmation: None,
+            answered: 0,
             ssh_prompt: None,
             discard_prompt: None,
             parameter_prompt: None,

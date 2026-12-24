@@ -88,12 +88,14 @@ pub fn render(
     let mut ui_foot = ui.new_child(UiBuilder::new().max_rect(foot).id_salt("review_foot"));
     let pressed = ui_foot.horizontal(|ui| {
         let script = script_buttons(review, ui, p);
+        // Far from the button to apply, which comes back as soon as this ends: a click meant to
+        // interrupt must not find it under the pointer.
+        if let Some(applying) = &editing.applying {
+            return script.or(running(applying, ui, p));
+        }
         let layout = egui::Layout::right_to_left(egui::Align::Center);
-        let rest = ui.with_layout(layout, |ui| match &editing.applying {
-            Some(applying) => running(applying, ui, p),
-            None => apply_button(review, ui, p, target, has_errors),
-        });
-        script.or(rest.inner)
+        let apply = ui.with_layout(layout, |ui| apply_button(review, ui, p, target, has_errors));
+        script.or(apply.inner)
     });
     pressed.inner.or(request)
 }
@@ -116,9 +118,8 @@ fn running(applying: &Applying, ui: &mut Ui, p: &Palette) -> Option<Request> {
         true => "Interrumpiendo...".to_string(),
         false => format!("Aplicando los cambios... {seconds} s"),
     };
-    ui.label(RichText::new(text).color(p.text_secondary).size(12.5));
     ui.spinner();
-    // It takes the place of the button to apply, where a double click ends.
+    ui.label(RichText::new(text).color(p.text_secondary).size(12.5));
     theme::clicked_once(&stop).then_some(Request::InterruptDesign)
 }
 

@@ -297,6 +297,8 @@ fn transaction_strip(
                             .fill(p.success_bg)
                             .stroke(Stroke::new(1.0_f32, p.success))
                             .corner_radius(CornerRadius::same(6));
+                    // Without it, ROLLBACK takes its place.
+                    let commit = theme::NamedButton::new("COMMIT", commit);
                     let commit = ui
                         .add_enabled(!is_running, commit)
                         .on_hover_text("Guardar los cambios de la transacción");

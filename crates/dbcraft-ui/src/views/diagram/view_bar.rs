@@ -94,7 +94,7 @@ fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) 
             ),
         };
         let ready = diagram.minimap_use == MinimapUse::Useful;
-        let minimap = theme::ghost_button(ui, p, label, None, ready).on_hover_text(tip);
+        let minimap = theme::ghost_switch(ui, p, "minimapa", label, ready).on_hover_text(tip);
         if minimap.clicked() {
             request = Some(Request::ToggleMinimap);
         }

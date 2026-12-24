@@ -83,7 +83,8 @@ pub fn render_tool_stripe(app: &mut DbCraftApp, ctx: &egui::Context) {
                     ThemeMode::Dark => (Icon::Sun, "Cambiar a tema claro"),
                     ThemeMode::Light => (Icon::Moon, "Cambiar a tema oscuro"),
                 };
-                if theme::icon_button(ui, &p, icon, p.text_secondary, tip, true).clicked() {
+                let color = p.text_secondary;
+                if theme::icon_switch(ui, &p, "tema", (icon, color), tip).clicked() {
                     app.toggle_theme(ctx);
                 }
             });

@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - When a statement of a script fails, the message says which of the previous ones were saved, which were undone and which are still pending in an open transaction.
 - Closing right after typing in a console a password that cannot be saved no longer loses the text without asking.
 - `Enter` on a column header always selects the column. It used to sort the rows if the mouse was over the arrow.
+- A question that takes the place of another one, such as closing the app while it is asking something, starts at "Cancelar". `Enter` could accept it.
+- When a button takes the place of another one, such as "Detener" and "Leer más", pressing `Enter` or `Space` again no longer presses the new one.
 
 ### Security
 - Every start moves to the OS credential store the passwords found inside connection URLs, not only the first one after updating. Version 0.1.0 could write them again in a database already updated.
