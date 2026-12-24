@@ -360,3 +360,73 @@ fn passwords_of_earlier_versions_are_moved_with_the_window_open() {
     assert!(h.app.connecting.is_some());
     h.app.cancel_connecting();
 }
+
+#[test]
+fn cleaning_an_old_tunnel_at_the_start_is_not_taken_for_another_window() {
+    let w = World::new();
+    let config = w.config(None);
+    let path = w.dir.0.join("app.sqlite");
+    let store = AppStore::open_unprotected(&path, w.vault.clone()).unwrap();
+    store.save_connection(&config).unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let left = "INSERT INTO deleted_tunnels VALUES (?1)";
+    raw.execute(left, [config.id.to_string()]).unwrap();
+    drop(raw);
+    w.vault.hold(config.id);
+    let mut h = Harness::new(store);
+    w.vault.wait_until_asked(1);
+    assert!(h.app.waits_for_vault(config.id));
+    h.app
+        .move_connection_to_group(config.id, Some("Local".into()));
+    h.app.edit_connection(&config);
+    let typed = h.app.conn_form.to_config();
+    h.app.save_form(&typed);
+    w.vault.answer();
+    h.wait_for("ordenar", |app| !app.waits_for_vault(config.id));
+    let mut said = h.app.messages.entries().iter();
+    assert!(said.all(|m| !m.text.contains("otra ventana")));
+}
+
+#[test]
+fn what_this_window_has_deleted_is_not_blamed_on_another_one() {
+    // The form was already open, and a save that the vault refuses brings it back.
+    for refused in [false, true] {
+        let mut w = World::new();
+        let config = w.held();
+        w.h.app.edit_connection(&config);
+        if refused {
+            w.h.app.conn_form.password = "nueva".into();
+            w.vault.refuses.store(true, Ordering::SeqCst);
+            let typed = w.h.app.conn_form.to_config();
+            w.h.app.save_form(&typed);
+        }
+        w.h.app.delete_connection_now(config.id);
+        w.vault.answer();
+        w.h.wait_for("borrar", |app| !app.waits_for_vault(config.id));
+        w.vault.refuses.store(false, Ordering::SeqCst);
+        w.h.app.delete_connection_now(config.id);
+        w.h.wait_for("borrar", |app| !app.waits_for_vault(config.id));
+        assert!(w.h.app.conn_form.open, "{refused}");
+        assert!(!w.h.app.form_is_up_to_date());
+        let status = w.h.app.conn_form.test_status.clone();
+        let text = status.unwrap().unwrap_err();
+        assert!(text.contains("Has eliminado esta conexión"), "{text}");
+
+        // Saving it creates it again.
+        let typed = w.h.app.conn_form.to_config();
+        assert!(w.h.app.form_is_up_to_date() && w.h.app.save_form(&typed));
+        w.h.wait_for("guardar", |app| app.vault_changes.is_empty());
+        assert_eq!(w.on_disk(), ["lenta"]);
+    }
+}
+
+#[test]
+fn a_connection_that_is_being_deleted_is_not_edited() {
+    let mut w = World::new();
+    let config = w.held();
+    w.h.app.delete_connection_now(config.id);
+    w.h.app.edit_connection(&config);
+    assert!(!w.h.app.conn_form.open && w.said("se está eliminando"));
+    w.vault.answer();
+    w.h.wait_for("borrar", |app| !app.waits_for_vault(config.id));
+}

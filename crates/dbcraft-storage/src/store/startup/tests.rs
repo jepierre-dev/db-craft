@@ -90,7 +90,7 @@ fn a_start_with_nothing_to_move_never_asks_the_vault() {
 #[test]
 fn what_has_to_be_moved_is_listed_and_waits_for_another_thread() {
     type Dirty = fn(Uuid) -> String;
-    let cases: [(bool, bool, Dirty); 5] = [
+    let cases: [(bool, bool, Dirty); 6] = [
         (false, true, |id| {
             format!("UPDATE connections SET url = 'postgres://a:clave@db/app' WHERE id = '{id}'")
         }),
@@ -102,6 +102,10 @@ fn what_has_to_be_moved_is_listed_and_waits_for_another_thread() {
         }),
         (true, true, |id| {
             format!("UPDATE connections SET has_password = 1 WHERE id = '{id}'")
+        }),
+        // Its tunnel was removed, and a password of it stayed in the vault.
+        (false, true, |id| {
+            format!("INSERT INTO deleted_tunnels VALUES ('{id}')")
         }),
         (true, false, |id| {
             format!("DELETE FROM connections WHERE id = '{id}'")

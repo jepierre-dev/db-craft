@@ -80,6 +80,10 @@ impl DbCraftApp {
     }
 
     pub(crate) fn edit_connection(&mut self, shown: &ConnectionConfig) {
+        if self.is_being_deleted(shown.id) {
+            self.warn_if_unusable(shown.id, &shown.name);
+            return;
+        }
         let Some(config) = self.latest(shown) else {
             return;
         };
@@ -132,7 +136,7 @@ impl DbCraftApp {
         }
     }
 
-    /// Without a `text`, it is because of another window.
+    /// Without a `text`, it says who has changed or deleted it.
     fn catch_up_form(&mut self, id: Uuid, mut text: String) {
         let config = self.saved_connections.iter().find(|c| c.id == id);
         let now = config.cloned().zip(self.versions.get(&id).cloned());
@@ -142,6 +146,10 @@ impl DbCraftApp {
                     "Otra ventana de DB Craft ha cambiado esta conexión, y no se ha guardado \
                      nada. Aquí sigue lo que has escrito; lo demás está como en la otra ventana. \
                      Revisa el servidor y las contraseñas antes de volver a intentarlo."
+                }
+                None if self.deleted_here.contains(&id) => {
+                    "Has eliminado esta conexión. Si la guardas se creará de nuevo, y tendrás que \
+                     escribir sus contraseñas."
                 }
                 None => {
                     "Otra ventana de DB Craft ha eliminado esta conexión. Si la guardas se creará \

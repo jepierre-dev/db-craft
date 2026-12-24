@@ -123,6 +123,11 @@ pub(super) fn unprotected(conn: &Connection) -> Result<Vec<String>, StorageError
     ids_where(conn, &format!("{TOGETHER} OR {}", unhidden()))
 }
 
+/// The connections that `purge_deleted_tunnels` is going to hold.
+pub(super) fn with_deleted_tunnel(conn: &Connection) -> Result<Vec<String>, StorageError> {
+    ids_where(conn, "id IN (SELECT connection_id FROM deleted_tunnels)")
+}
+
 impl AppStore {
     /// The password that a connection with a tunnel left where earlier versions look for it.
     /// `has_password` stays set until it is gone, so the next start tries again.

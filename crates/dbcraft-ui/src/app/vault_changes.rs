@@ -87,6 +87,7 @@ impl DbCraftApp {
             }
         };
         self.update_active(&saving.config);
+        self.deleted_here.remove(&id);
         let read = self.versions.insert(id, saved.at.clone());
         // Opened while this was waiting, with these same details.
         let form = &mut self.conn_form;
@@ -274,6 +275,7 @@ impl DbCraftApp {
         self.forget_schema_of(id);
         self.saved_connections.retain(|c| c.id != id);
         self.versions.remove(&id);
+        self.deleted_here.insert(id);
         self.failed_connection.take_if(|(c, _)| c.id == id);
     }
 }

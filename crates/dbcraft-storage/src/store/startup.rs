@@ -35,6 +35,8 @@ impl AppStore {
             .map(|found| found.connection_id)
             .collect();
         ids.extend(tunnel_target::unprotected(&self.conn)?);
+        // The vault may still keep passwords of tunnels that were removed.
+        ids.extend(tunnel_target::with_deleted_tunnel(&self.conn)?);
         let sql = "SELECT EXISTS (SELECT 1 FROM deleted_tunnels)";
         let some_deleted: bool = self.conn.query_row(sql, [], |row| row.get(0))?;
         let is_needed = some_deleted || !ids.is_empty();

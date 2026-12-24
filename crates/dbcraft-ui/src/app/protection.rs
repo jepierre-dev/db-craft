@@ -48,8 +48,8 @@ impl DbCraftApp {
         }
         self.is_being_protected(id).then(|| {
             format!(
-                "Se están pasando al llavero del sistema las contraseñas de «{name}». Podrás \
-                 usarla cuando termine: puede estar esperando tu permiso."
+                "Se están poniendo en orden las contraseñas de «{name}» en el llavero del \
+                 sistema. Podrás usarla cuando termine: puede estar esperando tu permiso."
             )
         })
     }
