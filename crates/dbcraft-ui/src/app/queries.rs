@@ -6,7 +6,9 @@ use uuid::Uuid;
 use crate::app::editing::place_cursor;
 use crate::app::DbCraftApp;
 use crate::runtime::UiCommand;
-use crate::state::{BottomTab, Confirmation, ConfirmedAction, ConnectionRef, Level, Run, RunScope};
+use crate::state::{
+    BottomTab, Confirmation, ConfirmedAction, ConnectionRef, Level, Run, RunScope, Script,
+};
 
 impl DbCraftApp {
     pub(crate) fn run_active_tab(&mut self, scope: RunScope) {
@@ -144,6 +146,9 @@ impl DbCraftApp {
             return;
         }
         tab.end_reading("Se ejecutó otra cosa en esta consola.");
+        if step.is_none() {
+            tab.script = Script::start(tab.tx_state);
+        }
         let step = step.unwrap_or((1, statements.len()));
         let mut queue = std::collections::VecDeque::from(statements);
         let Some(sql) = queue.pop_front() else {

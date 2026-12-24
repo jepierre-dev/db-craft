@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::state::large_text::is_large;
 use crate::state::sql_file;
 use crate::state::text_edit::floor_boundary;
-use crate::state::ResultView;
+use crate::state::{ResultView, Script};
 
 pub const DEFAULT_SQL: &str = "-- Escribe tu consulta SQL y pulsa Ctrl+Enter para ejecutar\n\
 SELECT 'Bienvenido a DB Craft' AS mensaje, 1 AS version;";
@@ -102,6 +102,8 @@ pub struct QueryTab {
 
     pub run: Option<Run>,
     pub queue: VecDeque<String>,
+    /// The statements launched together, of which `run` is one and `queue` the rest.
+    pub script: Script,
     pub tx_state: TxState,
 
     pub last_result: Option<ExecutionOutcome>,
@@ -141,6 +143,7 @@ impl QueryTab {
             cursor_col: 1,
             run: None,
             queue: VecDeque::new(),
+            script: Script::start(TxState::Idle),
             tx_state: TxState::Idle,
             last_result: None,
             last_error: None,

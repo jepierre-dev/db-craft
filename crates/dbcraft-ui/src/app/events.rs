@@ -1,6 +1,6 @@
 use chrono::Utc;
 use dbcraft_core::services::MigrationGuard;
-use dbcraft_core::{leading_keywords, ExecutionOutcome, TxState};
+use dbcraft_core::{leading_keywords, DbError, ExecutionOutcome, TxState};
 use dbcraft_storage::QueryHistoryEntry;
 
 use crate::app::{ActiveConnection, DbCraftApp};
@@ -218,7 +218,7 @@ impl DbCraftApp {
     fn finish_query(
         &mut self,
         run_id: u64,
-        result: Result<ExecutionOutcome, String>,
+        result: Result<ExecutionOutcome, DbError>,
         tx_state: Option<TxState>,
     ) {
         let Some((idx, run)) = self.take_run(run_id, tx_state) else {
@@ -253,6 +253,7 @@ impl DbCraftApp {
                     Level::Success,
                     format!("[{title}] {summary} en {elapsed_ms} ms"),
                 );
+                tab.script.done(&run.sql, tab.tx_state);
                 tab.last_error = None;
                 tab.result_id = run.id;
                 tab.result_origin = Some(run.connection.clone());
@@ -281,19 +282,10 @@ impl DbCraftApp {
                 }
             }
             Err(err) => {
-                let skipped = tab.queue.len();
                 tab.queue.clear();
-                let shown = if total > 1 {
-                    let rest = match skipped {
-                        0 => "Las anteriores sí se ejecutaron.".to_string(),
-                        1 => "La siguiente no se ejecutó.".to_string(),
-                        n => format!("Las {n} siguientes no se ejecutaron."),
-                    };
-                    format!("Falló la sentencia {step} de {total}. {rest}\n{err}")
-                } else {
-                    err.clone()
-                };
-                tab.last_error = Some(shown);
+                let shown = (total > 1).then(|| tab.script.failed(total, &err, tab.tx_state));
+                let err = err.to_string();
+                tab.last_error = Some(shown.unwrap_or_else(|| err.clone()));
                 self.messages.log(Level::Error, format!("[{title}] {err}"));
                 let elapsed = run.started.elapsed().as_millis() as u64;
                 self.record_history(run, elapsed, Err(err));

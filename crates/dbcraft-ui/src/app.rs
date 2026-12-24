@@ -36,6 +36,8 @@ mod protection;
 mod queries;
 pub(crate) mod results;
 mod saved_connections;
+#[cfg(test)]
+mod script_tests;
 mod shortcuts;
 pub(crate) mod ssh;
 #[cfg(test)]
