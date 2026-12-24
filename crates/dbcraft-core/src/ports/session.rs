@@ -11,6 +11,8 @@ use crate::domain::{
 /// Handle that can request real server-side or driver-side cancellation of a running query.
 #[async_trait]
 pub trait CancelHandle: Send + Sync {
+    /// It never waits for the session: whoever asks may be the one who keeps it going, and does
+    /// not do it meanwhile.
     async fn cancel(&self) -> Result<(), DbError>;
 }
 

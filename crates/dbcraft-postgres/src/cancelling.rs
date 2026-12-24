@@ -3,32 +3,44 @@
 //! there. So nothing else may start in a session until every request it had has arrived.
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{ready, Context, Poll};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcraft_core::{CancelHandle, DbError};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::RwLock;
-use tokio_postgres::{CancelToken, Client};
+use tokio::sync::watch;
+use tokio_postgres::{CancelToken, Client, Error};
 
 use crate::route::Route;
+
+/// Each request has its own limit, so waiting for them takes little longer than that.
+const MARGIN: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub(crate) struct PostgresCancelHandle {
     token: CancelToken,
     /// Cancelling opens another connection, which must go the same way as the first one.
     route: Route,
-    requests: Arc<Requests>,
+    requests: Requests,
 }
 
-/// Each request that is on its way shares the lock.
+/// Whoever cancels never waits for the session: it may be the one who has to keep it going.
+#[derive(Clone, Default)]
+struct Requests(Arc<watch::Sender<State>>);
+
 #[derive(Default)]
-struct Requests {
-    on_their_way: Arc<RwLock<()>>,
-    /// Since the last time that somebody asked.
-    were_any: AtomicBool,
+struct State {
+    on_their_way: usize,
+    /// Since the operation began.
+    were_any: bool,
+    /// While it lasts nothing is sent to the server.
+    is_quiet: bool,
+    /// Somebody asked meanwhile, since the operation began.
+    was_held: bool,
+    /// Nobody knows what became of a request: it may still stop anything that runs here.
+    is_in_doubt: bool,
 }
 
 impl PostgresCancelHandle {
@@ -36,29 +48,148 @@ impl PostgresCancelHandle {
         Self {
             token: client.cancel_token(),
             route,
-            requests: Arc::default(),
+            requests: Requests::default(),
         }
     }
 
-    /// Waits until what is sent next is safe from the requests made so far. Tells whether there
-    /// has been any since the last time.
-    pub(crate) async fn settled(&self) -> bool {
-        drop(self.requests.on_their_way.write().await);
-        self.requests.were_any.swap(false, Ordering::SeqCst)
+    /// To be called before anything else by each operation: what was asked for the previous one
+    /// has nothing to do with it. Returns whether the session can still be used.
+    pub(crate) async fn begin(&self) -> bool {
+        self.requests.0.send_modify(|state| state.was_held = false);
+        let limit = self.limit();
+        let begin = |state: &mut State| {
+            let can_go_on = state.on_their_way == 0 || state.is_in_doubt;
+            if can_go_on {
+                state.were_any = false;
+            }
+            can_go_on
+        };
+        self.requests.wait(limit, begin).await;
+        !self.requests.0.borrow().is_in_doubt
+    }
+
+    /// Waits for the requests that are on their way and holds back the next ones, so that nothing
+    /// stops what is sent while it lasts.
+    pub(crate) async fn quiet(&self) -> Quiet<'_> {
+        let quiet = |state: &mut State| {
+            let can_go_on = (state.on_their_way == 0 && !state.is_quiet) || state.is_in_doubt;
+            state.is_quiet |= can_go_on;
+            can_go_on
+        };
+        self.requests.wait(self.limit(), quiet).await;
+        Quiet(&self.requests)
+    }
+
+    /// Runs what ends or undoes something, which no request was meant for.
+    pub(crate) async fn undisturbed(&self, client: &Client, sql: &str) -> Result<(), Error> {
+        let _quiet = self.quiet().await;
+        client.batch_execute(sql).await
+    }
+
+    /// Ends a transaction that is not of the user, whatever happens.
+    pub(crate) async fn commit_own(&self, client: &Client) -> Result<(), Error> {
+        let _quiet = self.quiet().await;
+        let result = client.batch_execute("COMMIT").await;
+        if result.is_err() {
+            // Somebody else may have cancelled it, and then it is still open.
+            let _ = client.batch_execute("ROLLBACK").await;
+        }
+        result
+    }
+
+    /// Whether somebody asked to stop the operation when nothing could be stopped.
+    pub(crate) fn was_held(&self) -> bool {
+        self.requests.0.borrow().was_held
+    }
+
+    fn limit(&self) -> Duration {
+        self.route.timeout() + MARGIN
+    }
+}
+
+impl Requests {
+    /// Tries `step` each time that something changes, until it says that it is done. If it takes
+    /// too long there is something in doubt, and with that every step goes on.
+    async fn wait(&self, limit: Duration, mut step: impl FnMut(&mut State) -> bool) {
+        let mut changes = self.0.subscribe();
+        let waiting = async {
+            while !self.0.send_if_modified(&mut step) {
+                // It cannot fail: the sender is here.
+                let _ = changes.changed().await;
+            }
+        };
+        if tokio::time::timeout(limit, waiting).await.is_err() {
+            self.0.send_modify(|state| {
+                state.is_in_doubt = true;
+                step(state);
+            });
+        }
+    }
+
+    /// `None` if it has to be held back.
+    fn send(&self) -> Option<OnItsWay> {
+        let mut is_held = false;
+        self.0.send_modify(|state| {
+            is_held = state.is_quiet;
+            match is_held {
+                true => state.was_held = true,
+                false => {
+                    state.on_their_way += 1;
+                    state.were_any = true;
+                }
+            }
+        });
+        (!is_held).then(|| OnItsWay {
+            requests: self.clone(),
+            may_arrive: false,
+        })
+    }
+}
+
+/// Lasts for as long as `quiet` does.
+pub(crate) struct Quiet<'a>(&'a Requests);
+
+impl Quiet<'_> {
+    /// Whether there was any request since the operation began.
+    pub(crate) fn after_any(&self) -> bool {
+        self.0 .0.borrow().were_any
+    }
+}
+
+impl Drop for Quiet<'_> {
+    fn drop(&mut self) {
+        self.0 .0.send_modify(|state| state.is_quiet = false);
+    }
+}
+
+/// It counts until it goes away, also if its task is dropped halfway.
+struct OnItsWay {
+    requests: Requests,
+    /// It was handed over, and nobody has said yet that it arrived.
+    may_arrive: bool,
+}
+
+impl Drop for OnItsWay {
+    fn drop(&mut self) {
+        self.requests.0.send_modify(|state| {
+            state.on_their_way -= 1;
+            state.is_in_doubt |= self.may_arrive;
+        });
     }
 }
 
 #[async_trait]
 impl CancelHandle for PostgresCancelHandle {
     async fn cancel(&self) -> Result<(), DbError> {
-        let on_its_way = Arc::clone(&self.requests.on_their_way).read_owned().await;
-        self.requests.were_any.store(true, Ordering::SeqCst);
+        let Some(request) = self.requests.send() else {
+            return Ok(());
+        };
         let (route, token) = (self.route.clone(), self.token.clone());
         // On its own: whoever asked may stop waiting, and that does not bring the request back.
         let sending = tokio::spawn(async move {
-            let result = route.cancel(&token).await;
-            drop(on_its_way);
-            result
+            // All of it, and not only the field: it has to last as long as this.
+            let mut request = request;
+            route.cancel(&token, &mut request.may_arrive).await
         });
         let result = sending.await;
         result.unwrap_or_else(|error| Err(DbError::Internal(error.to_string())))
@@ -109,3 +240,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for UntilClosed<S> {
         Poll::Ready(Ok(()))
     }
 }
+
+#[cfg(test)]
+mod tests;
