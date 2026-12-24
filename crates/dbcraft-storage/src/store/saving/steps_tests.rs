@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dbcraft_core::{ConnectionConfig, SshAuthMethod, SshConfig};
@@ -455,7 +456,8 @@ fn a_window_that_arrives_late_changes_nothing() {
 #[test]
 fn a_deletion_that_fails_says_whether_something_was_lost() {
     for tunnel in [None, Some("uno")] {
-        for at in 0..4 {
+        // The first step only looks whether there is something to lose.
+        for at in 1..5 {
             let bench = Bench::new();
             let store = bench.other();
             let config = bench.config("viejo", tunnel, true);
@@ -469,8 +471,8 @@ fn a_deletion_that_fails_says_whether_something_was_lost() {
                 bench.run(plan, |s| s.delete_connection_over(bench.id, read.as_ref()));
             let is_whole = look(&store).unwrap() == reached(&config);
             match outcome {
-                Outcome::Told(StorageError::Secret(_)) => assert!(at == 0 && is_whole),
-                Outcome::Told(StorageError::DeletedHalfway(_)) => assert!(at > 0 && !is_whole),
+                Outcome::Told(StorageError::Secret(_)) => assert!(at == 1 && is_whole),
+                Outcome::Told(StorageError::DeletedHalfway(_)) => assert!(at > 1 && !is_whole),
                 other => panic!("{tunnel:?} {at}: {other:?}"),
             }
             store.delete_connection(bench.id).unwrap();
@@ -480,6 +482,38 @@ fn a_deletion_that_fails_says_whether_something_was_lost() {
                 assert_eq!(bench.vault.inner.get_secret(&account).unwrap(), None);
             }
         }
+    }
+}
+
+#[test]
+fn a_deletion_that_fails_without_secrets_does_not_say_that_one_was_lost() {
+    /// Fails with the second one that it is asked to delete.
+    struct Failing(MemorySecretStore, AtomicUsize);
+    impl SecretStore for Failing {
+        fn set_secret(&self, account: &str, secret: &str) -> Result<(), StorageError> {
+            self.0.set_secret(account, secret)
+        }
+        fn get_secret(&self, account: &str) -> Result<Option<String>, StorageError> {
+            self.0.get_secret(account)
+        }
+        fn delete_secret(&self, account: &str) -> Result<(), StorageError> {
+            match self.1.fetch_add(1, Ordering::Relaxed) {
+                1 => Err(StorageError::Secret("denegado".to_string())),
+                _ => self.0.delete_secret(account),
+            }
+        }
+    }
+    for (password, is_lost) in [(None, false), (Some("clave".to_string()), true)] {
+        let secrets = Arc::new(Failing(MemorySecretStore::new(), AtomicUsize::new(10)));
+        let dir = Bench::new();
+        let store =
+            AppStore::open_at_path(&dir.folder.join("otro.sqlite"), secrets.clone()).unwrap();
+        let config = ConnectionConfig::postgres("pg", "db", 5432, "app", "ana", password);
+        store.save_connection(&config).unwrap();
+        secrets.1.store(0, Ordering::Relaxed);
+        let err = store.delete_connection(config.id).unwrap_err();
+        let says_so = matches!(err, StorageError::DeletedHalfway(_));
+        assert_eq!(says_so, is_lost, "{err}");
     }
 }
 

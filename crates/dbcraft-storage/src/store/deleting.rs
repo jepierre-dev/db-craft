@@ -29,7 +29,7 @@ impl AppStore {
     fn delete(&self, id: Uuid) -> Result<(), StorageError> {
         let before = self.connection_version(id)?;
         // Secrets first: if the vault fails, the row survives and the user can retry.
-        let watched = Watched::new(self.secrets.as_ref());
+        let watched = Watched::deleting(self.secrets.as_ref());
         let changes = SecretChanges::to_delete(id, before.stored.as_ref());
         let deleted = changes.apply(&watched).and_then(|_| {
             let sql = "DELETE FROM connections WHERE id = ?1";

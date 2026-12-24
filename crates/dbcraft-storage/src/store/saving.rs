@@ -72,6 +72,8 @@ impl ConnectionVersion {
 pub(super) struct Watched<'a> {
     secrets: &'a dyn SecretStore,
     changed: AtomicBool,
+    /// Whether it matters if there was anything to delete.
+    looks_first: bool,
 }
 
 impl<'a> Watched<'a> {
@@ -79,6 +81,15 @@ impl<'a> Watched<'a> {
         Self {
             secrets,
             changed: AtomicBool::new(false),
+            looks_first: false,
+        }
+    }
+
+    /// Deleting what was not there is not a change: nobody has lost anything.
+    pub fn deleting(secrets: &'a dyn SecretStore) -> Self {
+        Self {
+            looks_first: true,
+            ..Self::new(secrets)
         }
     }
 
@@ -102,7 +113,14 @@ impl SecretStore for Watched<'_> {
     }
 
     fn delete_secret(&self, account: &str) -> Result<(), StorageError> {
-        self.note(self.secrets.delete_secret(account))
+        let is_missing = self.looks_first
+            && !self.has_changed()
+            && matches!(self.secrets.get_secret(account), Ok(None));
+        let deleted = self.secrets.delete_secret(account);
+        match is_missing {
+            true => deleted,
+            false => self.note(deleted),
+        }
     }
 }
 
