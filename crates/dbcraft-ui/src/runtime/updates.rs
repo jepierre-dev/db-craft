@@ -22,12 +22,22 @@ pub enum UpdateEvent {
 pub struct UpdateJob {
     events: Receiver<UpdateEvent>,
     cancel: watch::Sender<bool>,
+    /// Whether it can be changing the installed programs.
+    installs: bool,
 }
 
 impl UpdateJob {
     pub fn check(updater: Arc<Updater>, ctx: egui::Context) -> Self {
-        Self::start(ctx, move |runtime, _, tell| {
-            let found = runtime.block_on(updater.newest());
+        Self::start(ctx, false, move |runtime, mut cancel, tell| {
+            let found = runtime.block_on(async {
+                tokio::select! {
+                    found = updater.newest() => Some(found),
+                    _ = cancel.wait_for(|cancel| *cancel) => None,
+                }
+            });
+            let Some(found) = found else {
+                return;
+            };
             // It writes in the folder of the programs, so not before it is of any use.
             let found = found.map(|release| release.map(|release| (release, updater.way())));
             tell(UpdateEvent::Checked(found));
@@ -36,7 +46,7 @@ impl UpdateJob {
 
     pub fn install(updater: Arc<Updater>, release: &Release, ctx: egui::Context) -> Self {
         let version = release.version.clone();
-        Self::start(ctx, move |runtime, cancel, tell| {
+        Self::start(ctx, true, move |runtime, cancel, tell| {
             let mut painted = None;
             let progress = |stage| {
                 let is_last = match stage {
@@ -56,6 +66,7 @@ impl UpdateJob {
 
     fn start(
         ctx: egui::Context,
+        installs: bool,
         work: impl FnOnce(&tokio::runtime::Runtime, watch::Receiver<bool>, &dyn Fn(UpdateEvent))
             + Send
             + 'static,
@@ -73,6 +84,8 @@ impl UpdateJob {
                         let _ = tx.send(event);
                         ctx.request_repaint();
                     });
+                    // Without network, a name that is being looked up can take long.
+                    runtime.shutdown_background();
                 }
                 drop(tx);
                 ctx.request_repaint();
@@ -80,7 +93,11 @@ impl UpdateJob {
         if let Err(err) = started {
             tracing::warn!("no se pudo iniciar el hilo de actualizaciones: {err}");
         }
-        Self { events, cancel }
+        Self {
+            events,
+            cancel,
+            installs,
+        }
     }
 
     pub fn cancel(&self) {
@@ -101,9 +118,12 @@ impl UpdateJob {
         }
     }
 
-    /// Before the program ends: never in the middle of replacing itself.
+    /// Before the program ends: never in the middle of replacing itself. A check is not waited for.
     pub fn finish(self) {
         self.cancel();
+        if !self.installs {
+            return;
+        }
         let deadline = Instant::now() + EXIT_WAIT;
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             if self.events.recv_timeout(left).is_err() {

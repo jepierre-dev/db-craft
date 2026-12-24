@@ -284,6 +284,27 @@ fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
     assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
 }
 
+#[test]
+fn closing_does_not_wait_for_a_check() {
+    let mut desk = Desk::new();
+    desk.world.answer(
+        LIST,
+        Answer {
+            stop_at: Some(1),
+            ..Answer::ok("[]")
+        },
+    );
+    desk.open();
+    desk.h
+        .wait_for("pregunta", |app| app.updates.step == UpdateStep::Checking);
+    while desk.checks() == 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let started = Instant::now();
+    desk.h.app.finish_update();
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
 /// As long as `RELEASE_KEYS` is empty, this is what users have.
 #[test]
 fn without_a_release_key_it_only_opens_the_page() {
