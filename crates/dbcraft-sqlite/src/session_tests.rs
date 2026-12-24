@@ -453,3 +453,15 @@ async fn cancelling_a_statement_that_is_about_to_start_is_not_forgotten() {
     let rows = count(session.as_mut(), "SELECT count(*) FROM t").await;
     assert_eq!(rows, DbValue::Int(0));
 }
+
+/// What it was for has ended, and this read gives other rows if it is repeated.
+#[tokio::test]
+async fn cancelling_when_nothing_runs_does_not_end_the_open_read() {
+    let mut session = session_with(&["CREATE TABLE t (id INTEGER)"]).await;
+    let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) \
+               SELECT i, random() FROM n";
+    let id = open_rows(session.as_mut(), sql, 100).await.more.unwrap().id;
+    session.cancel_handle().cancel().await.unwrap();
+    let page = session.fetch_more(id, 100).await.unwrap();
+    assert_eq!(page.rows.len(), 100);
+}
