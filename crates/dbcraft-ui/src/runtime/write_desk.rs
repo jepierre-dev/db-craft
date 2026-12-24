@@ -53,6 +53,8 @@ pub enum DeskEvent {
 enum Message {
     Decided(WriteDecision),
     Ran(RunEnd),
+    /// The permissions may have changed: there is no need to wait for the next look.
+    Look,
     Close,
 }
 
@@ -103,6 +105,10 @@ impl WriteDesk {
 
     pub fn decide(&self, decision: WriteDecision) {
         let _ = self.tx.send(Message::Decided(decision));
+    }
+
+    pub fn look_now(&self) {
+        let _ = self.tx.send(Message::Look);
     }
 
     pub fn drain_events(&self) -> Vec<DeskEvent> {
@@ -176,7 +182,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             match messages.recv_timeout(rest) {
                 Ok(Message::Decided(decision)) => self.decided(decision),
                 Ok(Message::Ran(end)) => self.ended(end),
-                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Message::Look) | Err(RecvTimeoutError::Timeout) => {}
                 Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => break,
             }
         }

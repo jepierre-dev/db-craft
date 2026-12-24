@@ -21,9 +21,6 @@ pub enum AgentAccess {
 impl AgentAccess {
     pub const ALL: [Self; 4] = [Self::None, Self::Schema, Self::Read, Self::Write];
 
-    /// What the user can choose. `Write` joins once everything behind it is ready.
-    pub const SELECTABLE: [Self; 3] = [Self::None, Self::Schema, Self::Read];
-
     /// Name shown to the user.
     pub fn label(self) -> &'static str {
         match self {
@@ -163,10 +160,5 @@ mod tests {
         config.color_tag = Some("prod".to_string());
         assert_eq!(grant.access_to(&config), AgentAccess::Schema);
         assert_eq!(AgentGrant::default().access_to(&config), AgentAccess::None);
-    }
-
-    #[test]
-    fn writing_cannot_be_chosen_yet() {
-        assert!(!AgentAccess::SELECTABLE.contains(&AgentAccess::Write));
     }
 }

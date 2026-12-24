@@ -234,6 +234,78 @@ fn reading_production_needs_its_own_yes() {
     assert!(!panel.grant(prod.id).production_read_confirmed);
 }
 
+#[test]
+fn proposing_changes_needs_its_own_yes() {
+    let dev = connection("taller", "dev");
+    let mut panel = Panel::open(&[&dev]);
+    let question = "¿Permitir que los agentes propongan cambios en «taller»?";
+    for answer in [Key::Enter, Key::Escape] {
+        panel.click("Escritura");
+        assert!(panel.sees(question));
+        assert!(panel.sees("no se ejecuta nada sin que lo apruebes"));
+        assert!(panel.sees("También podrán consultar sus filas"));
+        // Enter is «Cancelar», where the keyboard starts.
+        panel.h.key(Modifiers::NONE, answer);
+        assert!(!panel.sees(question));
+        settle(&mut panel);
+        assert_eq!(panel.grant(dev.id), AgentGrant::default(), "{answer:?}");
+    }
+
+    // The connection changes with the question open: it was not for this one.
+    panel.click("Escritura");
+    let mut moved = dev.clone();
+    moved.database = "nominas.db".to_string();
+    panel.store.save_connection(&moved).unwrap();
+    panel.click("Permitir proponer cambios");
+    let notice = "La conexión ha cambiado. Revisa su permiso.";
+    panel.h.wait_for("aviso", |app| {
+        let mut messages = app.messages.entries().iter();
+        messages.any(|m| m.text == notice)
+    });
+    assert_eq!(panel.grant(dev.id).level, AgentAccess::None);
+
+    panel.h.wait_for("otra base", |app| {
+        let Some(Ok(access)) = &app.agents.access else {
+            return false;
+        };
+        access.connections[0].target.database == "nominas.db"
+    });
+    panel.click("Escritura");
+    panel.click("Permitir proponer cambios");
+    panel.wait_for_grant(dev.id, AgentAccess::Write);
+    assert!(panel.sees("Solo se hacen los que apruebes."));
+    // Going down asks nothing.
+    panel.click("Lectura");
+    panel.wait_for_grant(dev.id, AgentAccess::Read);
+    panel.click("Escritura");
+    assert!(panel.sees(question));
+    assert!(!panel.sees("También podrán consultar sus filas"));
+}
+
+#[test]
+fn where_changes_cannot_be_proposed_it_says_why() {
+    let mut read_only = connection("ventas", "dev");
+    read_only.read_only = true;
+    let mut unmarked = connection("ventas", "dev");
+    unmarked.color_tag = None;
+    let prod = connection("ventas", "prod");
+    for (config, why) in [
+        (read_only, "desmarca «Solo lectura»"),
+        (unmarked, "elige uno en «Color»"),
+        (prod, "nunca pueden proponer cambios en producción"),
+    ] {
+        let mut panel = Panel::open(&[&config]);
+        assert!(!panel.sees(why));
+        panel.click("Escritura");
+        assert!(panel.h.app.confirmation.is_none() && panel.sees(why));
+        settle(&mut panel);
+        assert_eq!(panel.grant(config.id), AgentGrant::default());
+        panel.click("Solo esquema");
+        panel.wait_for_grant(config.id, AgentAccess::Schema);
+        assert!(!panel.sees(why));
+    }
+}
+
 /// Leaves time for anything that was asked by mistake to reach the disk.
 fn settle(panel: &mut Panel) {
     panel.h.app.show_agents_tab(AgentsTab::Apps);

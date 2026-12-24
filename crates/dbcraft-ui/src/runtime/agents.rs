@@ -5,7 +5,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::AgentAccess;
+use dbcraft_core::{AgentAccess, WriteTarget};
 use dbcraft_mcp::clients::{
     self, AppliedChange, ClientConfigError, ClientKind, ClientPaths, ConfigChange, ServerEntry,
 };
@@ -41,6 +41,8 @@ pub enum AgentRequest {
     },
     /// Sent only after the user accepts, in its own dialog, that agents read this production.
     AllowProductionRead(Uuid),
+    /// The same, that agents propose changes in the connection as it was in the question.
+    AllowWrites(Box<WriteTarget>),
     ClearActivity,
     ReadApps,
     /// Calculates a change and keeps it until it is applied, forgotten or replaced.
@@ -174,7 +176,14 @@ impl<E: Fn(AgentEvent)> Desk<E> {
             AgentRequest::Watch(_) => Ok(()),
             AgentRequest::SetEnabled(enabled) => self.store.set_agents_enabled(enabled),
             AgentRequest::SetAccess { id, level } => self.store.set_agent_access(id, level),
-            AgentRequest::AllowProductionRead(id) => self.allow_production_read(id),
+            AgentRequest::AllowProductionRead(id) => {
+                let allowed = self.store.allow_production_read(id);
+                self.tell_if_not(allowed)
+            }
+            AgentRequest::AllowWrites(shown) => {
+                let allowed = self.store.allow_agent_writes(&shown);
+                self.tell_if_not(allowed)
+            }
             AgentRequest::ClearActivity => self.store.clear_agent_activity(),
             AgentRequest::ReadApps => {
                 self.read_apps();
@@ -207,8 +216,8 @@ impl<E: Fn(AgentEvent)> Desk<E> {
         }
     }
 
-    fn allow_production_read(&self, id: Uuid) -> Result<(), StorageError> {
-        if !self.store.allow_production_read(id)? {
+    fn tell_if_not(&self, allowed: Result<bool, StorageError>) -> Result<(), StorageError> {
+        if !allowed? {
             (self.emit)(AgentEvent::NotConfirmed);
         }
         Ok(())
