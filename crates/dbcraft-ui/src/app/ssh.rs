@@ -34,9 +34,8 @@ pub(crate) fn failure_text(config: &ConnectionConfig, error: &DbError) -> String
 }
 
 impl DbCraftApp {
-    /// Opens the form, where the problem is if its tunnel has just failed.
-    pub(crate) fn edit_connection(&mut self, cfg: &ConnectionConfig) {
-        self.conn_form.open_edit(cfg);
+    /// If the tunnel of what is being edited has just failed, the form opens where the problem is.
+    pub(super) fn point_form_to_failure(&mut self, cfg: &ConnectionConfig) {
         let failed = self.failed_connection.as_ref();
         if let Some((_, DbError::Ssh(error))) = failed.filter(|(c, _)| c.id == cfg.id) {
             self.conn_form.ssh.point_to(error);

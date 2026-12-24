@@ -84,6 +84,7 @@ impl DbCraftApp {
             return;
         };
         self.conn_form.open_edit(&config);
+        self.point_form_to_failure(&config);
         let version = self.versions.get(&config.id).cloned();
         self.conn_form.read = version.map(|version| (config, version));
     }
