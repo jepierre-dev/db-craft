@@ -227,11 +227,13 @@ pub(crate) async fn fetch_more(
         timer.abort();
     }
     let own = cursor.own_transaction;
+    let mut writes_before = 0;
     if !own {
+        [writes_before] = ask_numbers(client, COUNT_WRITES).await?;
         // Scrolling must never spoil the work of the user.
         client.batch_execute("SAVEPOINT dbcraft_read").await?;
     }
-    match next_page(client, &mut cursor, max_rows).await {
+    match next_page(client, &mut cursor, max_rows, writes_before).await {
         Ok((page, more)) => {
             if !own {
                 client
@@ -257,10 +259,12 @@ pub(crate) async fn fetch_more(
 }
 
 /// Reads the page and tells if the cursor can stay open. Its own transaction may end here.
+/// A query that has started to write runs to its end, whoever the transaction belongs to.
 async fn next_page(
     client: &Client,
     cursor: &mut Cursor,
     max_rows: usize,
+    writes_before: i64,
 ) -> Result<(RowPage, bool), ReadError> {
     let first = Some(&cursor.pending);
     let width = cursor.pending.len();
@@ -271,6 +275,13 @@ async fn next_page(
         cursor.pending = pending;
     }
     if !cursor.own_transaction {
+        if more {
+            let [after] = ask_numbers(client, COUNT_WRITES).await?;
+            if after != writes_before {
+                run_to_the_end(client, &cursor.name).await?;
+                more = false;
+            }
+        }
         return Ok((page, more));
     }
     if more {

@@ -330,6 +330,40 @@ async fn writes_that_return_rows_are_saved_before_answering() {
     assert_eq!(count(s, "SELECT count(*) FROM t").await, DbValue::Int(25));
 }
 
+#[tokio::test]
+async fn a_write_with_more_rows_than_fit_tells_if_it_fails_at_the_end() {
+    let mut session = session_with(&[
+        "PRAGMA foreign_keys = ON",
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+        "CREATE TABLE t (id INTEGER REFERENCES parent DEFERRABLE INITIALLY DEFERRED, v TEXT)",
+    ])
+    .await;
+    let s = session.as_mut();
+    let sql = format!("{} RETURNING id", numbers(25));
+    let err = s.execute(&sql, paged(10)).await.unwrap_err();
+    assert!(err.to_string().contains("FOREIGN KEY"), "{err}");
+    assert_eq!(count(s, "SELECT count(*) FROM t").await, DbValue::Int(0));
+}
+
+#[tokio::test]
+async fn a_rejected_commit_leaves_the_transaction_open() {
+    let mut session = session_with(&[
+        "PRAGMA foreign_keys = ON",
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+        "CREATE TABLE t (id INTEGER REFERENCES parent DEFERRABLE INITIALLY DEFERRED)",
+        "BEGIN",
+        "INSERT INTO t VALUES (1)",
+    ])
+    .await;
+    let commit = session.execute("COMMIT", QueryOptions::default()).await;
+    assert!(commit.is_err());
+    assert_eq!(session.tx_state(), TxState::InTransaction);
+    for sql in ["INSERT INTO parent VALUES (1)", "COMMIT"] {
+        session.execute(sql, QueryOptions::default()).await.unwrap();
+    }
+    assert_eq!(session.tx_state(), TxState::Idle);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_can_be_cancelled() {
     let mut session = session_with(&["CREATE TABLE t (id INTEGER, v TEXT)", &numbers(3000)]).await;

@@ -56,7 +56,8 @@ pub(crate) fn start(
 ) -> ReadEnd {
     let started = Instant::now();
     let columns = column_metadata(&stmt);
-    let keep_open = options.keep_open.is_some() && stmt.readonly();
+    let writes = !stmt.readonly();
+    let keep_open = options.keep_open.is_some() && !writes;
     let repeatable = !depends_on_the_moment(&sql);
     let mut reader = Reader {
         conn,
@@ -81,6 +82,12 @@ pub(crate) fn start(
     let page = reader
         .advance(&mut rows)
         .and_then(|()| reader.page(&mut rows, options.max_rows.max(1)));
+    // SQLite can still reject the whole statement after its last row, and only says so there.
+    let page = if writes {
+        reader.discard_the_rest(&mut rows).and(page)
+    } else {
+        page
+    };
     let mut page = match page {
         Ok(page) => page,
         Err(err) => {
@@ -156,6 +163,13 @@ pub(crate) fn resume(
 impl Reader<'_> {
     fn advance(&self, rows: &mut Rows<'_>) -> Result<(), DbError> {
         rows.advance().map_err(map_sqlite_err)
+    }
+
+    fn discard_the_rest(&self, rows: &mut Rows<'_>) -> Result<(), DbError> {
+        while rows.get().is_some() {
+            self.advance(rows)?;
+        }
+        Ok(())
     }
 
     /// Reads a page starting at the current row, and leaves `rows` at the one after it.
