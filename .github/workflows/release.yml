@@ -25,7 +25,7 @@ jobs:
       prerelease: ${{ steps.ver.outputs.prerelease }}
       publish: ${{ steps.ver.outputs.publish }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Verify SemVer version and, when publishing, its tag
@@ -80,7 +80,7 @@ jobs:
       # Cargo only reads this variable for the MSVC target. Linux and macOS ignore it.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Linux UI & keyring dev libraries
@@ -121,7 +121,7 @@ jobs:
           New-Item -ItemType Directory -Path "$stage\licenses" | Out-Null
           Copy-Item crates\dbcraft-ui\assets\fonts\*-OFL.txt "$stage\licenses\"
           Compress-Archive -Path "$stage\*" -DestinationPath "$stage.zip" -Force
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.target_name }}
           path: dbcraft-v${{ needs.validate.outputs.version }}-${{ matrix.target_name }}.${{ matrix.archive_ext }}
@@ -133,7 +133,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-*
           path: dist
@@ -144,7 +144,7 @@ jobs:
           sha256sum -- * > ../SHA256SUMS.txt
           cat ../SHA256SUMS.txt
           test "$(wc -l < ../SHA256SUMS.txt)" -eq 3
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checksums
           path: SHA256SUMS.txt
@@ -171,10 +171,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "{package-${{ matrix.target_name }},checksums}"
           path: dist
@@ -208,7 +208,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
@@ -216,7 +216,7 @@ jobs:
         working-directory: dist
         run: sha256sum --check --strict SHA256SUMS.txt
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           name: "DB Craft v${{ needs.validate.outputs.version }}"
           prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
