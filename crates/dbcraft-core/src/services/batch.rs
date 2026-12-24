@@ -19,7 +19,8 @@ pub async fn apply_row_edits_unless(
     statements: &[String],
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<usize, DbError> {
-    let (open, commit, rollback): (&str, &str, &[&str]) = match session.tx_state() {
+    let before = session.tx_state();
+    let (open, commit, rollback): (&str, &str, &[&str]) = match before {
         TxState::Idle => ("BEGIN", "COMMIT", &["ROLLBACK"]),
         TxState::InTransaction => (
             "SAVEPOINT dbcraft_apply",
@@ -61,6 +62,13 @@ pub async fn apply_row_edits_unless(
             Ok(_) => {}
             // The server undoes what the lost session had not saved.
             Err(DbError::Connection(_)) => break,
+            // SQLite undoes the whole transaction when it stops a change halfway.
+            Err(_) if session.tx_state() == TxState::Idle => {
+                return Err(match before {
+                    TxState::Idle => failure,
+                    _ => whole_transaction_lost(failure),
+                })
+            }
             Err(undo) => {
                 return Err(DbError::Query(format!(
                     "{failure}\nAdemás no se pudieron revertir los cambios: {undo}"
@@ -69,6 +77,17 @@ pub async fn apply_row_edits_unless(
         }
     }
     Err(failure)
+}
+
+fn whole_transaction_lost(failure: DbError) -> DbError {
+    let reason = match failure {
+        DbError::Query(reason) => reason,
+        other => other.to_string(),
+    };
+    DbError::Query(format!(
+        "{reason}\nLa base de datos deshizo la transacción entera: también se perdió lo que habías \
+         hecho antes en ella."
+    ))
 }
 
 fn cancelled() -> DbError {

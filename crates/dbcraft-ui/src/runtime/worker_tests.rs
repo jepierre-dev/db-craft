@@ -1,9 +1,10 @@
-//! With the real engine, as only there a request to cancel travels on its own:
+//! With the real engines. Only PostgreSQL's requests to cancel travel on their own, and it needs
 //! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-ui -- --ignored saving_edits`
 use std::time::Duration;
 
 use dbcraft_core::{DatabaseDriver, DatabaseSession, DbValue};
 use dbcraft_postgres::PostgresDriver;
+use dbcraft_sqlite::SqliteDriver;
 use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::sleep;
@@ -53,15 +54,11 @@ struct Console {
     tab_id: Uuid,
     /// Sees only what is saved.
     other: Box<dyn DatabaseSession>,
+    table: &'static str,
 }
 
 impl Console {
     async fn open(config: ConnectionConfig) -> Self {
-        let mut registry = DriverRegistry::new();
-        registry.register(PostgresDriver::new());
-        let sessions = Arc::new(Sessions::new(registry));
-        let session = sessions.registry().open_session(&config).await.unwrap();
-        let epoch = sessions.activate(config, session).await;
         let mut other = PostgresDriver::new()
             .open_session(&self::config())
             .await
@@ -73,11 +70,26 @@ impl Console {
         ] {
             other.execute(sql, QueryOptions::default()).await.unwrap();
         }
+        Self::with(config, other, "dbc_test_edits.t").await
+    }
+
+    async fn with(
+        config: ConnectionConfig,
+        other: Box<dyn DatabaseSession>,
+        table: &'static str,
+    ) -> Self {
+        let mut registry = DriverRegistry::new();
+        registry.register(PostgresDriver::new());
+        registry.register(SqliteDriver::new());
+        let sessions = Arc::new(Sessions::new(registry));
+        let session = sessions.registry().open_session(&config).await.unwrap();
+        let epoch = sessions.activate(config, session).await;
         Self {
             sessions,
             epoch,
             tab_id: Uuid::new_v4(),
             other,
+            table,
         }
     }
 
@@ -95,6 +107,14 @@ impl Console {
         edits: &[String],
         after: Duration,
     ) -> (Result<usize, DbError>, Option<TxState>) {
+        self.save_with(edits, sleep(after)).await
+    }
+
+    async fn save_with(
+        &self,
+        edits: &[String],
+        after: impl std::future::Future<Output = ()>,
+    ) -> (Result<usize, DbError>, Option<TxState>) {
         let turn = self.sessions.start(self.tab_id).await;
         let sessions = &self.sessions;
         let saving = async {
@@ -103,7 +123,7 @@ impl Console {
             saved
         };
         let asking = async {
-            sleep(after).await;
+            after.await;
             if let Some(asked) = sessions.cancel_tab(self.tab_id).await {
                 asked.unwrap();
             }
@@ -112,8 +132,8 @@ impl Console {
     }
 
     async fn saved(&mut self) -> usize {
-        let sql = "SELECT count(*) FROM dbc_test_edits.t";
-        let rows = self.other.execute(sql, QueryOptions::default()).await;
+        let sql = format!("SELECT count(*) FROM {}", self.table);
+        let rows = self.other.execute(&sql, QueryOptions::default()).await;
         let ExecutionOutcome::Rows(found) = rows.unwrap() else {
             panic!("expected rows");
         };
@@ -179,4 +199,115 @@ async fn saving_edits_tells_what_was_saved() {
     }
     println!("{cancelled} of 300 were cancelled");
     assert!(cancelled > 0 && expected > 0, "{cancelled} {expected}");
+}
+
+struct Folder(std::path::PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Folder {
+    /// The console has to be dropped before the folder.
+    async fn new() -> (Self, Console) {
+        let name = format!("dbcraft-edits-{}", Uuid::new_v4());
+        let folder = Self(std::env::temp_dir().join(name));
+        std::fs::create_dir(&folder.0).unwrap();
+        let path = folder.0.join("edits.db");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE t (a INTEGER)")
+            .unwrap();
+        let config = ConnectionConfig::sqlite_file("edits", path.to_string_lossy());
+        let other = SqliteDriver::new().open_session(&config).await.unwrap();
+        (folder, Console::with(config, other, "t").await)
+    }
+}
+
+/// Each one saves a single row, after counting up to so many.
+fn sqlite_inserts(counts: [u32; 3]) -> Vec<String> {
+    let insert = |count| {
+        format!(
+            "INSERT INTO t SELECT max(i) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL \
+             SELECT i + 1 FROM n WHERE i < {count}) SELECT i FROM n)"
+        )
+    };
+    counts.map(insert).to_vec()
+}
+
+const ENDLESS: u32 = 2_000_000_000;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_the_edits_in_sqlite_undoes_them_all() {
+    let (_folder, mut console) = Folder::new().await;
+    console.run("SELECT 1").await;
+    let after = Duration::from_millis(100);
+    // Something has been changed already, and something is left to do.
+    let edits = sqlite_inserts([1, ENDLESS, 1]);
+    let (result, tx_state) = console.save(&edits, after).await;
+    let told = result.expect_err("it was cancelled").to_string();
+    assert!(told.contains("se canceló"), "{told}");
+    // They were undone, and nothing else is said.
+    assert!(!told.contains('\n'), "{told}");
+    assert_eq!(tx_state, Some(TxState::Idle));
+    assert_eq!(console.saved().await, 0);
+
+    console.run("BEGIN").await;
+    console.run("INSERT INTO t VALUES (9)").await;
+    let (result, tx_state) = console.save(&edits, after).await;
+    let told = result.expect_err("it was cancelled").to_string();
+    assert!(told.contains("se canceló"), "{told}");
+    // SQLite undoes all of it, and that is what is said.
+    assert!(told.contains("la transacción entera"), "{told}");
+    assert_eq!(tx_state, Some(TxState::Idle));
+    assert_eq!(console.saved().await, 0);
+
+    // Nothing is left over for the next ones.
+    let (saved, _) = console.save(&edits[..1], Duration::from_secs(1)).await;
+    assert_eq!(saved.unwrap(), 1);
+    assert_eq!(console.saved().await, 1);
+}
+
+async fn wait_exactly(time: Duration) {
+    let begin = std::time::Instant::now();
+    while begin.elapsed() < time {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Also between two of them, when the engine has nothing to stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_the_edits_in_sqlite_tells_what_was_saved() {
+    let (_folder, mut console) = Folder::new().await;
+    console.run("SELECT 1").await;
+    let edits = sqlite_inserts([5_000, 1, 5_000]);
+    // From the start to a while after the end, whatever this computer takes.
+    let begin = std::time::Instant::now();
+    let turn = console.sessions.start(console.tab_id).await;
+    let (epoch, tab_id) = (console.epoch, console.tab_id);
+    let (whole, _) = save_edits(epoch, tab_id, &edits, &console.sessions, &turn).await;
+    console.sessions.finish(tab_id, &turn).await;
+    let step = begin.elapsed() / 35;
+    let (mut expected, mut cancelled) = (whole.unwrap(), 0);
+    for i in 0..200 {
+        // The timer is too coarse for what lasts a few milliseconds.
+        let after = step * (i % 50);
+        let (result, tx_state) = console.save_with(&edits, wait_exactly(after)).await;
+        match result {
+            Ok(count) => expected += count,
+            Err(err) => {
+                assert!(err.to_string().contains("ancel"), "{i}: {err}");
+                cancelled += 1;
+            }
+        }
+        assert_eq!(tx_state, Some(TxState::Idle), "{i}");
+        assert_eq!(console.saved().await, expected, "{i}");
+    }
+    println!("{cancelled} of 200 were cancelled");
+    assert!(
+        cancelled > 0 && expected > edits.len(),
+        "{cancelled} {expected}"
+    );
 }
