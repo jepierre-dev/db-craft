@@ -3,6 +3,7 @@
 //! there. So nothing else may start in a session until every request it had has arrived.
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
@@ -35,8 +36,8 @@ struct State {
     on_their_way: usize,
     /// Since the operation began.
     were_any: bool,
-    /// While it lasts nothing is sent to the server.
-    is_quiet: bool,
+    /// While there is any nothing is sent to the server.
+    quiets: usize,
     /// Somebody asked meanwhile, since the operation began.
     was_held: bool,
     /// Nobody knows what became of a request: it may still stop anything that runs here.
@@ -53,31 +54,26 @@ impl PostgresCancelHandle {
     }
 
     /// To be called before anything else by each operation: what was asked for the previous one
-    /// has nothing to do with it. Returns whether the session can still be used.
-    pub(crate) async fn begin(&self) -> bool {
-        self.requests.0.send_modify(|state| state.was_held = false);
-        let limit = self.limit();
-        let begin = |state: &mut State| {
-            let can_go_on = state.on_their_way == 0 || state.is_in_doubt;
-            if can_go_on {
-                state.were_any = false;
-            }
-            can_go_on
-        };
-        self.requests.wait(limit, begin).await;
-        !self.requests.0.borrow().is_in_doubt
+    /// has nothing to do with it. What is asked from here on is for this one, but the server has
+    /// nothing to stop yet, so it is held back until the operation starts.
+    pub(crate) async fn begin(&self) -> Quiet<'_> {
+        let quiet = self.requests.hold(|state| state.was_held = false);
+        self.requests.wait(self.limit(), have_arrived).await;
+        self.requests.0.send_modify(|state| state.were_any = false);
+        quiet
     }
 
-    /// Waits for the requests that are on their way and holds back the next ones, so that nothing
-    /// stops what is sent while it lasts.
+    /// Whether the session has to be given up.
+    pub(crate) fn is_in_doubt(&self) -> bool {
+        self.requests.0.borrow().is_in_doubt
+    }
+
+    /// Holds back the requests from now on, and waits for the ones that are on their way, so that
+    /// nothing stops what is sent while it lasts.
     pub(crate) async fn quiet(&self) -> Quiet<'_> {
-        let quiet = |state: &mut State| {
-            let can_go_on = (state.on_their_way == 0 && !state.is_quiet) || state.is_in_doubt;
-            state.is_quiet |= can_go_on;
-            can_go_on
-        };
-        self.requests.wait(self.limit(), quiet).await;
-        Quiet(&self.requests)
+        let quiet = self.requests.hold(|_| ());
+        self.requests.wait(self.limit(), have_arrived).await;
+        quiet
     }
 
     /// Runs what ends or undoes something, which no request was meant for.
@@ -107,22 +103,27 @@ impl PostgresCancelHandle {
     }
 }
 
+fn have_arrived(state: &State) -> bool {
+    state.on_their_way == 0 || state.is_in_doubt
+}
+
 impl Requests {
-    /// Tries `step` each time that something changes, until it says that it is done. If it takes
-    /// too long there is something in doubt, and with that every step goes on.
-    async fn wait(&self, limit: Duration, mut step: impl FnMut(&mut State) -> bool) {
+    /// `also` happens at the same time: no request can come in between.
+    fn hold(&self, also: impl FnOnce(&mut State)) -> Quiet<'_> {
+        self.0.send_modify(|state| {
+            also(state);
+            state.quiets += 1;
+        });
+        Quiet(self)
+    }
+
+    /// If it takes too long there is something in doubt.
+    async fn wait(&self, limit: Duration, is_done: impl FnMut(&State) -> bool) {
         let mut changes = self.0.subscribe();
-        let waiting = async {
-            while !self.0.send_if_modified(&mut step) {
-                // It cannot fail: the sender is here.
-                let _ = changes.changed().await;
-            }
-        };
-        if tokio::time::timeout(limit, waiting).await.is_err() {
-            self.0.send_modify(|state| {
-                state.is_in_doubt = true;
-                step(state);
-            });
+        // It cannot fail otherwise: the sender is here.
+        let waiting = tokio::time::timeout(limit, changes.wait_for(is_done));
+        if waiting.await.is_err() {
+            self.0.send_modify(|state| state.is_in_doubt = true);
         }
     }
 
@@ -130,7 +131,7 @@ impl Requests {
     fn send(&self) -> Option<OnItsWay> {
         let mut is_held = false;
         self.0.send_modify(|state| {
-            is_held = state.is_quiet;
+            is_held = state.quiets > 0;
             match is_held {
                 true => state.was_held = true,
                 false => {
@@ -141,12 +142,12 @@ impl Requests {
         });
         (!is_held).then(|| OnItsWay {
             requests: self.clone(),
-            may_arrive: false,
+            may_arrive: Arc::default(),
         })
     }
 }
 
-/// Lasts for as long as `quiet` does.
+/// While it lasts, whoever asks to cancel is only written down.
 pub(crate) struct Quiet<'a>(&'a Requests);
 
 impl Quiet<'_> {
@@ -158,7 +159,7 @@ impl Quiet<'_> {
 
 impl Drop for Quiet<'_> {
     fn drop(&mut self) {
-        self.0 .0.send_modify(|state| state.is_quiet = false);
+        self.0 .0.send_modify(|state| state.quiets -= 1);
     }
 }
 
@@ -166,14 +167,14 @@ impl Drop for Quiet<'_> {
 struct OnItsWay {
     requests: Requests,
     /// It was handed over, and nobody has said yet that it arrived.
-    may_arrive: bool,
+    may_arrive: Arc<AtomicBool>,
 }
 
 impl Drop for OnItsWay {
     fn drop(&mut self) {
         self.requests.0.send_modify(|state| {
             state.on_their_way -= 1;
-            state.is_in_doubt |= self.may_arrive;
+            state.is_in_doubt |= self.may_arrive.load(Ordering::SeqCst);
         });
     }
 }
@@ -188,8 +189,8 @@ impl CancelHandle for PostgresCancelHandle {
         // On its own: whoever asked may stop waiting, and that does not bring the request back.
         let sending = tokio::spawn(async move {
             // All of it, and not only the field: it has to last as long as this.
-            let mut request = request;
-            route.cancel(&token, &mut request.may_arrive).await
+            let request = request;
+            route.cancel(&token, &request.may_arrive).await
         });
         let result = sending.await;
         result.unwrap_or_else(|error| Err(DbError::Internal(error.to_string())))
@@ -198,7 +199,15 @@ impl CancelHandle for PostgresCancelHandle {
 
 /// Closing it also waits for the other end to do the same. PostgreSQL does it once it has
 /// signalled the session, and that is its only answer to a request to cancel.
-pub(crate) struct UntilClosed<S>(pub S);
+///
+/// It also sees when the request goes by, unless it is encrypted.
+pub(crate) struct UntilClosed<S> {
+    pub stream: S,
+    pub may_arrive: Arc<AtomicBool>,
+}
+
+/// How a request to cancel starts: its length and its code.
+const CANCEL_REQUEST: [u8; 8] = [0, 0, 0, 16, 0x04, 0xd2, 0x16, 0x2e];
 
 impl<S: AsyncRead + Unpin> AsyncRead for UntilClosed<S> {
     fn poll_read(
@@ -206,7 +215,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for UntilClosed<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_read(cx, buf)
+        Pin::new(&mut self.stream).poll_read(cx, buf)
     }
 }
 
@@ -216,11 +225,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for UntilClosed<S> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, buf)
+        if buf.starts_with(&CANCEL_REQUEST) {
+            self.may_arrive.store(true, Ordering::SeqCst);
+        }
+        Pin::new(&mut self.stream).poll_write(cx, buf)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        Pin::new(&mut self.stream).poll_flush(cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -230,13 +242,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for UntilClosed<S> {
             let mut ignored = [0; 256];
             let mut ignored = ReadBuf::new(&mut ignored);
             // A connection that is reset is closed as well.
-            let result = ready!(Pin::new(&mut self.0).poll_read(cx, &mut ignored));
+            let result = ready!(Pin::new(&mut self.stream).poll_read(cx, &mut ignored));
             if result.is_err() || ignored.filled().is_empty() {
                 break;
             }
         }
         // It may be gone altogether by now, which is fine.
-        let _ = ready!(Pin::new(&mut self.0).poll_shutdown(cx));
+        let _ = ready!(Pin::new(&mut self.stream).poll_shutdown(cx));
         Poll::Ready(Ok(()))
     }
 }

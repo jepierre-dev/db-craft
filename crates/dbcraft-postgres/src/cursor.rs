@@ -288,7 +288,7 @@ pub(crate) async fn fetch_more(
         // Scrolling must never spoil the work of the user.
         slot.undo(client, "SAVEPOINT dbcraft_read").await?;
     }
-    let read = match !own && slot.cancel.was_held() {
+    let read = match slot.cancel.was_held() {
         true => Err(ReadError::Local(DbError::Cancelled)),
         false => next_page(client, &mut cursor, max_rows).await,
     };

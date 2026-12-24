@@ -273,7 +273,9 @@ async fn asking_and_running_do_not_wait_for_each_other() {
         }
     };
     let result = tokio::time::timeout(Duration::from_secs(5), work).await;
-    result.expect("they wait for each other").unwrap();
+    let result = result.expect("they wait for each other");
+    assert!(matches!(result, Err(DbError::Cancelled)), "{result:?}");
+    run(&mut session, "SELECT 1").await.unwrap();
 }
 
 /// A read-only connection ends by itself the transaction of each statement.
@@ -360,6 +362,81 @@ async fn after_a_request_without_an_answer_the_session_is_given_up() {
             .unwrap();
         let rows = run(&mut other, "SELECT count(*) FROM dbc_test_late.t").await;
         assert_eq!(rows.unwrap(), Some(DbValue::Int(0)));
+    }
+}
+
+/// The application asks for the path on its own, and nobody sees its error.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn a_lost_transaction_is_told_although_somebody_drops_the_error() {
+    let _turn = Turn::take();
+    let mut road = SlowRoad::open().await;
+    let url = road.config.url.take().unwrap();
+    road.config.url = Some(format!("{url}&connect_timeout=1"));
+    let mut session = road.session(false).await;
+    run(&mut session, "BEGIN").await.unwrap();
+    cancel_too_late(&road, &mut session, 1).await;
+    for _ in 0..2 {
+        assert!(session.search_path().await.is_err());
+        session.end_read().await.unwrap();
+    }
+    for has_to_say in [true, false] {
+        let error = run(&mut session, "SELECT 1").await.unwrap_err();
+        assert!(matches!(error, DbError::Connection(_)), "{error}");
+        let text = error.to_string();
+        assert_eq!(text.contains("Había una transacción"), has_to_say, "{text}");
+    }
+}
+
+/// The server has nothing to stop yet, so it would forget it.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn cancelling_what_waits_for_an_older_request_is_not_lost() {
+    let _turn = Turn::take();
+    let ask_twice = |road: &SlowRoad, session: &Session| {
+        road.let_through_after(Duration::from_millis(600));
+        road.let_through_after(Duration::from_millis(700));
+        let cancel = session.cancel_handle();
+        async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            cancel.cancel().await.unwrap();
+        }
+    };
+    let road = SlowRoad::open().await;
+    let mut session = road.session(false).await;
+    cancel_too_late(&road, &mut session, 1).await;
+    let asking = ask_twice(&road, &session);
+    let (result, ()) = tokio::join!(run(&mut session, "SELECT 1"), asking);
+    assert!(matches!(result, Err(DbError::Cancelled)), "{result:?}");
+    run(&mut session, "SELECT 1").await.unwrap();
+
+    // The next page of a read, in a transaction of its own and in one of the user.
+    for in_transaction in [false, true] {
+        let road = SlowRoad::open().await;
+        let mut session = road.session(false).await;
+        if in_transaction {
+            run(&mut session, "BEGIN").await.unwrap();
+        }
+        let first = session.cancel_handle();
+        let options = QueryOptions {
+            max_rows: 2,
+            keep_open: Some(Duration::from_secs(30)),
+            ..QueryOptions::default()
+        };
+        let sql = "SELECT g, pg_sleep(0.1)::text FROM generate_series(1, 9) g";
+        let reading = session.execute(sql, options);
+        tokio::spawn(async move { first.cancel().await });
+        let (page, ()) = tokio::join!(reading, road.wait_for(1));
+        let ExecutionOutcome::Rows(page) = page.unwrap() else {
+            panic!("expected rows");
+        };
+        let asking = ask_twice(&road, &session);
+        let more = session.fetch_more(page.more.unwrap().id, 2);
+        let (result, ()) = tokio::join!(more, asking);
+        let result = result.map(|page| page.rows.len());
+        assert!(matches!(result, Err(DbError::Cancelled)), "{result:?}");
+        run(&mut session, "SELECT 1").await.unwrap();
+        assert_eq!(session.tx_state() == TxState::InTransaction, in_transaction);
     }
 }
 
