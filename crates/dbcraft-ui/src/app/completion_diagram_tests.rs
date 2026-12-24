@@ -61,6 +61,33 @@ fn what_is_applied_from_the_diagram_is_suggested() {
 }
 
 #[test]
+fn the_plan_and_its_script_use_the_search_path_already_known() {
+    let mut h = editing();
+    let set_path = |h: &mut Harness, schema: &str| {
+        let watch = h.app.schema_watch.as_mut().unwrap();
+        watch.set_default_path(vec![schema.to_string()]);
+        h.app.follow_review();
+    };
+    let used = |h: &Harness| {
+        let diagram = h.app.diagram.as_ref().unwrap();
+        diagram.options_of_plan().search_path.clone()
+    };
+    set_path(&mut h, "ventas");
+    assert_eq!(used(&h), ["ventas"]);
+    let diagram = h.app.diagram.as_mut().unwrap();
+    diagram.start_review();
+    h.wait_for("plan", |app| {
+        let editing = app.diagram.as_ref().unwrap().editing.as_ref().unwrap();
+        editing.review.as_ref().unwrap().plan().is_some()
+    });
+    // The script is the one of the plan in view, even if the path is now another.
+    set_path(&mut h, "public");
+    assert_eq!(used(&h), ["ventas"]);
+    h.app.close_review();
+    assert_eq!(used(&h), ["public"]);
+}
+
+#[test]
 fn over_the_diagram_the_list_neither_shows_nor_takes_keys() {
     let mut h = shop();
     h.write("SELECT * FROM ");

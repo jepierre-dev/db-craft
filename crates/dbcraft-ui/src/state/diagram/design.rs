@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use dbcraft_core::domain::schema::{Column, ObjectId, QualifiedName, Table};
+use dbcraft_core::domain::schema::{Column, MigrationOptions, ObjectId, QualifiedName, Table};
 use dbcraft_core::EngineKind;
 use dbcraft_design::{free_name, Applied, Edit};
 use dbcraft_diagram::{Mark, Point};
@@ -107,8 +107,16 @@ impl DiagramState {
         let wake = self.wake.clone();
         if let Some(editing) = &mut self.editing {
             let (base, current) = (editing.design.base(), editing.design.current());
-            editing.review = Some(Review::start(base.clone(), current.clone(), wake));
+            let options = self.plan_options.clone();
+            editing.review = Some(Review::start(base.clone(), current.clone(), options, wake));
         }
+    }
+
+    /// How the plan is made: the one in review, or the next one.
+    pub fn options_of_plan(&self) -> &MigrationOptions {
+        let review = self.editing.as_ref().and_then(|e| e.review.as_ref());
+        let plan = review.and_then(|r| r.plan());
+        plan.map_or(&self.plan_options, |plan| &plan.options)
     }
 
     /// Adds a table with a corner at that point of the diagram, and lets the user name it.

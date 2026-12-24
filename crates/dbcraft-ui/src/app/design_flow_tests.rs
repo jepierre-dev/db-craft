@@ -371,7 +371,13 @@ fn postgres_names_the_console_in_the_way_whether_it_reads_or_has_a_transaction()
     let create = format!("CREATE TABLE {table} (id int PRIMARY KEY, name text)");
     run(&mut h, &create);
     run(&mut h, &fill(&table));
+    h.wait_for("search_path", |app| {
+        let watch = app.schema_watch.as_ref();
+        watch.is_some_and(|w| w.default_path() == ["public"])
+    });
     plan(&mut h, DiagramView::Schema(schema.clone()));
+    let options = &review(&h).plan().unwrap().options;
+    assert_eq!(options.search_path, ["public"]);
     let console = h.app.active_tab().unwrap().title.clone();
 
     run(&mut h, &format!("SELECT * FROM {table} ORDER BY id"));

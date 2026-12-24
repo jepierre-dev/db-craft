@@ -157,6 +157,11 @@ impl SchemaWatch {
         self.default_path = path;
     }
 
+    /// The one of a new session. Empty if it is not known.
+    pub fn default_path(&self) -> &[String] {
+        &self.default_path
+    }
+
     /// `None` when the session of the tab is gone: the next one starts with the default.
     pub fn set_tab_path(&mut self, tab: Uuid, path: Option<Vec<String>>) {
         match path {

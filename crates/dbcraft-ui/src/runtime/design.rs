@@ -30,6 +30,7 @@ pub enum DesignCommand {
         path: PathBuf,
         base: Box<SchemaModel>,
         design: Box<SchemaModel>,
+        options: MigrationOptions,
     },
 }
 
@@ -78,9 +79,14 @@ pub(super) async fn handle(command: DesignCommand, sessions: &Sessions, out: &Em
             emit(DesignEvent::Applied { work_id, result });
         }
         DesignCommand::Interrupt { work_id } => sessions.interrupt_design(work_id).await,
-        DesignCommand::SaveScript { path, base, design } => {
+        DesignCommand::SaveScript {
+            path,
+            base,
+            design,
+            options,
+        } => {
             let writing = tokio::task::spawn_blocking(move || {
-                let migration = Migration::new(*base, *design, MigrationOptions::default());
+                let migration = Migration::new(*base, *design, options);
                 let script = script_text(&migration.plan);
                 sql_files::save(&path, script.as_bytes(), None).map(|()| path)
             });

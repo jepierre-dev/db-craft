@@ -70,14 +70,19 @@ impl Review {
     }
 
     /// Makes the plan on another thread: a big database takes a while.
-    pub fn start(base: SchemaModel, design: SchemaModel, wake: Wake) -> Self {
+    pub fn start(
+        base: SchemaModel,
+        design: SchemaModel,
+        options: MigrationOptions,
+        wake: Wake,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let started = std::thread::Builder::new()
             .name("dbcraft-plan".into())
             .spawn(move || {
                 let _wake = WakeOnDrop(wake);
                 let sender = sender;
-                let plan = Migration::new(base, design, MigrationOptions::default());
+                let plan = Migration::new(base, design, options);
                 let _ = sender.send(plan);
             });
         Self {

@@ -83,6 +83,14 @@ impl DbCraftApp {
         let (Some(diagram), Some(active)) = (&mut self.diagram, &self.active_connection) else {
             return;
         };
+        // The changes are applied in a new session, which starts with this path.
+        let watch = self.schema_watch.as_ref().filter(|_| is_connected);
+        if let Some(watch) = watch.filter(|w| w.connection == active.config.id) {
+            let known = &mut diagram.plan_options.search_path;
+            if known != watch.default_path() {
+                *known = watch.default_path().to_vec();
+            }
+        }
         let editing = diagram.editing.as_mut();
         let review = editing.and_then(|e| e.review.as_mut());
         let counting = review.as_ref().and_then(|r| r.counting);

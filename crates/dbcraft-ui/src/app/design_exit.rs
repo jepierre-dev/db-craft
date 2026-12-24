@@ -81,6 +81,7 @@ impl DbCraftApp {
         let Some(editing) = &diagram.editing else {
             return;
         };
+        let options = diagram.options_of_plan().clone();
         diagram.script = ScriptCopy::Saving;
         let design = &editing.design;
         self.worker
@@ -88,6 +89,7 @@ impl DbCraftApp {
                 path,
                 base: Box::new(design.base().clone()),
                 design: Box::new(design.current().clone()),
+                options,
             }));
     }
 

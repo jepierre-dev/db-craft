@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
 
-use dbcraft_core::domain::schema::{ObjectId, SchemaModel};
+use dbcraft_core::domain::schema::{MigrationOptions, ObjectId, SchemaModel};
 use dbcraft_core::ConnectionConfig;
 use dbcraft_diagram::{DiagramScene, Mark, Place, Point};
 use dbcraft_schema_diagram::match_tables;
@@ -69,6 +69,8 @@ pub struct DiagramState {
     /// The database of the drawing, without any change of the user, and when it was like that.
     pub known: Option<Arc<SchemaModel>>,
     pub read_at: Option<Instant>,
+    /// For the plans of its changes.
+    pub plan_options: MigrationOptions,
     /// A newer version, which waits until the user ends what they are doing.
     late: Option<(DiagramSource, Instant)>,
     /// Tables of the view, when they are so many that the user has to decide.
@@ -147,6 +149,7 @@ impl DiagramState {
             source: None,
             known: None,
             read_at: None,
+            plan_options: MigrationOptions::default(),
             late: None,
             too_many: None,
             left_out: LeftOut::default(),
