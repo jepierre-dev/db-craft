@@ -288,3 +288,6 @@ fn cancel_all(turns: impl IntoIterator<Item = Arc<Turn>>) {
         });
     }
 }
+
+#[cfg(test)]
+mod lost_tests;
