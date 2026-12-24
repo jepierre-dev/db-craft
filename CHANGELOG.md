@@ -12,7 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - Cancelling a query can no longer stop the next one.
-- If a diagram cannot be refreshed, the app says so for as long as the earlier version stays on screen.
+- In a read-only PostgreSQL connection, cancelling a query at the very end no longer leaves the console unable to run anything else. Versions 0.3.1 and later are affected.
+- If it is not known whether a request to cancel reached PostgreSQL, the console opens a new session instead of risking the next statement. If there was an open transaction, the app says clearly that it was lost and undone.
+- In SQLite, cancelling when nothing is running no longer closes a result that is only half read.
+- If a diagram cannot be refreshed, the app says so until a later read ends well, for as long as the earlier version stays on screen. It is told apart from not being able to arrange the drawing.
 
 ## [0.3.2] - 2026-12-24
 

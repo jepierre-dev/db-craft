@@ -9,7 +9,7 @@ use dbcraft_core::{ConnectionConfig, DatabaseDriver, DbError, WriteSession};
 use dbcraft_postgres::PostgresDriver;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use turn::Turn;
 use writer::{approve, config, undone, Asked, Other, LIMITS};
 
@@ -38,6 +38,8 @@ struct Road {
     seen: Arc<Mutex<Vec<Seen>>>,
     requests: Arc<Semaphore>,
     commits: Arc<Semaphore>,
+    /// Until it is notified, new connections are accepted.
+    closed: Arc<Notify>,
 }
 
 impl Road {
@@ -55,10 +57,15 @@ impl Road {
             seen: Arc::default(),
             requests: Arc::new(Semaphore::new(0)),
             commits: Arc::new(Semaphore::new(0)),
+            closed: Arc::default(),
         };
         let (server, relay) = (server.to_string(), road.clone());
         tokio::spawn(async move {
-            while let Ok((near, _)) = listener.accept().await {
+            loop {
+                let near = tokio::select! {
+                    accepted = listener.accept() => accepted.unwrap().0,
+                    () = relay.closed.notified() => return,
+                };
                 let far = TcpStream::connect(&server).await.unwrap();
                 let relay = relay.clone();
                 tokio::spawn(async move { relay.pass(near, far).await });
@@ -259,6 +266,29 @@ async fn a_request_that_gets_lost_sends_nothing_after_it() {
     road.requests.add_permits(100);
     road.wait_for(Seen::Arrived).await;
     assert!(!road.seen().contains(&Seen::Rollback), "{:?}", road.seen());
+    assert_eq!(other.rows().await, START);
+}
+
+/// Not even that keeps the change, nor whoever waits for it.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn if_the_server_cannot_be_asked_it_is_undone_all_the_same() {
+    let _turn = Turn::take();
+    let mut other = Other::with_tables().await;
+    let road = Road::open().await;
+    let session = road.writer().await;
+    let cancel = session.cancel_handle();
+    let yes = Arc::new(Asked(|| Ok(())));
+    let writing = tokio::spawn(session.write(approve(&slow(), LIMITS), yes));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    road.closed.notify_one();
+    let begin = Instant::now();
+    cancel.cancel().await.unwrap();
+    let (_, error) = undone(writing.await.unwrap());
+    assert!(matches!(error, DbError::Cancelled), "{error:?}");
+    assert!(begin.elapsed() < Duration::from_secs(4));
+    assert!(!road.seen().contains(&Seen::Request));
+    assert!(!road.seen().contains(&Seen::Commit));
     assert_eq!(other.rows().await, START);
 }
 
