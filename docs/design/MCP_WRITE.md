@@ -206,9 +206,11 @@ One transaction, `READ COMMITTED READ WRITE`, for all the statements. Any error 
 - `CREATE TABLE … AS WITH x AS (DELETE …)` and the like: they change rows that nobody would count.
 - In PostgreSQL, the functions of `services/postgres_functions.rs`, in core. `review_write` looks for
   them, so the server answers `blocked` without gaining any way to write, and the approver checks it
-  again. The writer must call `forbidden_in_write` too. It is the list for reading without `nextval` and
-  `setval`, which are normal here. A name before a parenthesis counts as a call, so
-  `INSERT INTO dblink_log (…)` is refused as well.
+  again. The writer must call `forbidden_in_write` too. It is the list for reading plus `setval`, which
+  a write must not undo without record; `nextval` stays allowed, because a write may legitimately draw
+  from a sequence. A name before a parenthesis counts as a call, so `INSERT INTO dblink_log (…)` is
+  refused as well, and so is the attribute notation `(x).f` and `s.f`, which Postgres resolves to
+  `f(x)`.
 - Parameters without a value.
 
 **Reading the text is not the defence.** The engines also have to agree:
@@ -272,7 +274,7 @@ Un agente quiere cambiar datos
   │ …                                                            │
   └──────────────────────────────────────────────────────────────┘
   Si cambia más de 20 filas, se deshace todo.
-  Los triggers y los borrados en cascada pueden cambiar otras filas, que no se cuentan.
+  Los triggers, las reglas y los borrados en cascada también cuentan para ese límite.
 
   [Rechazar]  [Rechazar y quitar la escritura]            [Aprobar y ejecutar]
 ```
@@ -292,8 +294,11 @@ Un agente quiere cambiar datos
 - The whole SQL is there, with line numbers and long lines wrapped, so nothing is left at the side. No
   «…». Comments look like comments, so SQL hidden among them does not pass for code.
 - `assess_risk` gives the warnings for `UPDATE`/`DELETE` without `WHERE`, `DROP`, `DROP COLUMN` and
-  `TRUNCATE`, always with the statement number. A new one covers `DROP … CASCADE` and
-  `TRUNCATE … CASCADE`. No warnings does not mean safe, and the dialog never says «seguro».
+  `TRUNCATE`, always with the statement number. More cover `DROP … CASCADE` and `TRUNCATE … CASCADE`;
+  a `MERGE` whose only effect is to delete; an `ALTER COLUMN … TYPE … USING` that can lose data; and the
+  deletes a `WITH … SEARCH …` or a trailing `RETURNING 1 AS where` would otherwise hide, which are now
+  detected so the warning is not silenced. No warnings does not mean safe, and the dialog never says
+  «seguro».
 - If something changes while it is open, it stops being approvable and says why.
 - After: rows affected by each statement, or the error and «No se cambió nada», or «No se sabe si los
   cambios quedaron guardados», which stays until the user closes it.
@@ -302,6 +307,22 @@ Un agente quiere cambiar datos
 without approval. An `EXPLAIN` is only a guess. So `max_rows` is mandatory when rows are written, the
 user sees it, and DB Craft enforces it: more rows than that, added over all the statements, undo
 everything. `TRUNCATE` and `DROP` give no number, and the dialog says so.
+
+The count is every row the statement touches, not only the ones named in it. A cascade, a trigger or a
+rule that changes a second table is counted too, and counts against `max_rows`: in SQLite with
+`total_changes()`, which includes `ON DELETE CASCADE`, `INSERT OR REPLACE`, `UPDATE OR REPLACE`, the
+rebuild that a strict `ALTER TABLE` does, and the writes of triggers; in PostgreSQL with the difference
+in `pg_stat_xact_user_tables`, which includes cascades, triggers and rules. What that difference does
+**not** see is said plainly: writes to foreign tables (they do not appear in the view) and to the
+catalogue, and values taken from a sequence, which a rollback does not give back. When a count cannot be
+trusted the proposal is refused rather than approved on a wrong number.
+
+**Children that would lose rows.** Before asking, SQLite runs the statements on an empty in-memory copy
+of the schema to see which other tables a cascade would reach, and the dialog names them: «Borra también
+filas de: pedido, factura». A `DROP TABLE` that would cascade to a table that is not already empty is
+refused outright, not just warned, because the rows it deletes are invisible and uncountable. PostgreSQL
+has no such dry run; it relies on the `… CASCADE` warning and on counting every cascaded row while
+running, so going over `max_rows` undoes it all.
 
 **Misleading text.** Everything that comes from the agent (SQL, reason and client) and the connection
 name is drawn like this. «Copiar SQL» copies the original.
