@@ -72,18 +72,24 @@ if [[ $os == windows ]]; then
 fi
 
 # --- MCP server -------------------------------------------------------------------------------
-# It talks through its standard input, and when that closes it cancels what is left and ends: the
-# pause lets it answer. Its data folder is empty, so there is nothing to offer.
+# It talks through its standard input, and when that closes it cancels what is left and ends: it
+# stays open until the answer comes. The first start of a program that the antivirus does not know
+# can take seconds. Its data folder is empty, so there is nothing to offer.
 mkdir "$work/mcp"
-mcp_data=$work/mcp
+: > "$work/mcp.log"
+mcp_data=$work/mcp answers=$work/mcp.log
 if [[ $os == windows ]]; then mcp_data=$(cygpath -w "$mcp_data"); fi
-answer=$({
+{
   printf '%s\n' \
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check-package","version":"1"}}}' \
     '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_connections","arguments":{}}}'
-  sleep 3
-} | DBCRAFT_DATA_DIR=$mcp_data "$app/$server") || fail "$server ended with an error"
+  for _ in $(seq 60); do
+    if grep -q '"id":2' "$answers"; then break; fi
+    sleep 1
+  done
+} | DBCRAFT_DATA_DIR=$mcp_data "$app/$server" > "$answers" || fail "$server ended with an error"
+answer=$(<"$answers")
 [[ "$answer" == *'"serverInfo"'* ]] || fail "$server did not introduce itself: $answer"
 [[ "$answer" == *'"id":2'* ]] || fail "$server did not answer a call: $answer"
 report "its MCP server starts, answers and ends"
