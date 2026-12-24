@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use dbcraft_core::{
-    leading_keywords, review_write, ReviewedStatement, WriteError, WriteFingerprint, WriteReport,
-    WriteReview, WriteTarget,
+    leading_keywords, review_write, Foresight, ReviewedStatement, WriteError, WriteFingerprint,
+    WriteReport, WriteReview, WriteTarget,
 };
 use dbcraft_storage::{ProposalContent, PROPOSAL_LIFETIME};
 use uuid::Uuid;
@@ -27,6 +27,8 @@ pub struct WriteProposal {
     sql: Arc<str>,
     target: WriteTarget,
     review: WriteReview,
+    /// What its statements would change in tables they do not name. Empty until it is looked at.
+    foresight: Foresight,
     max_rows: Option<u64>,
     client: Option<String>,
     reason: Option<String>,
@@ -52,6 +54,7 @@ impl WriteProposal {
             sql: content.sql.into(),
             target,
             review,
+            foresight: Foresight::default(),
             max_rows: content.max_rows,
             client: content.client,
             reason: content.reason,
@@ -74,6 +77,25 @@ impl WriteProposal {
 
     pub fn statements(&self) -> &[ReviewedStatement] {
         &self.review.statements
+    }
+
+    /// Each statement, as the text the engine would run.
+    pub fn sql_statements(&self) -> Vec<&str> {
+        let sql = &*self.sql;
+        self.review
+            .statements
+            .iter()
+            .map(|s| &sql[s.range.clone()])
+            .collect()
+    }
+
+    pub fn foresight(&self) -> &Foresight {
+        &self.foresight
+    }
+
+    /// What was learned by reading the structure of the database, before asking.
+    pub fn set_foresight(&mut self, foresight: Foresight) {
+        self.foresight = foresight;
     }
 
     /// To recognise it if it is proposed again.

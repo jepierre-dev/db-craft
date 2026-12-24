@@ -345,7 +345,7 @@ fn failed(statement: Option<usize>, message: String) -> ProposalAnswer {
 }
 
 /// The reasons start in lowercase because they go inside other texts.
-fn sentence(reason: &str) -> String {
+pub(crate) fn sentence(reason: &str) -> String {
     let mut letters = reason.chars();
     let first = letters.next().map(|c| c.to_uppercase().to_string());
     format!("{}{}.", first.unwrap_or_default(), letters.as_str())

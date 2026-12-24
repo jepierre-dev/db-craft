@@ -9,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{AgentAccess, DriverRegistry, WriteFingerprint, WriteTarget};
+use dbcraft_core::{AgentAccess, ConnectionConfig, DriverRegistry, WriteFingerprint, WriteTarget};
 use dbcraft_storage::{
     AgentCall, AgentOutcome, AppStore, Approver, ProposalAnswer, ReceivedProposal, StorageError,
     StoreSource,
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::runtime::write_limits::{ProposalLimits, Waiting};
 use crate::runtime::write_run::{
-    run, still_allowed, Guard, Order, RunEnd, APP_IS_CLOSING, STOPPED_BY_USER,
+    run, sentence, still_allowed, Guard, Order, RunEnd, APP_IS_CLOSING, STOPPED_BY_USER,
 };
 use crate::state::agents::ANSWERED_CHANGE;
 use crate::state::write_review::{WriteDecision, WriteEnd, WriteProposal, EXPIRED};
@@ -283,7 +283,13 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         let (config, _) = allowed.ok_or(CHANGED)?;
         let target = WriteTarget::of(config);
         let expires_at = received.expires_at();
-        let proposal = WriteProposal::new(received.id, content.clone(), target, expires_at)?;
+        let mut proposal = WriteProposal::new(received.id, content.clone(), target, expires_at)?;
+        if let Ok(foresight) = self.foresee(config, &proposal) {
+            if let Some(refusal) = foresight.refusal {
+                return Err(sentence(&refusal));
+            }
+            proposal.set_foresight(foresight);
+        }
         let servers = self.waiting.iter().map(|asked| asked.received.server);
         let servers = servers.chain(self.running.iter().map(|running| running.server));
         let waiting = Waiting {
@@ -296,6 +302,20 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             Some(reason) => Err(reason),
             None => Ok(proposal),
         }
+    }
+
+    /// Reads the structure of the database to see what the change would touch without naming it.
+    /// A failure to read is no reason to stop: the engine checks it again before saving.
+    fn foresee(
+        &self,
+        config: &ConnectionConfig,
+        proposal: &WriteProposal,
+    ) -> Result<dbcraft_core::Foresight, ()> {
+        let statements = proposal.sql_statements();
+        let foreseen = self
+            .runtime
+            .block_on(self.registry.foresee(config, &statements));
+        foreseen.map_err(|_| ())
     }
 
     fn decided(&mut self, decision: WriteDecision) {

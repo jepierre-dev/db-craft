@@ -224,6 +224,13 @@ fn warnings(proposal: &WriteProposal, counts: MarkCounts) -> Vec<String> {
             out.push(format!("Sentencia {}: {text}", i + 1));
         }
     }
+    for effect in &proposal.foresight().effects {
+        out.push(format!(
+            "Sentencia {}: {}.",
+            effect.statement + 1,
+            effect.description()
+        ));
+    }
     let marked = |n: usize, one: &str, many: &str| match n {
         0 => None,
         1 => Some(format!("Hay 1 {one}")),
@@ -399,6 +406,36 @@ mod tests {
                 "Hay 1 carácter de otro alfabeto en el código, marcado en rojo: puede parecer otro.",
             ]
         );
+    }
+
+    #[test]
+    fn the_tables_that_would_lose_rows_are_named() {
+        use dbcraft_core::{Foresight, SideEffect};
+        let mut proposal = proposal(Sample {
+            sql: "DROP TABLE cliente",
+            max_rows: None,
+            ..Sample::default()
+        });
+        proposal.set_foresight(Foresight {
+            effects: vec![SideEffect {
+                statement: 0,
+                table: "cliente".to_string(),
+                deletes_in: vec!["pedido".to_string()],
+                detaches_in: vec!["nota".to_string()],
+            }],
+            refusal: None,
+        });
+        let shown = ShownProposal::new(&proposal, |_| true);
+        let about = shown
+            .warnings
+            .iter()
+            .find(|w| w.contains("pedido"))
+            .expect("the child table is named");
+        assert!(
+            about.starts_with("Sentencia 1: al quitar filas de «cliente»"),
+            "{about}"
+        );
+        assert!(about.contains("«nota» pierden esa referencia"), "{about}");
     }
 
     #[test]
