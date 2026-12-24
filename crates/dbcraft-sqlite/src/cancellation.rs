@@ -119,6 +119,10 @@ impl Operation {
         }
     }
 
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.state() == Some(State::Cancelled)
+    }
+
     fn state(&self) -> Option<State> {
         self.own(&mut self.cancellation.lock()).map(|c| c.state)
     }

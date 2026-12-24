@@ -107,8 +107,7 @@ fn a_cancellation_between_two_statements_is_never_lost() {
         match bench.apply(at, move || cancellation.request()) {
             Ok(report) => break report,
             Err(error) => {
-                let text = error.to_string().to_lowercase();
-                assert!(text.contains("por el usuario"), "{at}: {error}");
+                assert!(error.to_string().contains(CANCELLED), "{at}: {error}");
                 let MigrationError::Failed { backups, .. } = &error else {
                     panic!("{error}");
                 };
