@@ -37,6 +37,7 @@ The project is maintained by volunteers and does not guarantee response times. T
   - Details: [docs/MCP.md](./docs/MCP.md#de-qué-protege-la-aprobación).
 - The activity of agents is stored unencrypted in the local application database, with the SQL they sent and its recognized passwords redacted, but never the data returned.
 - Connecting an application in the "Agentes de IA" panel edits its real settings file, after showing the change and keeping a copy next to it.
+- **In 0.3.0, 0.3.1 and 0.3.2, AI agents could call some PostgreSQL functions that are not meant for them.** Update to 0.3.3 or later, and give agents a database user that can only read and is not a superuser.
 - **Read-only connections could write in 0.1.0, 0.2.0 and 0.3.0.** Update to 0.3.1 or later.
 - The read-only mode prevents mistakes. It is not a security boundary: use a database role without write permissions for that. The database itself refuses to change its tables, but it does not stop:
   - In PostgreSQL, what a function or an extension does outside its own transaction, such as opening another connection with `dblink`, calling another server or running a program, nor an extension that ignores the mode. If the role is allowed to, `COPY ... TO` can also write files or start programs in the server.
