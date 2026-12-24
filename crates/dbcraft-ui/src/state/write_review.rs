@@ -9,13 +9,16 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use dbcraft_core::{
-    leading_keywords, review_write, ReviewedStatement, WriteError, WriteReport, WriteReview,
-    WriteTarget,
+    leading_keywords, review_write, ReviewedStatement, WriteError, WriteFingerprint, WriteReport,
+    WriteReview, WriteTarget,
 };
 use dbcraft_storage::{ProposalContent, PROPOSAL_LIFETIME};
 use uuid::Uuid;
 
 use crate::state::write_shown::ShownProposal;
+
+pub const EXPIRED: &str =
+    "Caducó: pasaron 10 minutos sin respuesta. El agente puede volver a proponerlo.";
 
 /// A change waiting for the user. What is shown, what is warned about and what runs are this same
 /// value, which nothing can alter. Without `Debug`: the SQL must not reach a log.
@@ -33,10 +36,6 @@ pub struct WriteProposal {
 
 impl WriteProposal {
     /// The error says why it cannot be shown to the user.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "task 9 of MCP_WRITE.md calls it")
-    )]
     pub fn new(
         id: Uuid,
         content: ProposalContent,
@@ -61,6 +60,10 @@ impl WriteProposal {
         })
     }
 
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
     pub fn sql(&self) -> &Arc<str> {
         &self.sql
     }
@@ -71,6 +74,11 @@ impl WriteProposal {
 
     pub fn statements(&self) -> &[ReviewedStatement] {
         &self.review.statements
+    }
+
+    /// To recognise it if it is proposed again.
+    pub fn fingerprint(&self) -> &WriteFingerprint {
+        &self.review.fingerprint
     }
 
     pub fn changes_rows(&self) -> bool {
@@ -102,10 +110,6 @@ impl WriteProposal {
 }
 
 /// What the user has decided, for whoever talks to the database and to the agent.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "task 9 of MCP_WRITE.md reads it")
-)]
 pub enum WriteDecision {
     /// The only copy there is: the proposal cannot be approved again.
     Approve(Box<WriteProposal>),
@@ -119,10 +123,6 @@ pub enum WriteDecision {
 }
 
 /// How an approved change ended.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "task 9 of MCP_WRITE.md makes them")
-)]
 pub enum WriteEnd {
     Ran(Result<WriteReport, WriteError>),
     /// It was stopped before touching the database. With the reason.
@@ -203,10 +203,6 @@ pub struct AgentWrites {
 }
 
 /// For whoever receives the proposals and runs them.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "task 9 of MCP_WRITE.md calls it")
-)]
 impl AgentWrites {
     pub fn receive(&mut self, proposal: WriteProposal) {
         self.waiting.push_back(proposal);
@@ -253,8 +249,7 @@ impl AgentWrites {
 
     pub fn forget_expired(&mut self) {
         self.waiting.retain(|proposal| !proposal.is_expired());
-        let why = "Caducó: pasaron 10 minutos sin respuesta. El agente puede volver a proponerlo.";
-        self.make_stale(WriteProposal::is_expired, why);
+        self.make_stale(WriteProposal::is_expired, EXPIRED);
     }
 
     fn make_stale(&mut self, is_it: impl FnOnce(&WriteProposal) -> bool, why: &str) {
@@ -415,12 +410,6 @@ pub mod samples {
 
     pub fn proposal(sample: Sample) -> WriteProposal {
         try_proposal(sample).unwrap()
-    }
-
-    impl WriteProposal {
-        pub fn id(&self) -> Uuid {
-            self.id
-        }
     }
 }
 

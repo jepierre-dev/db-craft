@@ -80,9 +80,14 @@ withdrawing against approving. How each one ends in the history is in [section 9
 `NotAllowed` is an answer of the application without asking the user, for example because too many are
 waiting. On disk it is `rejected`, and only the sealed answer tells them apart.
 
-**Polling.** Only while some connection has `Write`: `PRAGMA data_version` once a second, on the
-agents thread, without repainting unless something is new. With no write permission there is no thread
-and no lock.
+**Polling.** On a thread of its own, `dbcraft-writes`, without repainting unless something is new. While
+some connection has `Write` it looks once a second, also without news: proposals expire, and
+permissions and connections change. Without any, it lets the lock go and only looks every 5 seconds
+whether that has changed, because another window can turn the permission on.
+
+A proposal sent in the instant when a window takes over from another is sealed for the last one. It is
+`void`, and nothing runs. If somebody replaces the published key (`Polled::replaced`), the window gives
+up what was waiting and becomes the approver again.
 
 **With DB Craft closed** the server refuses at once and stores nothing: «Abre DB Craft para poder
 aprobar cambios». It never starts the application. On becoming the approver, a window voids what was
@@ -161,14 +166,18 @@ When the button is pressed:
 1. The proposal is *taken out* of memory. There is no second one to run, whatever the disk says.
 2. Expiry is checked, with both the monotonic clock and the wall clock.
 3. The permission and the connection are read again from disk, and `WriteTarget` must be equal.
-4. It is claimed on disk, `pending → running`. If not exactly one row changes, stop.
+4. It is claimed on disk, `pending → running`. If not exactly one row changes, stop. Only what the
+   button took out of memory gets here: nothing else calls `claim`.
 5. The history entry is written. If it cannot be, nothing runs.
 6. A new session is opened for this only, never the one of a console. Secrets come from
-   `resolve_version`, so they belong to that same version of the connection. An unknown SSH server or
-   a missing password fails; it asks nothing halfway.
+   `resolve_saved`, which gives them with the details they belong to, and those must be the same
+   `WriteTarget` again. An unknown SSH server or a missing password fails; DB Craft asks nothing
+   halfway, though the vault of the system may. All this has 60 s.
 7. It runs ([section 6](#6-transaction)). The permission and target are read again every 500 ms and
    just before `COMMIT`. There, `CommitPermit` also asks `proposal_is_running(id)`: if somebody touched
-   the row, the change must not be saved. Any of this cancels and undoes everything.
+   the row, the change must not be saved. Any of this cancels and undoes everything. So does a
+   failure to read them. SQLite may ask for the permit several times: it cannot wait for a reader with
+   the permit already given, so it asks again before each new try of the `COMMIT`.
 
 Up to step 4 nothing has been claimed, and what stops it leaves the proposal `void` or `expired`. From
 there on it is `failed`, with nothing saved, or `unknown`.
@@ -191,6 +200,7 @@ One transaction, `READ COMMITTED READ WRITE`, for all the statements. Any error 
 - `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `PREPARE TRANSACTION`… The transaction is DB Craft's.
 - What cannot run in one: `CREATE INDEX CONCURRENTLY`, `VACUUM`, `CREATE DATABASE`, `ALTER SYSTEM`…
 - `SET`, `COPY`, `ATTACH`, `PRAGMA`, `DO`, `CALL`, functions, triggers, roles, `GRANT` and extensions.
+- `CREATE TABLE … AS WITH x AS (DELETE …)` and the like: they change rows that nobody would count.
 - In PostgreSQL, the functions of `services/postgres_functions.rs`, in core. `review_write` looks for
   them, so the server answers `blocked` without gaining any way to write, and the approver checks it
   again. The writer must call `forbidden_in_write` too. It is the list for reading without `nextval` and
@@ -202,7 +212,13 @@ One transaction, `READ COMMITTED READ WRITE`, for all the statements. Any error 
 
 - PostgreSQL: each statement goes through `prepare`, which refuses more than one. The transaction id
   is taken at the start and compared before `COMMIT`: if it changed, the text got out of the
-  transaction, and the result is `unknown`. `standard_conforming_strings` is on.
+  transaction, and the result is `unknown`. `standard_conforming_strings` is on. Deferred constraints
+  are checked with `SET CONSTRAINTS ALL IMMEDIATE` before asking for the permit, while there are still
+  limits and it can be cancelled.
+- PostgreSQL only tells the rows of the last part of a statement: `WITH x AS (DELETE …) SELECT count(*)`
+  says one. If there is a `WITH`, they are counted with the difference in `pg_stat_xact_user_tables`,
+  which also includes those of triggers, so they can only be too many. With `track_counts` off, such a
+  statement is refused.
 - SQLite: `prepare` of `rusqlite` 0.41 also refuses more than one. An authorizer denies transactions,
   savepoints, `ATTACH`, `PRAGMA` and extensions, and `is_autocommit` is checked after each statement.
 - The lexer of DB Craft differs from the engines in two places found while writing this. PostgreSQL
@@ -211,8 +227,10 @@ One transaction, `READ COMMITTED READ WRITE`, for all the statements. Any error 
   refused. The lexer now reads as the engine that runs the SQL (`tokenize_for`), and so do
   `ApprovedWrite` and `visible_sql`.
 
-**Limits while running:** 5 s waiting for a lock, 30 s per statement, 60 s in total. «Detener» works
-until the `COMMIT` is sent. Closing the application asks first, and undoes it.
+**Limits while running:** 5 s waiting for a lock, 30 s per statement, 60 s in total. PostgreSQL applies
+none of them to the `COMMIT`, so that has 30 s more, and then the result is `unknown`. «Detener» works
+until the `COMMIT` is sent. Closing the application asks first, and undoes it: it waits up to 5 s for
+that. If not even that is enough, the history keeps saying that nobody knows.
 
 **`COMMIT` without an answer.** `doubt.rs` already tells it apart. The result is `unknown`, for the
 user and the agent, and nothing is retried. Later, PostgreSQL could be asked with `txid_status` whether
@@ -255,7 +273,12 @@ Un agente quiere cambiar datos
   proposal keeps waiting and expiring. Clicking outside does nothing.
 - Enter never approves, not even with the focus on the button. Mouse or Space, as with SSH
   fingerprints, after 0.6 s **and once the end of the SQL has been on screen**. Until then:
-  «Baja hasta el final para poder aprobar».
+  «Baja hasta el final para poder aprobar». Rejecting, stopping and closing a result wait for those
+  0.6 s too, so that a press meant for something else does not answer.
+- Page Up, Page Down, Home and End move the text: the mouse is not needed to get to the end.
+- The connection and the time left are always in sight. What the agent wrote, and the warnings, scroll
+  with the SQL, because they can be long. Of the client and the reason 300 characters are shown, and
+  how many are missing.
 - The whole SQL is there, with line numbers and long lines wrapped, so nothing is left at the side. No
   «…». Comments look like comments, so SQL hidden among them does not pass for code.
 - `assess_risk` gives the warnings for `UPDATE`/`DELETE` without `WHERE`, `DROP`, `DROP COLUMN` and
@@ -293,15 +316,19 @@ name is drawn like this. «Copiar SQL» copies the original.
 | 3 rejections in a row on a connection | Refused for 10 minutes |
 
 The approver keeps the counts, because starting another server would reset them. Expired proposals do
-not count as rejections.
+not count as rejections, and an approval starts the count of rejections again. The one that is running
+counts as waiting. If another window takes over, it starts from zero.
 
 ## 9. History
 
 - The server records `propose_write` in `agent_activity`, as any call. Its entry stays open
   («Sin terminar») until the proposal ends, however many calls that takes, and then has that outcome.
   Each `check_write` has an entry of its own, with the connection.
-- The approver adds another entry with the decision. For an approval it is written **before** running
-  (`begin_agent_write`) and completed after, so a crash leaves «No se sabe si se guardó».
+- The approver adds another entry, `answer_write`, with the decision. For an approval it is written
+  **before** running (`begin_agent_write`) and completed after, so a crash leaves «No se sabe si se
+  guardó».
+- What the agent reads of a failure is the message of the engine about its SQL, with the secrets of the
+  connection masked. Problems opening the connection are only explained to the user.
 - Each end has its own outcome, given by `ProposalAnswer::outcome` and `ProposalStatus::outcome`. 0.3.0
   shows the new ones as «Error».
 
@@ -361,7 +388,7 @@ Temporary `DBCRAFT_DATA_DIR`, a vault in memory and `wk_mcp` only.
 | 6 | PostgreSQL writer | postgres: `approved_write.rs`, `driver.rs` | 1, 2 |
 | 7 | SQLite writer | sqlite: `approved_write.rs`, `driver.rs` | 1, 2 |
 | 8 | The two tools | mcp: `desk.rs`, `tools/{propose,job,definitions,mod}.rs`, `gate.rs`, `reply.rs`, `server.rs`, `limits.rs`, `protocol/era.rs`, `tests/{proposals,no_way_to_write}.rs` | 2, 4, 5 |
-| 9 | Approver: polling, checks, execution, limits | ui: `runtime/write_desk.rs`, `runtime/write_run.rs`, `app/agent_writes.rs`, `app.rs` | 4–7 |
+| 9 | Approver: polling, checks, execution, limits | ui: `runtime/{write_desk,write_run,write_limits}.rs`, `app/agent_writes.rs`, `app.rs`, `app/shortcuts.rs`, `runtime/worker.rs`, `main.rs` | 4–7 |
 | 10 | Dialog and notice, with invented proposals until 9 is ready | ui: `state/write_review.rs`, `views/write_dialog.rs` | 1–3 |
 | 11 | «Escritura» in the panel, and the new outcomes | ui: `views/agents/{access,activity}.rs`, `state/agents.rs`, `app/agents.rs` | 4, 9, 10 |
 | 12 | End to end tests, `MCP.md`, `AGENTS.md`, changelog | mcp and ui tests, docs | 11 |

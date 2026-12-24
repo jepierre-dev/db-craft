@@ -88,6 +88,7 @@ impl DbCraftApp {
         reasons.extend(self.design_lost_on_exit());
         reasons.extend(self.text_lost_on_exit());
         reasons.extend(self.vault_lost_on_exit());
+        reasons.extend(self.write_lost_on_exit());
         if reasons.is_empty() {
             return;
         }

@@ -1,0 +1,390 @@
+//! Runs a change that the user has just approved, on a connection opened only for it, and stops
+//! it if anything the user saw is no longer true.
+
+use std::ops::Range;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use dbcraft_core::{
+    AgentAccess, ApprovedWrite, CommitPermit, ConnectionConfig, DbError, DriverRegistry,
+    WriteError, WriteLimits, WriteTarget,
+};
+use dbcraft_storage::{AppStore, ProposalAnswer, StorageError, StoreSource};
+use tokio::sync::{oneshot, watch};
+use tokio::time::{interval_at, sleep, timeout, Instant};
+use uuid::Uuid;
+
+use crate::state::write_review::{WriteEnd, WriteProposal};
+
+/// The vault, which may ask the user, and connecting.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
+const RECHECK: Duration = Duration::from_millis(500);
+/// An order that arrives between two statements may have no effect, so it is repeated.
+const CANCEL_AGAIN: Duration = Duration::from_secs(1);
+/// The engines have their own limits, `COMMIT` included. This is for one that ignores them.
+const LAST_RESORT: Duration = Duration::from_secs(150);
+
+const CHANGED: &str = "la conexión o su permiso cambió desde que se propuso";
+pub const STOPPED_BY_USER: &str = "lo detuvo el usuario";
+pub const APP_IS_CLOSING: &str = "DB Craft se cerró";
+
+/// What the user approved, already claimed.
+pub struct Order {
+    id: Uuid,
+    sql: Arc<str>,
+    statements: Vec<Range<usize>>,
+    max_rows: Option<u64>,
+    target: WriteTarget,
+}
+
+impl Order {
+    /// Takes the only copy of the proposal.
+    pub fn new(proposal: Box<WriteProposal>) -> Self {
+        let ranges = proposal.statements().iter().map(|s| s.range.clone());
+        Self {
+            id: proposal.id(),
+            sql: Arc::clone(proposal.sql()),
+            statements: ranges.collect(),
+            max_rows: proposal.max_rows(),
+            target: proposal.target().clone(),
+        }
+    }
+}
+
+/// How it ended, for the user and for the agent, who must not get addresses nor secrets.
+pub struct RunEnd {
+    pub end: WriteEnd,
+    pub answer: ProposalAnswer,
+}
+
+/// It never reached the database.
+pub struct NotRun {
+    for_user: String,
+    for_agent: String,
+}
+
+impl NotRun {
+    pub fn new(for_user: impl Into<String>, for_agent: &str) -> Self {
+        Self {
+            for_user: for_user.into(),
+            for_agent: for_agent.to_string(),
+        }
+    }
+}
+
+impl From<NotRun> for RunEnd {
+    fn from(why: NotRun) -> Self {
+        Self {
+            end: WriteEnd::NotRun(why.for_user),
+            answer: failed(None, why.for_agent),
+        }
+    }
+}
+
+impl RunEnd {
+    pub fn crashed() -> Self {
+        let unknown = WriteError::Unknown("error interno de DB Craft".to_string());
+        Self {
+            end: WriteEnd::Ran(Err(unknown)),
+            answer: ProposalAnswer::Unknown,
+        }
+    }
+}
+
+/// The connection as it is saved, only if agents may write there and it is what the user saw.
+pub fn still_allowed(
+    store: &AppStore,
+    target: &WriteTarget,
+) -> Result<Option<ConnectionConfig>, StorageError> {
+    let connections = store.connections_for_agents()?;
+    let found = connections.into_iter().find(|(config, access)| {
+        *access == AgentAccess::Write && WriteTarget::of(config) == *target
+    });
+    Ok(found.map(|(config, _)| config))
+}
+
+/// Looks after a change while it runs, and has the last word before the `COMMIT`.
+pub struct Guard {
+    store: Mutex<AppStore>,
+    id: Uuid,
+    target: WriteTarget,
+    /// The first reason to stop, if there is any.
+    stop: watch::Sender<Option<String>>,
+    /// Since then it may be saved.
+    is_authorized: AtomicBool,
+}
+
+impl Guard {
+    pub fn new(store: AppStore, order: &Order) -> Self {
+        Self {
+            store: Mutex::new(store),
+            id: order.id,
+            target: order.target.clone(),
+            stop: watch::Sender::new(None),
+            is_authorized: AtomicBool::new(false),
+        }
+    }
+
+    pub fn stop(&self, why: &str) {
+        self.stop.send_if_modified(|reason| {
+            let is_first = reason.is_none();
+            if is_first {
+                *reason = Some(why.to_string());
+            }
+            is_first
+        });
+    }
+
+    fn reason(&self) -> Option<String> {
+        self.stop.borrow().clone()
+    }
+
+    /// Resolves when it has to stop, with the reason. Meanwhile, it goes on checking.
+    async fn stopped(self: &Arc<Self>) -> String {
+        let mut stop = self.stop.subscribe();
+        tokio::select! {
+            _ = stop.wait_for(Option::is_some) => {}
+            () = Arc::clone(self).watch() => {}
+        }
+        self.reason().unwrap_or_default()
+    }
+
+    /// Reads files. If it cannot be known, it is not allowed.
+    fn check(&self) -> Result<(), String> {
+        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let unreadable = |_| "no se pudieron leer los datos locales de DB Craft".to_string();
+        if still_allowed(&store, &self.target)
+            .map_err(unreadable)?
+            .is_none()
+        {
+            return Err(CHANGED.to_string());
+        }
+        // Whoever touched the row may want it to look as if it had not run.
+        if !store.proposal_is_running(self.id).map_err(unreadable)? {
+            return Err("alguien alteró la propuesta mientras se ejecutaba".to_string());
+        }
+        Ok(())
+    }
+
+    /// Resolves only if there is a reason to stop.
+    async fn watch(self: Arc<Self>) {
+        let mut recheck = interval_at(Instant::now() + RECHECK, RECHECK);
+        loop {
+            recheck.tick().await;
+            let guard = Arc::clone(&self);
+            let checked = tokio::task::spawn_blocking(move || guard.check()).await;
+            if let Err(why) = checked.unwrap_or_else(|e| Err(e.to_string())) {
+                self.stop(&why);
+                return;
+            }
+        }
+    }
+}
+
+impl CommitPermit for Guard {
+    fn authorize_commit(&self) -> Result<(), String> {
+        self.check()?;
+        // Last, because the check takes time.
+        if let Some(why) = self.reason() {
+            return Err(why);
+        }
+        self.is_authorized.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+pub async fn run(
+    order: Order,
+    guard: Arc<Guard>,
+    source: StoreSource,
+    registry: DriverRegistry,
+) -> RunEnd {
+    let opening = async {
+        let config = unlock(source, order.target.clone()).await?;
+        match registry.open_writer(&config).await {
+            Ok(session) => Ok((session, config)),
+            Err(err) => Err(NotRun::new(
+                err.to_string(),
+                "No se pudo abrir la conexión con la base de datos. El usuario puede ver el \
+                 motivo en DB Craft.",
+            )),
+        }
+    };
+    let opened = tokio::select! {
+        biased;
+        why = guard.stopped() => Err(NotRun::new(sentence(&why), &sentence(&why))),
+        opened = timeout(OPEN_TIMEOUT, opening) => opened.unwrap_or_else(|_| {
+            let text = "No se pudo abrir la conexión a tiempo.";
+            Err(NotRun::new(text, text))
+        }),
+    };
+    let (session, config) = match opened {
+        Ok(opened) => opened,
+        Err(why) => return why.into(),
+    };
+    let limits = WriteLimits {
+        max_rows: order.max_rows,
+        lock_timeout: Duration::from_secs(5),
+        statement_timeout: Duration::from_secs(30),
+        total_timeout: Duration::from_secs(60),
+    };
+    let engine = order.target.engine;
+    let Some(change) = ApprovedWrite::new(order.sql, engine, order.statements, limits) else {
+        let text = "Lo que se iba a ejecutar no era exactamente lo que se mostró.";
+        return NotRun::new(text, text).into();
+    };
+
+    let cancel = session.cancel_handle();
+    let permit = Arc::clone(&guard) as Arc<dyn CommitPermit>;
+    let mut write = pin!(session.write(change, permit));
+    let stopping = async {
+        guard.stopped().await;
+        loop {
+            let _ = timeout(CANCEL_AGAIN, cancel.cancel()).await;
+            sleep(CANCEL_AGAIN).await;
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        result = &mut write => result,
+        () = stopping => unreachable!("it never ends"),
+        () = sleep(LAST_RESORT) => Err(match guard.is_authorized.load(Ordering::SeqCst) {
+            true => WriteError::Unknown("la base de datos no respondió".to_string()),
+            // Dropping it before the `COMMIT` undoes everything.
+            false => WriteError::Withdrawn("la base de datos no respondió".to_string()),
+        }),
+    };
+    let result = match (result, guard.reason()) {
+        // The engine only knows that it was cancelled.
+        (
+            Err(WriteError::Undone {
+                error: DbError::Cancelled,
+                ..
+            }),
+            Some(why),
+        ) => Err(WriteError::Withdrawn(why)),
+        (result, _) => result,
+    };
+    let answer = match &result {
+        Ok(report) => ProposalAnswer::Done {
+            affected: report.affected.clone(),
+        },
+        Err(error) => answer(error, &config),
+    };
+    RunEnd {
+        end: WriteEnd::Ran(result),
+        answer,
+    }
+}
+
+/// Its secrets always belong to the connection that the user saw. In a thread of its own: the
+/// vault may wait for the user, and one of the runtime would keep the application from closing.
+async fn unlock(source: StoreSource, target: WriteTarget) -> Result<ConnectionConfig, NotRun> {
+    let (sender, answer) = oneshot::channel();
+    let read = move || {
+        let unlock = || {
+            let store = source.open()?;
+            let Some(config) = still_allowed(&store, &target)? else {
+                return Ok(None);
+            };
+            let ready = store.resolve_saved(&config)?;
+            Ok((WriteTarget::of(&ready) == target).then_some(ready))
+        };
+        let _ = sender.send(unlock());
+    };
+    let started = std::thread::Builder::new()
+        .name("dbcraft-vault".to_string())
+        .spawn(read);
+    let result: Result<_, StorageError> = match (started, answer.await) {
+        (Ok(_), Ok(result)) => result,
+        _ => Err(StorageError::Secret("no respondió".to_string())),
+    };
+    match result {
+        Ok(Some(config)) => Ok(config),
+        Ok(None) => Err(NotRun::new(sentence(CHANGED), &sentence(CHANGED))),
+        Err(err) => Err(NotRun::new(
+            err.to_string(),
+            "No se pudieron leer las credenciales de la conexión.",
+        )),
+    }
+}
+
+fn answer(error: &WriteError, config: &ConnectionConfig) -> ProposalAnswer {
+    match error {
+        WriteError::Unknown(_) => ProposalAnswer::Unknown,
+        WriteError::Undone { statement, error } => failed(*statement, for_agent(error, config)),
+        // Only numbers, and the reasons of this file.
+        WriteError::TooManyRows { .. } | WriteError::Withdrawn(_) => {
+            failed(None, error.to_string())
+        }
+    }
+}
+
+/// What the engine said of the SQL, which the agent needs to correct it. Nothing about how the
+/// connection is made.
+fn for_agent(error: &DbError, config: &ConnectionConfig) -> String {
+    match error {
+        DbError::Query(_)
+        | DbError::Blocked(_)
+        | DbError::UnsupportedOperation(_)
+        | DbError::Undone => {
+            let secrets = [&config.password, &config.ssh_secret];
+            let secrets = secrets.into_iter().flatten().filter(|s| !s.is_empty());
+            secrets.fold(error.to_string(), |text, secret| {
+                text.replace(secret.as_str(), "***")
+            })
+        }
+        _ => "No se pudo completar la operación en la base de datos.".to_string(),
+    }
+}
+
+fn failed(statement: Option<usize>, message: String) -> ProposalAnswer {
+    ProposalAnswer::Failed { statement, message }
+}
+
+/// The reasons start in lowercase because they go inside other texts.
+fn sentence(reason: &str) -> String {
+    let mut letters = reason.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    format!("{}{}.", first.unwrap_or_default(), letters.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_reads_about_its_sql_and_not_about_the_connection() {
+        let password = Some("clave-1".to_string());
+        let config = ConnectionConfig::postgres("a", "db.interna", 1, "app", "ana", password);
+        let undone = |error| {
+            let error = WriteError::Undone {
+                statement: Some(1),
+                error,
+            };
+            match answer(&error, &config) {
+                ProposalAnswer::Failed { statement, message } => {
+                    assert_eq!(statement, Some(1));
+                    message
+                }
+                _ => panic!("it did not fail"),
+            }
+        };
+        let text = undone(DbError::Query("valor «clave-1» repetido".to_string()));
+        assert!(text.contains("«***» repetido"), "{text}");
+        for error in [
+            DbError::Connection("db.interna no responde".to_string()),
+            DbError::Internal("db.interna".to_string()),
+            DbError::Certificate {
+                reason: String::new(),
+                detail: "db.interna".to_string(),
+            },
+        ] {
+            assert!(!undone(error).contains("interna"));
+        }
+        let unknown = WriteError::Unknown("db.interna".to_string());
+        assert_eq!(answer(&unknown, &config), ProposalAnswer::Unknown);
+    }
+}

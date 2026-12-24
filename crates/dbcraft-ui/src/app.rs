@@ -1,3 +1,6 @@
+mod agent_writes;
+#[cfg(test)]
+mod agent_writes_tests;
 mod agents;
 #[cfg(test)]
 mod agents_tests;
@@ -81,6 +84,7 @@ use crate::app::vault_changes::VaultChange;
 use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
 use crate::runtime::vault::Vault;
 use crate::runtime::vault_chain::Chain;
+use crate::runtime::write_desk::WriteDesk;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::agents::AgentsState;
 use crate::state::{
@@ -164,6 +168,8 @@ pub struct DbCraftApp {
     pub(crate) agents: AgentsState,
     /// Changes that agents propose, waiting for the user.
     pub(crate) agent_writes: AgentWrites,
+    /// Receives them and runs the approved ones. The dialog only decides.
+    write_desk: Option<WriteDesk>,
     agents_worker: Option<AgentsWorker>,
     find_agent_apps: FindApps,
 
@@ -326,6 +332,7 @@ impl DbCraftApp {
             diagram: None,
             agents: AgentsState::default(),
             agent_writes: AgentWrites::default(),
+            write_desk: None,
             agents_worker: None,
             // Nothing by default, so that no test can reach the real applications.
             find_agent_apps: Arc::new(|| AgentApps {
@@ -438,6 +445,7 @@ impl eframe::App for DbCraftApp {
         self.process_events(ctx);
         self.process_console_events();
         self.process_agent_events();
+        self.process_write_events();
         self.close_when_saved();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);
@@ -469,6 +477,7 @@ impl eframe::App for DbCraftApp {
         if self.confirmation.is_none() && self.ssh_prompt.is_none() {
             views::write_dialog::render_write_dialog(self, ctx);
         }
+        self.send_write_decisions();
         views::agents::render_call_dialog(self, ctx);
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         let notice = views::write_notice::render_write_notice(self, ctx);
@@ -477,6 +486,9 @@ impl eframe::App for DbCraftApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(desk) = self.write_desk.take() {
+            desk.finish();
+        }
         if let Some(worker) = self.agents_worker.take() {
             worker.finish();
         }

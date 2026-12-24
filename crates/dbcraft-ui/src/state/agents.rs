@@ -202,6 +202,9 @@ pub struct AppNote {
     pub text: String,
 }
 
+/// Name in the record of what the user answered to a proposal, and how it ended.
+pub const ANSWERED_CHANGE: &str = "answer_write";
+
 /// What the agent did, or tried to do, in words of the user.
 pub fn call_label(entry: &AgentActivityEntry) -> &str {
     if entry.outcome != AgentOutcome::Blocked {
@@ -241,6 +244,10 @@ fn tool_label(tool: &str) -> &str {
         "run_read_query" => "Consultó filas",
         "explain_query" => "Vio un plan",
         "draft_migration" => "Redactó una migración",
+        "propose_write" => "Propuso un cambio",
+        "check_write" => "Preguntó por un cambio",
+        // Of the application, not of the agent: how the change ended.
+        ANSWERED_CHANGE => "Respuesta a un cambio",
         other => other,
     }
 }

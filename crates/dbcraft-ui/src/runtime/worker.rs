@@ -19,7 +19,7 @@ pub struct BackendWorker {
     cmd_tx: tokio_mpsc::UnboundedSender<UiCommand>,
     event_rx: std_mpsc::Receiver<AppEvent>,
     completions: JobSender,
-    _runtime: tokio::runtime::Runtime,
+    runtime: tokio::runtime::Runtime,
 }
 
 impl BackendWorker {
@@ -59,8 +59,13 @@ impl BackendWorker {
             cmd_tx,
             event_rx,
             completions,
-            _runtime: runtime,
+            runtime,
         }
+    }
+
+    /// Where everything that uses the shared SSH tunnels has to run.
+    pub fn runtime(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
     }
 
     pub fn send(&self, cmd: UiCommand) {

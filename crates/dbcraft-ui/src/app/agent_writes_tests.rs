@@ -1,0 +1,127 @@
+//! From the proposal of an agent to the change in the database, through the window.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use dbcraft_core::{ConnectionConfig, WriteTarget};
+use dbcraft_storage::{
+    AppStore, MemorySecretStore, ProposalAnswer, ProposalContent, ProposalStatus, SentProposal,
+};
+use uuid::Uuid;
+
+use super::held_input_tests::{click, place};
+use super::tests::{Harness, TempDir};
+use crate::state::write_review::Stage;
+
+struct World {
+    window: Option<Harness>,
+    store: AppStore,
+    config: ConnectionConfig,
+    _dir: TempDir,
+}
+
+impl World {
+    fn new() -> Self {
+        let dir = TempDir::new();
+        let target = dir.0.join("ventas.db");
+        let conn = rusqlite::Connection::open(&target).unwrap();
+        conn.execute_batch("CREATE TABLE t (a); INSERT INTO t VALUES (1), (2)")
+            .unwrap();
+        let secrets = Arc::new(MemorySecretStore::new());
+        let open = || AppStore::open_at_path(&dir.0.join("db.sqlite"), secrets.clone()).unwrap();
+        let store = open();
+        let mut config = ConnectionConfig::sqlite_file("ventas", target.to_str().unwrap());
+        config.color_tag = Some("dev".to_string());
+        store.save_connection(&config).unwrap();
+        store.set_agents_enabled(true).unwrap();
+        assert!(store.allow_agent_writes(&WriteTarget::of(&config)).unwrap());
+        let mut window = Harness::new(open());
+        window.app = window.app.with_agent_writes();
+        Self {
+            window: Some(window),
+            store,
+            config,
+            _dir: dir,
+        }
+    }
+
+    /// Until the window has it, without opening it.
+    fn propose(&mut self, sql: &str) -> SentProposal {
+        let content = ProposalContent {
+            connection_id: self.config.id,
+            sql: sql.to_string(),
+            max_rows: Some(5),
+            client: None,
+            reason: None,
+        };
+        let sent = loop {
+            let sent = self.store.deliver_proposal(Uuid::new_v4(), &content);
+            match sent.unwrap() {
+                Some(sent) => break sent,
+                // The window has not become the approver yet.
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        let window = self.window.as_mut().unwrap();
+        window.wait_for("la propuesta", |app| app.agent_writes.waiting() == 1);
+        assert!(window.app.agent_writes.dialog.is_none());
+        sent
+    }
+
+    fn approve(&mut self) {
+        for label in ["Revisar", "Aprobar y ejecutar"] {
+            let window = self.window.as_mut().unwrap();
+            let button = place(window, label);
+            click(window, button);
+            // Reading it to the end enables the button, and then it has to settle.
+            for _ in 0..3 {
+                window.pause(1.0);
+            }
+        }
+    }
+
+    fn rows(&self) -> i64 {
+        let conn = rusqlite::Connection::open(&self.config.database).unwrap();
+        let sql = "SELECT count(*) FROM t";
+        conn.query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+}
+
+#[test]
+fn a_change_goes_from_the_agent_to_the_database_through_the_button() {
+    let mut world = World::new();
+    let mut sent = world.propose("DELETE FROM t WHERE a = 1");
+    assert_eq!(world.rows(), 2);
+    world.approve();
+    let window = world.window.as_mut().unwrap();
+    window.wait_for("el final", |app| {
+        let dialog = app.agent_writes.dialog.as_ref();
+        dialog.is_some_and(|d| matches!(d.stage, Stage::Ended(..)))
+    });
+    place(window, "Cambios guardados");
+    assert_eq!(world.rows(), 1);
+    let affected = vec![Some(1)];
+    let done = ProposalStatus::Answered(ProposalAnswer::Done { affected });
+    assert_eq!(sent.check(&world.store).unwrap(), done);
+}
+
+#[test]
+fn closing_while_it_runs_asks_and_undoes_it() {
+    let mut world = World::new();
+    let endless = "INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c)
+                   SELECT count(*) FROM c";
+    let mut sent = world.propose(endless);
+    let window = world.window.as_mut().unwrap();
+    assert_eq!(window.app.write_lost_on_exit(), None);
+    world.approve();
+    let window = world.window.as_mut().unwrap();
+    let text = window.app.write_lost_on_exit().unwrap();
+    assert!(text.contains("«ventas»") && text.contains("se deshará"));
+    window.app.write_desk.take().unwrap().finish();
+    let status = sent.check(&world.store).unwrap();
+    assert!(matches!(
+        status,
+        ProposalStatus::Answered(ProposalAnswer::Failed { .. })
+    ));
+    assert_eq!(world.rows(), 2);
+}

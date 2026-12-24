@@ -1,0 +1,525 @@
+//! The approver: receives the changes that agents propose, passes to the window the ones that
+//! the user can decide about, and runs the ones they approve. It has its own thread and its own
+//! connection to the local database.
+//!
+//! Nothing read from disk approves anything. `claim` is only called with the proposal that the
+//! button took out of the memory of the window.
+
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dbcraft_core::{AgentAccess, DriverRegistry, WriteFingerprint, WriteTarget};
+use dbcraft_storage::{
+    AgentCall, AgentOutcome, AppStore, Approver, ProposalAnswer, ReceivedProposal, StorageError,
+    StoreSource,
+};
+use tokio::runtime::Handle;
+use uuid::Uuid;
+
+use crate::runtime::write_limits::{ProposalLimits, Waiting};
+use crate::runtime::write_run::{
+    run, still_allowed, Guard, Order, RunEnd, APP_IS_CLOSING, STOPPED_BY_USER,
+};
+use crate::state::agents::ANSWERED_CHANGE;
+use crate::state::write_review::{WriteDecision, WriteEnd, WriteProposal, EXPIRED};
+
+const POLL: Duration = Duration::from_secs(1);
+/// While agents may not write anywhere. Another window, or this one, can allow it at any time.
+const IDLE: Duration = Duration::from_secs(5);
+/// For what was running to be undone when the application closes.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
+/// Proposals that are over, but the user may still be answering.
+const MAX_REMEMBERED: usize = 16;
+
+const CHANGED: &str = "La conexión o su permiso cambió desde que se propuso.";
+const GONE: &str = "Ya no espera respuesta: el agente la retiró, o alguien la alteró.";
+const NO_LOCAL_DATA: &str = "No se pudieron leer los datos locales de DB Craft.";
+
+pub enum DeskEvent {
+    Received(Box<WriteProposal>),
+    /// It can no longer be approved.
+    Withdrawn {
+        id: Uuid,
+        why: &'static str,
+    },
+    Ended {
+        id: Uuid,
+        end: WriteEnd,
+    },
+    Failed(String),
+}
+
+enum Message {
+    Decided(WriteDecision),
+    Ran(RunEnd),
+    Close,
+}
+
+pub struct WriteDesk {
+    tx: Sender<Message>,
+    events: Receiver<DeskEvent>,
+}
+
+impl WriteDesk {
+    pub fn start(
+        source: StoreSource,
+        registry: DriverRegistry,
+        runtime: Handle,
+        ctx: egui::Context,
+    ) -> std::io::Result<Self> {
+        let (tx, messages) = channel();
+        let (event_tx, events) = channel();
+        let from_runs = tx.clone();
+        std::thread::Builder::new()
+            .name("dbcraft-writes".to_string())
+            .spawn(move || {
+                let emit = move |event| {
+                    let _ = event_tx.send(event);
+                    ctx.request_repaint();
+                };
+                match source.open() {
+                    Ok(store) => Desk {
+                        source,
+                        store,
+                        registry,
+                        runtime,
+                        from_runs,
+                        emit,
+                        approver: None,
+                        waiting: Vec::new(),
+                        over: Vec::new(),
+                        running: None,
+                        untold: Vec::new(),
+                        limits: ProposalLimits::default(),
+                        is_failing: false,
+                    }
+                    .attend(&messages),
+                    Err(err) => emit(DeskEvent::Failed(err.to_string())),
+                }
+            })?;
+        Ok(Self { tx, events })
+    }
+
+    pub fn decide(&self, decision: WriteDecision) {
+        let _ = self.tx.send(Message::Decided(decision));
+    }
+
+    pub fn drain_events(&self) -> Vec<DeskEvent> {
+        self.events.try_iter().collect()
+    }
+
+    /// Undoes what is running and gives up what is waiting.
+    pub fn finish(self) {
+        let _ = self.tx.send(Message::Close);
+        let deadline = Instant::now() + EXIT_WAIT * 2;
+        // The channel closes when the thread ends.
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if self.events.recv_timeout(left).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+impl Drop for WriteDesk {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Message::Close);
+    }
+}
+
+/// Without `Debug`, because of its SQL.
+struct Asked {
+    received: ReceivedProposal,
+    target: WriteTarget,
+    fingerprint: WriteFingerprint,
+    since: Instant,
+}
+
+struct Running {
+    id: Uuid,
+    server: Uuid,
+    /// In the record of what agents do. Until it is closed it says that nobody knows.
+    entry: i64,
+    since: Instant,
+    guard: Arc<Guard>,
+}
+
+struct Desk<E> {
+    source: StoreSource,
+    store: AppStore,
+    registry: DriverRegistry,
+    /// The one of the other connections, which share their SSH tunnels.
+    runtime: Handle,
+    from_runs: Sender<Message>,
+    emit: E,
+    /// `None` while agents may not write anywhere, or if another window has the job.
+    approver: Option<Approver>,
+    waiting: Vec<Asked>,
+    over: Vec<Asked>,
+    running: Option<Running>,
+    /// Answers that could not be written yet.
+    untold: Vec<(Uuid, ProposalAnswer)>,
+    limits: ProposalLimits,
+    is_failing: bool,
+}
+
+impl<E: Fn(DeskEvent)> Desk<E> {
+    fn attend(mut self, messages: &Receiver<Message>) {
+        loop {
+            let looked = self.look();
+            self.report(looked);
+            let rest = match self.approver.is_some() || self.is_allowed_somewhere() {
+                true => POLL,
+                false => IDLE,
+            };
+            match messages.recv_timeout(rest) {
+                Ok(Message::Decided(decision)) => self.decided(decision),
+                Ok(Message::Ran(end)) => self.ended(end),
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        self.close(messages);
+    }
+
+    /// Said once, however many times in a row it fails.
+    fn report(&mut self, result: Result<(), StorageError>) {
+        let was_failing = std::mem::replace(&mut self.is_failing, result.is_err());
+        if let (Err(err), false) = (result, was_failing) {
+            (self.emit)(DeskEvent::Failed(err.to_string()));
+        }
+    }
+
+    fn is_allowed_somewhere(&self) -> bool {
+        let connections = self.store.connections_for_agents();
+        connections.is_ok_and(|all| all.iter().any(|(_, a)| *a == AgentAccess::Write))
+    }
+
+    fn look(&mut self) -> Result<(), StorageError> {
+        for (id, answer) in std::mem::take(&mut self.untold) {
+            self.tell(id, answer);
+        }
+        // First of all, so that nothing goes on waiting under a permission that is gone.
+        for asked in std::mem::take(&mut self.waiting) {
+            // If it cannot be read now, the approval will look at it again.
+            match still_allowed(&self.store, &asked.target) {
+                Ok(None) => self.give_up(asked, &ProposalAnswer::Void, CHANGED),
+                Ok(Some(_)) | Err(_) => self.waiting.push(asked),
+            }
+        }
+        if self.running.is_none() && !self.is_allowed_somewhere() {
+            self.approver = None;
+            return Ok(());
+        }
+        if self.approver.is_none() {
+            self.approver = self.store.become_approver()?;
+        }
+        let Some(approver) = &mut self.approver else {
+            return Ok(());
+        };
+        let polled = approver.poll()?;
+        for id in polled.gone {
+            if let Some(asked) = take(&mut self.waiting, id) {
+                match asked.received.is_expired() {
+                    true => self.lost(asked, AgentOutcome::Expired, EXPIRED),
+                    false => self.lost(asked, AgentOutcome::Void, GONE),
+                }
+            }
+        }
+        if polled.replaced {
+            // Somebody published another key, so nobody can hear these answers any more. The lock
+            // has to be let go before taking it again.
+            self.approver = None;
+            for asked in std::mem::take(&mut self.waiting) {
+                self.lost(asked, AgentOutcome::Void, GONE);
+            }
+            self.approver = self.store.become_approver()?;
+            return Ok(());
+        }
+        for received in polled.new {
+            self.receive(received);
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, received: ReceivedProposal) {
+        let id = received.id;
+        match self.judge(&received) {
+            Ok(proposal) => {
+                self.waiting.push(Asked {
+                    target: proposal.target().clone(),
+                    fingerprint: proposal.fingerprint().clone(),
+                    received,
+                    since: Instant::now(),
+                });
+                (self.emit)(DeskEvent::Received(Box::new(proposal)));
+            }
+            Err(reason) => {
+                self.tell(id, ProposalAnswer::NotAllowed { reason });
+                let connection = received.content.connection_id;
+                let connections = self.store.list_connections().unwrap_or_default();
+                let named = connections.into_iter().find(|c| c.id == connection);
+                let call = call(&received, named.map(|c| (c.id, c.name)));
+                self.note(&call, AgentOutcome::Denied, Instant::now());
+            }
+        }
+    }
+
+    /// The error says why the user is not even asked. It is for the agent.
+    fn judge(&self, received: &ReceivedProposal) -> Result<WriteProposal, String> {
+        let content = &received.content;
+        let connections = self.store.connections_for_agents();
+        let connections = connections.map_err(|_| NO_LOCAL_DATA.to_string())?;
+        let allowed = connections
+            .iter()
+            .find(|(c, access)| c.id == content.connection_id && *access == AgentAccess::Write);
+        let (config, _) = allowed.ok_or(CHANGED)?;
+        let target = WriteTarget::of(config);
+        let expires_at = received.expires_at();
+        let proposal = WriteProposal::new(received.id, content.clone(), target, expires_at)?;
+        let servers = self.waiting.iter().map(|asked| asked.received.server);
+        let servers = servers.chain(self.running.iter().map(|running| running.server));
+        let waiting = Waiting {
+            all: servers.clone().count(),
+            same_server: servers.filter(|server| *server == received.server).count(),
+        };
+        let (connection, now) = (content.connection_id, Instant::now());
+        let fingerprint = proposal.fingerprint();
+        match self.limits.refusal(connection, fingerprint, &waiting, now) {
+            Some(reason) => Err(reason),
+            None => Ok(proposal),
+        }
+    }
+
+    fn decided(&mut self, decision: WriteDecision) {
+        match decision {
+            WriteDecision::Approve(proposal) => {
+                let id = proposal.id();
+                if let Err(why) = self.approve(proposal) {
+                    let end = WriteEnd::NotRun(why);
+                    (self.emit)(DeskEvent::Ended { id, end });
+                }
+            }
+            WriteDecision::Reject {
+                id,
+                withdraw_permission,
+            } => self.reject(id, withdraw_permission),
+            WriteDecision::Stop(id) => {
+                if let Some(running) = self.running.as_ref().filter(|r| r.id == id) {
+                    running.guard.stop(STOPPED_BY_USER);
+                }
+            }
+        }
+    }
+
+    /// The error says why it does not run.
+    fn approve(&mut self, proposal: Box<WriteProposal>) -> Result<(), String> {
+        let id = proposal.id();
+        let asked = take(&mut self.waiting, id).ok_or(GONE)?;
+        if self.running.is_some() {
+            let why = "Otro cambio se está ejecutando todavía.";
+            self.close_unasked(&asked, &ProposalAnswer::Void);
+            return Err(why.to_string());
+        }
+        if proposal.is_expired() || asked.received.is_expired() {
+            self.close_unasked(&asked, &ProposalAnswer::Expired);
+            return Err(EXPIRED.to_string());
+        }
+        // What was on screen, not what was noted when it arrived.
+        let refused = match still_allowed(&self.store, proposal.target()) {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(CHANGED),
+            Err(_) => Some(NO_LOCAL_DATA),
+        };
+        if let Some(why) = refused {
+            self.close_unasked(&asked, &ProposalAnswer::Void);
+            return Err(why.to_string());
+        }
+        let order = Order::new(proposal);
+        // Before claiming it: from then on, the agent is told that it ran or that it failed.
+        let guard = match self.source.open() {
+            Ok(store) => Arc::new(Guard::new(store, &order)),
+            Err(_) => {
+                self.close_unasked(&asked, &ProposalAnswer::Void);
+                return Err(NO_LOCAL_DATA.to_string());
+            }
+        };
+        let claimed = self.approver.as_mut().map(|a| a.claim(id));
+        if !matches!(claimed, Some(Ok(true))) {
+            self.close_unasked(&asked, &ProposalAnswer::Void);
+            return Err(GONE.to_string());
+        }
+        let since = Instant::now();
+        let call = asked.call();
+        let entry = match self.store.begin_agent_write(&call) {
+            Ok(entry) => entry,
+            Err(err) => {
+                let text =
+                    "DB Craft no pudo anotar el cambio en su registro, así que no lo ejecutó.";
+                let answer = ProposalAnswer::Failed {
+                    statement: None,
+                    message: text.to_string(),
+                };
+                self.tell(id, answer);
+                return Err(format!("{text} {err}"));
+            }
+        };
+        self.limits.approve(asked.target.connection_id);
+        self.running = Some(Running {
+            id,
+            server: asked.received.server,
+            entry,
+            since,
+            guard: Arc::clone(&guard),
+        });
+        let (source, registry) = (self.source.clone(), self.registry.clone());
+        let work = self.runtime.spawn(run(order, guard, source, registry));
+        let tx = self.from_runs.clone();
+        self.runtime.spawn(async move {
+            // Without an answer the dialog would wait forever.
+            let end = work.await.unwrap_or_else(|_| RunEnd::crashed());
+            let _ = tx.send(Message::Ran(end));
+        });
+        Ok(())
+    }
+
+    fn ended(&mut self, RunEnd { end, answer }: RunEnd) {
+        let Some(running) = self.running.take() else {
+            return;
+        };
+        let rows = match &answer {
+            ProposalAnswer::Done { affected } => affected
+                .iter()
+                .flatten()
+                .copied()
+                .reduce(u64::saturating_add),
+            _ => None,
+        };
+        let (outcome, elapsed) = (answer.outcome(), millis(running.since));
+        // Otherwise the entry goes on saying that nobody knows.
+        let noted = self
+            .store
+            .finish_agent_call(running.entry, outcome, rows, elapsed);
+        self.report(noted);
+        self.tell(running.id, answer);
+        let id = running.id;
+        (self.emit)(DeskEvent::Ended { id, end });
+    }
+
+    fn reject(&mut self, id: Uuid, withdraw_permission: bool) {
+        // The user may have answered while it was being withdrawn, and that counts too.
+        let asked = match take(&mut self.waiting, id) {
+            Some(asked) => {
+                self.close_unasked(&asked, &ProposalAnswer::Rejected);
+                asked
+            }
+            None => match take(&mut self.over, id) {
+                Some(asked) => asked,
+                None => return,
+            },
+        };
+        let connection = asked.target.connection_id;
+        self.limits
+            .reject(connection, asked.fingerprint, Instant::now());
+        if withdraw_permission {
+            if let Err(err) = self.store.set_agent_access(connection, AgentAccess::Read) {
+                (self.emit)(DeskEvent::Failed(format!(
+                    "No se pudo quitar la escritura a los agentes. Quítala en «Agentes de IA». {err}"
+                )));
+            }
+        }
+    }
+
+    /// Answers and records something that never ran.
+    fn close_unasked(&mut self, asked: &Asked, answer: &ProposalAnswer) {
+        self.tell(asked.received.id, answer.clone());
+        self.note(&asked.call(), answer.outcome(), asked.since);
+    }
+
+    fn give_up(&mut self, asked: Asked, answer: &ProposalAnswer, why: &'static str) {
+        self.tell(asked.received.id, answer.clone());
+        self.lost(asked, answer.outcome(), why);
+    }
+
+    /// It ended without the user, and the agent already knows it or cannot be told.
+    fn lost(&mut self, asked: Asked, outcome: AgentOutcome, why: &'static str) {
+        self.note(&asked.call(), outcome, asked.since);
+        let id = asked.received.id;
+        (self.emit)(DeskEvent::Withdrawn { id, why });
+        self.over.push(asked);
+        if self.over.len() > MAX_REMEMBERED {
+            self.over.remove(0);
+        }
+    }
+
+    fn tell(&mut self, id: Uuid, answer: ProposalAnswer) {
+        let Some(approver) = &mut self.approver else {
+            return;
+        };
+        if approver.settle(id, &answer).is_err() {
+            self.untold.push((id, answer));
+        }
+    }
+
+    fn note(&mut self, call: &AgentCall, outcome: AgentOutcome, since: Instant) {
+        let entry = self.store.begin_agent_call(call);
+        let noted = entry.and_then(|entry| {
+            self.store
+                .finish_agent_call(entry, outcome, None, millis(since))
+        });
+        self.report(noted);
+    }
+
+    fn close(mut self, messages: &Receiver<Message>) {
+        if let Some(running) = &self.running {
+            running.guard.stop(APP_IS_CLOSING);
+            let deadline = Instant::now() + EXIT_WAIT;
+            while self.running.is_some() {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match messages.recv_timeout(left) {
+                    Ok(Message::Ran(end)) => self.ended(end),
+                    // Nobody decides anything any more.
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        for asked in std::mem::take(&mut self.waiting) {
+            self.close_unasked(&asked, &ProposalAnswer::Void);
+        }
+    }
+}
+
+impl Asked {
+    fn call(&self) -> AgentCall {
+        let WriteTarget {
+            connection_id,
+            name,
+            ..
+        } = &self.target;
+        call(&self.received, Some((*connection_id, name.clone())))
+    }
+}
+
+fn call(received: &ReceivedProposal, connection: Option<(Uuid, String)>) -> AgentCall {
+    AgentCall {
+        client: received.content.client.clone(),
+        connection,
+        tool: ANSWERED_CHANGE.to_string(),
+        sql: Some(received.content.sql.clone()),
+    }
+}
+
+fn take(asked: &mut Vec<Asked>, id: Uuid) -> Option<Asked> {
+    let at = asked.iter().position(|asked| asked.received.id == id)?;
+    Some(asked.remove(at))
+}
+
+fn millis(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+#[path = "write_desk_tests.rs"]
+mod tests;
