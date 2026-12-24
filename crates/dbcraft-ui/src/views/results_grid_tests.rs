@@ -298,3 +298,37 @@ fn scroll_cost() {
         );
     }
 }
+
+/// Drags with the real mouse events, in another thread: a lock that is never released would stop
+/// the tests as it stopped the app.
+fn drag(from: Pos2, to: Pos2) -> (f32, f64) {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut w = Window::new(1000);
+        w.tab.view.grid.widths = vec![1000.0; w.rs.columns.len()];
+        w.show(vec![Event::PointerMoved(from)]);
+        w.button(from, true, Modifiers::NONE);
+        for step in 1..=5 {
+            let pos = from + (to - from) * (step as f32 / 5.0);
+            w.show(vec![Event::PointerMoved(pos)]);
+        }
+        w.button(to, false, Modifiers::NONE);
+        w.show(Vec::new());
+        let _ = done.send((w.tab.view.grid.left(), w.tab.view.grid.top()));
+    });
+    result
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the window stopped answering")
+}
+
+#[test]
+fn the_scroll_bars_can_be_dragged() {
+    // The bars are the last 12 points of the grid, which is 1400 by 760.
+    let (left, top) = drag(Pos2::new(80.0, 754.0), Pos2::new(400.0, 754.0));
+    assert!(left > 100.0 && top == 0.0, "{left} {top}");
+    let (left, top) = drag(Pos2::new(1394.0, 40.0), Pos2::new(1394.0, 400.0));
+    assert!(left == 0.0 && top > 100.0, "{left} {top}");
+    // Pressing the bar away from its thumb goes there.
+    let away = Pos2::new(1394.0, 700.0);
+    assert!(drag(away, away).1 > 10_000.0);
+}
