@@ -1,7 +1,7 @@
 use dbcraft_core::domain::schema as model;
 use dbcraft_core::domain::schema::{
     ColumnType, Constraint, ForeignKey, Index, IndexPart, LogicalType, OpaqueObject, QualifiedName,
-    ReferentialAction,
+    ReferentialAction, TableOption,
 };
 
 use super::*;
@@ -225,8 +225,10 @@ fn sqlite_primary_keys_admit_null_unless_they_are_the_row_id() {
     };
     assert!(!nullable(&model, 0));
     assert!(nullable(&model, 1));
-    model.tables[1].options = vec![TableOption::WithoutRowid];
-    assert!(!nullable(&model, 1));
+    for option in [TableOption::WithoutRowid, TableOption::Strict] {
+        model.tables[1].options = vec![option];
+        assert!(!nullable(&model, 1), "{option:?}");
+    }
 }
 
 #[test]

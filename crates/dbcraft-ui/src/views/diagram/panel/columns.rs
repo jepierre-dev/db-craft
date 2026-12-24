@@ -95,15 +95,7 @@ fn row(
             enabled: column.generated.is_none(),
         }
         .show(ui, p, editing, changes);
-        let mut nullable = column.nullable;
-        let check = theme::checkbox(ui, p, &mut nullable, "")
-            .on_hover_text(format!("«{}» admite NULL", column.name));
-        if check.changed() {
-            changes.edits.push(Edit::SetNullable {
-                column: column.id.clone(),
-                nullable,
-            });
-        }
+        null_box(editing, ui, p, table, column, changes);
         if disclosure(ui, p, is_open, &column.name) {
             editing.column = (!is_open).then(|| column.id.clone());
         }
@@ -119,6 +111,34 @@ fn row(
                 details(editing, ui, p, column, changes);
             });
     }
+}
+
+/// Says the same as the drawing: a key that never has NULL shows it, and it is not a choice.
+fn null_box(
+    editing: &Editing,
+    ui: &mut Ui,
+    p: &Palette,
+    table: &Table,
+    column: &Column,
+    changes: &mut Changes,
+) {
+    let engine = editing.design.current().engine;
+    let by_key = table.key_refuses_null(engine, &column.name);
+    let mut nullable = table.accepts_null(engine, column);
+    let label = format!("«{}» admite NULL", column.name);
+    let check = ui.add_enabled_ui(!by_key, |ui| theme::checkbox(ui, p, &mut nullable, ""));
+    let check = check.inner;
+    check.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, !by_key, nullable, &label)
+    });
+    if check.changed() {
+        changes.edits.push(Edit::SetNullable {
+            column: column.id.clone(),
+            nullable,
+        });
+    }
+    let why = format!("«{}» es clave primaria y nunca es NULL", column.name);
+    check.on_hover_text(label).on_disabled_hover_text(why);
 }
 
 fn key_toggle(ui: &mut Ui, p: &Palette, table: &Table, column: &Column, changes: &mut Changes) {
@@ -180,7 +200,10 @@ fn details(
     });
     let base = editing.design.base_column(&column.id);
     if let Some(base) = base.filter(|b| *b != column) {
-        let null = if base.nullable {
+        let design = editing.design.base();
+        let mut tables = design.tables.iter();
+        let table = tables.find(|t| t.columns.iter().any(|c| c.id == base.id));
+        let null = if table.is_some_and(|t| t.accepts_null(design.engine, base)) {
             "admite NULL"
         } else {
             "NOT NULL"
