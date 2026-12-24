@@ -116,13 +116,22 @@ fn age(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
             "La base cambió: se actualizará cuando termines".to_string(),
             p.warning,
         ),
+        // It stays until another read ends well: what is drawn may no longer be true.
+        read if diagram.error.is_some() => {
+            let age = read.map(|age| format!(": esto se leyó {age}"));
+            let text = format!("No se pudo actualizar{}", age.unwrap_or_default());
+            (text, p.danger)
+        }
         Some(age) if is_checking => (format!("Leído {age}, comprobando..."), p.text_muted),
         Some(age) => (format!("Leído {age}"), p.text_muted),
         None if is_checking => ("Leyendo...".to_string(), p.text_muted),
         None => return,
     };
     ui.add_space(4.0);
-    ui.label(RichText::new(text).color(color).size(12.0));
+    let label = ui.label(RichText::new(text).color(color).size(12.0));
+    if let Some(error) = &diagram.error {
+        label.on_hover_text(error);
+    }
     if is_checking {
         ui.add(egui::Spinner::new().size(14.0));
     }
