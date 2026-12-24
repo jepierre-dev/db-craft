@@ -96,7 +96,8 @@ impl Cancellation {
                 current.state = State::Cancelled;
                 self.mark(true);
             }
-            None => {}
+            // It would only stop a read that is open, waiting for somebody to ask for more rows.
+            None => return,
         }
         self.interrupt.interrupt();
     }

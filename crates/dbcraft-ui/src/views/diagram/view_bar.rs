@@ -116,8 +116,11 @@ fn age(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
             "La base cambió: se actualizará cuando termines".to_string(),
             p.warning,
         ),
+        _ if diagram.layout_error.is_some() => {
+            ("No se pudo ordenar el diagrama".to_string(), p.danger)
+        }
         // It stays until another read ends well: what is drawn may no longer be true.
-        read if diagram.error.is_some() => {
+        read if diagram.error.is_some() && !is_checking => {
             let age = read.map(|age| format!(": esto se leyó {age}"));
             let text = format!("No se pudo actualizar{}", age.unwrap_or_default());
             (text, p.danger)
@@ -129,7 +132,7 @@ fn age(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
     };
     ui.add_space(4.0);
     let label = ui.label(RichText::new(text).color(color).size(12.0));
-    if let Some(error) = &diagram.error {
+    if let Some(error) = diagram.layout_error.as_ref().or(diagram.error.as_ref()) {
         label.on_hover_text(error);
     }
     if is_checking {

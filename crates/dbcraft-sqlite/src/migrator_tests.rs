@@ -146,19 +146,19 @@ fn a_cancellation_only_affects_its_own_operation() {
 #[test]
 fn nothing_interrupts_the_commit() {
     let bench = Bench::new();
-    let count = |operation: Option<&Operation>| {
+    let count = |is_closed: bool| {
+        let operation = bench.cancellation.begin();
         let mut stmt = bench.conn.prepare("SELECT 1 UNION ALL SELECT 2").unwrap();
         let mut rows = stmt.query([]).unwrap();
         rows.next().unwrap();
-        if let Some(operation) = operation {
+        if is_closed {
             operation.close().unwrap();
         }
         bench.cancellation.request();
         rows.next().map(|row| row.is_some())
     };
-    assert!(count(None).is_err(), "this is how an interruption looks");
-    let operation = bench.cancellation.begin();
-    assert!(count(Some(&operation)).unwrap());
+    assert!(count(false).is_err(), "this is how an interruption looks");
+    assert!(count(true).unwrap());
 }
 
 #[test]

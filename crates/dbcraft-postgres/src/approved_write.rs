@@ -159,8 +159,8 @@ impl WriteSession for PostgresWriter {
         // The `COMMIT` has not been sent, so nothing is saved whatever happens here. If it is not
         // known that the request has arrived, closing the connection is what undoes it.
         let undo = async {
-            let has_arrived = !is_running || server.cancel.cancel_and_know().await;
-            has_arrived && client.batch_execute("ROLLBACK").await.is_ok()
+            let has_arrived = !is_running || server.cancel.cancel_and_settle().await;
+            has_arrived && server.cancel.undisturbed(&client, "ROLLBACK").await.is_ok()
         };
         server.is_working = !timeout(ROLLBACK_TIMEOUT, undo).await.unwrap_or(false);
         Err(error)

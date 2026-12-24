@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dbcraft_core::{
-    tokenize_for, EngineKind, OpenRead, QueryOptions, RowPage, RowSpace, RowStoreBuilder,
+    tokenize_for, DbError, EngineKind, OpenRead, QueryOptions, RowPage, RowSpace, RowStoreBuilder,
 };
 use futures_util::future::join;
 use futures_util::{pin_mut, StreamExt};
@@ -66,8 +66,7 @@ impl SharedCursor {
 
     /// Nothing that was meant for the read may stop what undoes it.
     async fn undo(&self, client: &Client, sql: &str) -> PgResult<()> {
-        self.cancel.settled().await;
-        client.batch_execute(sql).await
+        self.cancel.undisturbed(client, sql).await
     }
 }
 
@@ -99,9 +98,9 @@ pub(crate) enum ReadError {
     Server(tokio_postgres::Error),
     /// The same, but what it was doing may be saved.
     Unconfirmed(tokio_postgres::Error),
-    Local(dbcraft_core::DbError),
+    Local(DbError),
     /// It was refused without leaving any trace, not even in the transaction of the user.
-    NotRun(dbcraft_core::DbError),
+    NotRun(DbError),
 }
 
 impl ReadError {
@@ -127,8 +126,8 @@ impl From<tokio_postgres::Error> for ReadError {
     }
 }
 
-impl From<dbcraft_core::DbError> for ReadError {
-    fn from(err: dbcraft_core::DbError) -> Self {
+impl From<DbError> for ReadError {
+    fn from(err: DbError) -> Self {
         ReadError::Local(err)
     }
 }
@@ -285,26 +284,24 @@ pub(crate) async fn fetch_more(
         timer.abort();
     }
     let own = cursor.own_transaction;
-    let mut writes_before = 0;
     if !own {
-        [writes_before] = ask_numbers(client, COUNT_WRITES).await?;
         // Scrolling must never spoil the work of the user.
-        client.batch_execute("SAVEPOINT dbcraft_read").await?;
+        slot.undo(client, "SAVEPOINT dbcraft_read").await?;
     }
-    match next_page(client, &mut cursor, max_rows, writes_before).await {
+    let read = match !own && slot.cancel.was_held() {
+        true => Err(ReadError::Local(DbError::Cancelled)),
+        false => next_page(client, &mut cursor, max_rows).await,
+    };
+    match read {
         Ok((page, more)) => {
             if !own {
-                client
-                    .batch_execute("RELEASE SAVEPOINT dbcraft_read")
-                    .await?;
+                slot.undo(client, "RELEASE SAVEPOINT dbcraft_read").await?;
             }
             if more {
                 return Ok(keep(client, slot, cursor, page).await);
             }
             if !own {
-                client
-                    .batch_execute(&format!("CLOSE {}", cursor.name))
-                    .await?;
+                slot.undo(client, &format!("CLOSE {}", cursor.name)).await?;
             }
             Ok(page)
         }
@@ -322,8 +319,11 @@ async fn next_page(
     client: &Client,
     cursor: &mut Cursor,
     max_rows: usize,
-    writes_before: i64,
 ) -> Result<(RowPage, bool), ReadError> {
+    let [writes_before] = match cursor.own_transaction {
+        true => [0],
+        false => ask_numbers(client, COUNT_WRITES).await?,
+    };
     let first = Some(&cursor.pending);
     let width = cursor.pending.len();
     let (page, pending, wrote) =
@@ -359,13 +359,17 @@ async fn next_page(
 }
 
 /// Ends a read that still had rows, releasing its locks.
-pub(crate) async fn close(client: &Client, cursor: Cursor) -> PgResult<()> {
-    if cursor.own_transaction {
-        client.batch_execute("COMMIT").await
-    } else {
-        client
-            .batch_execute(&format!("CLOSE {}", cursor.name))
-            .await
+pub(crate) async fn close(
+    client: &Client,
+    cancel: &PostgresCancelHandle,
+    cursor: Cursor,
+) -> PgResult<()> {
+    match cursor.own_transaction {
+        true => cancel.commit_own(client).await,
+        false => {
+            let close = format!("CLOSE {}", cursor.name);
+            cancel.undisturbed(client, &close).await
+        }
     }
 }
 
@@ -484,8 +488,7 @@ async fn keep(
                 if let Some(mut cursor) = slot.take() {
                     // Dropping it aborts its timer, which is this very task.
                     cursor.timer = None;
-                    shared.cancel.settled().await;
-                    let _ = close(&client, cursor).await;
+                    let _ = close(&client, &shared.cancel, cursor).await;
                 }
             }
         });

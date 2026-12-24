@@ -92,13 +92,23 @@ impl Route {
         }))
     }
 
+    /// If not, asking without any error is no proof that the request has arrived.
     pub fn tells_when_it_arrives(&self) -> bool {
         !matches!(self, Self::Direct { place: None, .. })
     }
 
+    /// How long a request to cancel may take.
+    pub fn timeout(&self) -> Duration {
+        match self {
+            Self::Direct { timeout, .. } => *timeout,
+            Self::Tunnel(route) => route.timeout,
+        }
+    }
+
     /// Returns once the server has passed the request on to the session, which it tells by
-    /// closing the connection.
-    pub async fn cancel(&self, token: &CancelToken) -> Result<(), DbError> {
+    /// closing the connection. `may_arrive` is left on if it was handed over and there was no
+    /// such answer: giving up does not bring back what is already on its way.
+    pub async fn cancel(&self, token: &CancelToken, may_arrive: &mut bool) -> Result<(), DbError> {
         let (timeout, result) = match self {
             Self::Direct {
                 place,
@@ -107,10 +117,12 @@ impl Route {
             } => {
                 let cancelling = async {
                     let Some(place) = place else {
+                        *may_arrive = true;
                         let result = token.cancel_query(tls.clone()).await;
                         return result.map_err(|e| e.to_string());
                     };
                     let stream = place.open().await.map_err(|e| e.to_string())?;
+                    *may_arrive = true;
                     cancel_through(token, stream, tls, &place.tls_name).await
                 };
                 (timeout, tokio::time::timeout(*timeout, cancelling).await)
@@ -118,6 +130,7 @@ impl Route {
             Self::Tunnel(route) => {
                 let cancelling = async {
                     let stream = route.open().await.map_err(|e| e.to_string())?;
+                    *may_arrive = true;
                     cancel_through(token, stream, &route.tls, &route.target.tls_name).await
                 };
                 let limit = &route.timeout;
@@ -125,6 +138,9 @@ impl Route {
             }
         };
         let result = result.unwrap_or_else(|_| Err(no_answer(*timeout)));
+        if result.is_ok() {
+            *may_arrive = false;
+        }
         result.map_err(|reason| {
             DbError::Connection(format!("No se pudo cancelar la consulta: {reason}"))
         })

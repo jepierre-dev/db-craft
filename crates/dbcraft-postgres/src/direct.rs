@@ -36,6 +36,14 @@ pub(crate) async fn connect(
 ) -> Result<(Connected, Option<Place>), DbError> {
     let mut last_error = None;
     for i in order(config) {
+        #[cfg(unix)]
+        if let Some(one) = only_socket(config, i) {
+            match connect_to(&one, tls).await {
+                Ok(connected) => return Ok((connected, None)),
+                Err(error) => last_error = Some(error),
+            }
+            continue;
+        }
         let Some(server) = Server::of(config, i) else {
             // Including what is wrong in the configuration, which it explains.
             return Ok((connect_to(config, tls).await?, None));
@@ -83,6 +91,23 @@ fn shuffled<T>(mut items: Vec<T>, config: &Config) -> Vec<T> {
     items
 }
 
+/// The same configuration, for the local socket that goes in that place and no other server.
+#[cfg(unix)]
+fn only_socket(all: &Config, i: usize) -> Option<Config> {
+    let (Some(Host::Unix(path)), true) = (all.get_hosts().get(i), all.get_hostaddrs().is_empty())
+    else {
+        return None;
+    };
+    let ports = all.get_ports();
+    if ports.len() > 1 && ports.len() != all.get_hosts().len() {
+        return None;
+    }
+    let mut one = without_servers(all);
+    one.host_path(path)
+        .port(ports.get(i).or(ports.first()).copied().unwrap_or(5432));
+    Some(one)
+}
+
 struct Server {
     name: Option<String>,
     /// A name or an address.
@@ -123,47 +148,53 @@ impl Server {
 
     /// The same configuration, for this server in this address and no other.
     fn only(&self, all: &Config, address: SocketAddr) -> Config {
-        let mut one = Config::new();
+        let mut one = without_servers(all);
         if let Some(name) = &self.name {
             one.host(name);
         }
         one.hostaddr(address.ip()).port(self.port);
-        if let Some(user) = all.get_user() {
-            one.user(user);
-        }
-        if let Some(password) = all.get_password() {
-            one.password(password);
-        }
-        if let Some(name) = all.get_dbname() {
-            one.dbname(name);
-        }
-        if let Some(options) = all.get_options() {
-            one.options(options);
-        }
-        if let Some(name) = all.get_application_name() {
-            one.application_name(name);
-        }
-        if let Some(limit) = all.get_connect_timeout() {
-            one.connect_timeout(*limit);
-        }
-        if let Some(limit) = all.get_tcp_user_timeout() {
-            one.tcp_user_timeout(*limit);
-        }
-        if let Some(interval) = all.get_keepalives_interval() {
-            one.keepalives_interval(interval);
-        }
-        if let Some(retries) = all.get_keepalives_retries() {
-            one.keepalives_retries(retries);
-        }
-        one.keepalives(all.get_keepalives())
-            .keepalives_idle(all.get_keepalives_idle())
-            .ssl_mode(all.get_ssl_mode())
-            .ssl_negotiation(all.get_ssl_negotiation())
-            .channel_binding(all.get_channel_binding())
-            .target_session_attrs(all.get_target_session_attrs())
-            .load_balance_hosts(all.get_load_balance_hosts());
         one
     }
+}
+
+/// Everything but where to connect.
+fn without_servers(all: &Config) -> Config {
+    let mut one = Config::new();
+    if let Some(user) = all.get_user() {
+        one.user(user);
+    }
+    if let Some(password) = all.get_password() {
+        one.password(password);
+    }
+    if let Some(name) = all.get_dbname() {
+        one.dbname(name);
+    }
+    if let Some(options) = all.get_options() {
+        one.options(options);
+    }
+    if let Some(name) = all.get_application_name() {
+        one.application_name(name);
+    }
+    if let Some(limit) = all.get_connect_timeout() {
+        one.connect_timeout(*limit);
+    }
+    if let Some(limit) = all.get_tcp_user_timeout() {
+        one.tcp_user_timeout(*limit);
+    }
+    if let Some(interval) = all.get_keepalives_interval() {
+        one.keepalives_interval(interval);
+    }
+    if let Some(retries) = all.get_keepalives_retries() {
+        one.keepalives_retries(retries);
+    }
+    one.keepalives(all.get_keepalives())
+        .keepalives_idle(all.get_keepalives_idle())
+        .ssl_mode(all.get_ssl_mode())
+        .ssl_negotiation(all.get_ssl_negotiation())
+        .channel_binding(all.get_channel_binding())
+        .target_session_attrs(all.get_target_session_attrs())
+        .load_balance_hosts(all.get_load_balance_hosts());
+    one
 }
 
 #[cfg(test)]
@@ -184,6 +215,17 @@ mod tests {
         let one = server.only(&all, "10.0.0.2:2".parse().unwrap());
         let expected = format!("host=dos hostaddr=10.0.0.2 port=2 {EVERYTHING}");
         assert_eq!(one, expected.parse().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_goes_alone_as_well() {
+        let all: Config = format!("host=uno,/run/pg port=1,2 {EVERYTHING}")
+            .parse()
+            .unwrap();
+        let expected = format!("host=/run/pg port=2 {EVERYTHING}");
+        assert_eq!(only_socket(&all, 1), Some(expected.parse().unwrap()));
+        assert_eq!(only_socket(&all, 0), None);
     }
 
     #[test]

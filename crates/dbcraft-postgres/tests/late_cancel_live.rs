@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use dbcraft_core::{
     ByteStream, CancelHandle, ConnectionConfig, DatabaseDriver, DatabaseSession, DbError, DbValue,
-    ExecutionOutcome, QueryOptions, SshError, StreamConnector,
+    ExecutionOutcome, QueryOptions, SshError, StreamConnector, TxState,
 };
 use dbcraft_postgres::PostgresDriver;
 use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
@@ -247,6 +247,120 @@ async fn cancelling_at_the_very_end_only_stops_what_it_was_for() {
         let _ = request.await;
     }
     println!("{cancelled} of 300 were in time");
+}
+
+/// Whoever stops waiting for a statement asks from the same task, without looking after it.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn asking_and_running_do_not_wait_for_each_other() {
+    let _turn = Turn::take();
+    let road = SlowRoad::open().await;
+    let mut session = road.session(false).await;
+    cancel_too_late(&road, &mut session, 1).await;
+    road.let_through_after(Duration::from_millis(900));
+    road.let_through_after(Duration::from_millis(1000));
+    let cancel = session.cancel_handle();
+    let work = async {
+        let running = run(&mut session, "SELECT 1");
+        tokio::pin!(running);
+        loop {
+            tokio::select! {
+                result = &mut running => break result,
+                () = tokio::time::sleep(Duration::from_millis(300)) => {
+                    let _ = cancel.cancel().await;
+                }
+            }
+        }
+    };
+    let result = tokio::time::timeout(Duration::from_secs(5), work).await;
+    result.expect("they wait for each other").unwrap();
+}
+
+/// A read-only connection ends by itself the transaction of each statement.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn cancelling_what_ends_its_own_transaction_leaves_nothing_open() {
+    let _turn = Turn::take();
+    let mut config = config();
+    config.read_only = true;
+    let mut session = PostgresDriver::new().open_session(&config).await.unwrap();
+    let (begin, mut cancelled) = (Instant::now(), 0);
+    let mut seed = 12_345_u64;
+    for i in 0..3_000 {
+        if begin.elapsed() > Duration::from_secs(20) {
+            assert!(i >= 300, "{i}");
+            break;
+        }
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let wait = Duration::from_micros(seed % 6_000);
+        let cancel = session.cancel_handle();
+        // A timer would not be precise enough.
+        let request = tokio::spawn(async move {
+            let begin = Instant::now();
+            while begin.elapsed() < wait {
+                tokio::task::yield_now().await;
+            }
+            cancel.cancel().await
+        });
+        let sql = "EXPLAIN ANALYZE SELECT count(*) FROM generate_series(1, 5000)";
+        cancelled += usize::from(run(&mut session, sql).await.is_err());
+        request.await.unwrap().unwrap();
+        let next = run(&mut session, "SELECT 1").await;
+        assert!(next.is_ok(), "{i}: {next:?}");
+    }
+    println!("{cancelled} were in time");
+}
+
+/// Giving up on a request does not bring it back.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn after_a_request_without_an_answer_the_session_is_given_up() {
+    let _turn = Turn::take();
+    let mut other = PostgresDriver::new().open_session(&config()).await.unwrap();
+    for sql in [
+        "CREATE SCHEMA dbc_test_late",
+        "CREATE TABLE dbc_test_late.t (a text)",
+    ] {
+        run(&mut other, sql).await.unwrap();
+    }
+    for (through_a_tunnel, in_transaction) in [(false, true), (true, true), (true, false)] {
+        let mut road = SlowRoad::open().await;
+        let url = road.config.url.take().unwrap();
+        road.config.url = Some(format!("{url}&connect_timeout=1"));
+        let mut session = road.session(through_a_tunnel).await;
+        if in_transaction {
+            run(&mut session, "BEGIN").await.unwrap();
+        }
+        let insert = "INSERT INTO dbc_test_late.t VALUES ('x')";
+        if in_transaction {
+            run(&mut session, insert).await.unwrap();
+        }
+        cancel_too_late(&road, &mut session, 1).await;
+        road.let_through_after(Duration::from_millis(1_500));
+        // Nobody is told while nothing is asked.
+        session.end_read().await.unwrap();
+        for has_to_say in [in_transaction, false] {
+            let error = run(&mut session, insert).await.unwrap_err();
+            assert!(matches!(error, DbError::Connection(_)), "{error}");
+            let text = error.to_string();
+            assert!(text.contains("no se ha ejecutado"), "{text}");
+            assert_eq!(text.contains("Había una transacción"), has_to_say, "{text}");
+            assert_eq!(session.tx_state(), TxState::Idle);
+        }
+        // It has let go of everything, and nothing of it was saved.
+        let locks = "SET lock_timeout = '5s'";
+        run(&mut other, locks).await.unwrap();
+        run(&mut other, "ALTER TABLE dbc_test_late.t ADD b int")
+            .await
+            .unwrap();
+        run(&mut other, "ALTER TABLE dbc_test_late.t DROP b")
+            .await
+            .unwrap();
+        let rows = run(&mut other, "SELECT count(*) FROM dbc_test_late.t").await;
+        assert_eq!(rows.unwrap(), Some(DbValue::Int(0)));
+    }
 }
 
 /// What it costs, for the report.
