@@ -1,8 +1,8 @@
 use egui::{RichText, TextEdit};
 
 use super::fields::{label, text_field};
-use super::{FIELD_WIDTH, LABEL_WIDTH};
-use crate::state::{SshField, SshForm, SshMethod};
+use super::{in_view, FIELD_WIDTH, LABEL_WIDTH};
+use crate::state::{SshField, SshFix, SshForm, SshMethod};
 use crate::theme::{self, Palette};
 
 const METHODS: [(SshMethod, &str); 3] = [
@@ -10,6 +10,24 @@ const METHODS: [(SshMethod, &str); 3] = [
     (SshMethod::PrivateKey, "Clave privada"),
     (SshMethod::Agent, "Agente SSH"),
 ];
+
+/// Gives the keyboard to the field if it is the one to correct. Only once.
+pub(super) fn focus_if_wrong(
+    form: &mut SshForm,
+    ui: &egui::Ui,
+    field: &egui::Response,
+    fix: SshFix,
+) {
+    // Until it is unfolded its place is not the final one.
+    if form.unfolding || form.fix != Some(fix) {
+        return;
+    }
+    form.fix = None;
+    if !in_view::is_typing(ui) {
+        field.request_focus();
+        in_view::show(ui, field.rect);
+    }
+}
 
 /// Folded until somebody needs it. Returns whether to forget the fingerprint of the server.
 pub(super) fn ssh_section(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) -> bool {
@@ -41,7 +59,10 @@ pub(super) fn ssh_section(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) ->
     // It is at the end of a form that scrolls: what appears would stay out of sight.
     form.unfolding |= section.header_response.clicked() && section.openness < 0.5;
     if form.unfolding {
-        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+        // Unless a field is waiting for it to open: that is what has to be seen then.
+        if matches!(form.fix, None | Some(SshFix::Section)) {
+            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+        }
         form.unfolding = section.openness < 1.0;
     }
     form.unfolding |= before != (form.enabled, form.method);
@@ -111,9 +132,11 @@ fn checked_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette, field: SshF
             SshField::Username => &mut form.username,
             SshField::KeyPath => &mut form.key_path,
         };
-        if text_field(ui, p, value, hint).changed() {
+        let edit = text_field(ui, p, value, hint);
+        if edit.changed() {
             form.error = None;
         }
+        focus_if_wrong(form, ui, &edit, SshFix::Field(field));
         show_error(form, ui, p, field);
     });
     ui.end_row();
@@ -130,7 +153,9 @@ fn key_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) {
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             let edit = TextEdit::singleline(&mut form.key_path).desired_width(FIELD_WIDTH - 82.0);
-            let mut changed = ui.add(edit).changed();
+            let edit = ui.add(edit);
+            focus_if_wrong(form, ui, &edit, SshFix::Field(SshField::KeyPath));
+            let mut changed = edit.changed();
             if ui.add(theme::secondary_button(p, "Explorar")).clicked() {
                 if let Some(path) = rfd::FileDialog::new().pick_file() {
                     form.key_path = path.to_string_lossy().into_owned();
@@ -149,12 +174,13 @@ fn key_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) {
 fn secret_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette, name: &str, hint: &str) {
     label(ui, p, name);
     ui.horizontal(|ui| {
-        ui.add(
+        let edit = ui.add(
             TextEdit::singleline(&mut form.secret)
                 .password(!form.show_secret)
                 .hint_text(theme::placeholder(hint, p))
                 .desired_width(FIELD_WIDTH - 82.0),
         );
+        focus_if_wrong(form, ui, &edit, SshFix::Secret);
         ui.toggle_value(&mut form.show_secret, "Mostrar");
     });
     ui.end_row();

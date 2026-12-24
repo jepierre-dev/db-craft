@@ -56,20 +56,18 @@ pub fn set_type(model: &mut SchemaModel, column: &ObjectId, native: &str) -> Out
 
 pub fn set_nullable(model: &mut SchemaModel, column: &ObjectId, nullable: bool) -> Outcome {
     let (table, place) = find::column(model, column)?;
-    let is_postgres = model.engine == EngineKind::Postgres;
+    let engine = model.engine;
     let table = &mut model.tables[table];
-    let in_key = table
-        .primary_key()
-        .is_some_and(|key| key.contains(&table.columns[place].name));
+    let key_refuses = table.key_refuses_null(engine, &table.columns[place].name);
     let column = &mut table.columns[place];
     if column.nullable == nullable {
         return Ok(Applied::default());
     }
     let refuse = |reason: &str| Err(EditError::refused(format!("«{}» {reason}", column.name)));
-    if nullable && is_postgres && in_key {
+    if nullable && key_refuses {
         return refuse("es parte de la clave primaria y no puede admitir NULL.");
     }
-    if nullable && is_postgres && column.identity.is_some() {
+    if nullable && engine == EngineKind::Postgres && column.identity.is_some() {
         return refuse("se numera sola y no puede admitir NULL.");
     }
     if column.extra.is_some() {

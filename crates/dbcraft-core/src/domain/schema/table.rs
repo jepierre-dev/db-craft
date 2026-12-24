@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Constraint, ConstraintKind, ForeignKey, LogicalType, ObjectId, QualifiedName};
+use crate::domain::EngineKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Table {
@@ -25,6 +26,30 @@ impl Table {
             ConstraintKind::PrimaryKey { columns } => Some(columns.as_slice()),
             _ => None,
         })
+    }
+
+    /// Whether a row can have NULL in the column, whatever makes it impossible.
+    pub fn accepts_null(&self, engine: EngineKind, column: &Column) -> bool {
+        column.nullable && !self.key_refuses_null(engine, &column.name)
+    }
+
+    /// Whether being in the primary key is enough to refuse NULL. In SQLite it is not, for
+    /// historical reasons, except in `STRICT` and `WITHOUT ROWID` tables and when the key is
+    /// another name for the row number: then NULL is replaced by the next number.
+    pub fn key_refuses_null(&self, engine: EngineKind, column: &str) -> bool {
+        let key = self.primary_key().unwrap_or_default();
+        if !key.iter().any(|name| name == column) {
+            return false;
+        }
+        let strict = [TableOption::Strict, TableOption::WithoutRowid];
+        let is_row_number = || {
+            let column = self.column(column);
+            key.len() == 1
+                && column.is_some_and(|c| c.column_type.native.eq_ignore_ascii_case("integer"))
+        };
+        engine != EngineKind::Sqlite
+            || self.options.iter().any(|option| strict.contains(option))
+            || is_row_number()
     }
 
     pub fn foreign_keys(&self) -> impl Iterator<Item = (&Constraint, &ForeignKey)> {

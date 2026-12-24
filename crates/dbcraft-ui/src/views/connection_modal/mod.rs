@@ -1,4 +1,5 @@
 mod fields;
+mod in_view;
 mod ssh_fields;
 
 use dbcraft_core::EngineKind;
@@ -47,9 +48,11 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
             // The test result comes and goes: the fields give it room so the buttons stay visible.
             let result_id = ui.id().with("test_result_height");
             let result_height: f32 = ui.data(|d| d.get_temp(result_id)).unwrap_or_default();
+            let screen = ctx.screen_rect().height();
+            let room = (screen - 170.0 - result_height).max(120.0);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, true])
-                .max_height((ctx.screen_rect().height() - 170.0 - result_height).max(120.0))
+                .max_height(room)
                 .show(ui, |ui| {
                     egui::Grid::new("conn_form_grid")
                         .num_columns(2)
@@ -63,11 +66,20 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
                         }
                     }
                     security_notes(app, ui, &p);
+                    in_view::keep_last_field(ui);
                 });
 
             ui.add_space(10.0);
-            let result = ui.scope(|ui| test_status(&app.conn_form, ui, &p));
-            let height = result.response.rect.height();
+            // A very long error scrolls by itself, or the buttons would leave the window.
+            let most = screen * 0.3;
+            let result = egui::ScrollArea::vertical()
+                .id_salt("test_result")
+                .max_height(most)
+                // Its height must depend only on the text: what the dialog has left changes with it,
+                // and each one would keep moving the other.
+                .min_scrolled_height(most)
+                .show(ui, |ui| test_status(&app.conn_form, ui, &p));
+            let height = result.content_size.y.min(most);
             if height != result_height {
                 ui.data_mut(|d| d.insert_temp(result_id, height));
                 ctx.request_repaint();

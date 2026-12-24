@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dbcraft_core::domain::schema::{
-    ConstraintKind, IndexKey, ObjectId, OpaqueKind, SchemaModel, Table as ModelTable, TableOption,
+    ConstraintKind, IndexKey, ObjectId, OpaqueKind, SchemaModel, Table as ModelTable,
 };
 use dbcraft_core::EngineKind;
 use dbcraft_design::{Design, Status};
@@ -247,17 +247,12 @@ fn table(engine: EngineKind, table: &ModelTable) -> Table {
         .collect();
     let columns = table.columns.iter().map(|column| {
         let primary = primary_key.contains(&column.name);
-        // SQLite does accept NULL in a primary key, except in these cases.
-        let key_refuses_null = engine != EngineKind::Sqlite
-            || table.options.contains(&TableOption::WithoutRowid)
-            || (primary_key.len() == 1
-                && column.column_type.native.eq_ignore_ascii_case("integer"));
         Column {
             name: column.name.clone(),
             data_type: column.column_type.native.clone(),
             primary_key: primary,
             foreign_key: foreign.contains(column.name.as_str()),
-            nullable: column.nullable && !(primary && key_refuses_null),
+            nullable: table.accepts_null(engine, column),
             unique: unique.contains(column.name.as_str()),
             mark: Mark::Same,
         }

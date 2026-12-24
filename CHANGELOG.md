@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Typing in a console with the cursor out of view brings it back into view.
 - When the server goes away while it saves, consoles and cell edits say that it is not known whether the changes were saved, instead of showing it as an ordinary error.
 - The window no longer freezes while the credential store of the system asks for permission, and connecting or testing a connection can be cancelled.
+- `Enter` on "Cancelar" in the dialog that asks for the parameters of a query cancels it. It used to run the query.
+- `Enter` on a column header always selects the column. It used to sort the rows if the mouse was over the arrow.
 
 ### Security
 - Every start moves to the OS credential store the passwords found inside connection URLs, not only the first one after updating. Version 0.1.0 could write them again in a database already updated.

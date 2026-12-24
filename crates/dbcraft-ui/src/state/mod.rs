@@ -36,6 +36,6 @@ pub use message::{Level, MessageLog};
 pub use parameter_prompt::{ParameterEntry, ParameterKind, ParameterPrompt, ParameterUse};
 pub use result_view::{selected_range, ResultView, SummaryKey, TableListing};
 pub use schema_watch::{SchemaNews, SchemaNotice, SchemaWatch};
-pub use ssh_form::{SshField, SshForm, SshMethod};
+pub use ssh_form::{SshField, SshFix, SshForm, SshMethod};
 pub use ssh_prompt::{SshAttempt, SshPrompt, SshQuestion, SshRetry};
 pub use tab::{BottomTab, CellPos, ConnectionRef, QueryTab, Run, RunScope, TabMark, DEFAULT_SQL};

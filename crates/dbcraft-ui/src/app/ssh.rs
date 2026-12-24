@@ -34,6 +34,23 @@ pub(crate) fn failure_text(config: &ConnectionConfig, error: &DbError) -> String
 }
 
 impl DbCraftApp {
+    /// Opens the form, where the problem is if its tunnel has just failed.
+    pub(crate) fn edit_connection(&mut self, cfg: &ConnectionConfig) {
+        self.conn_form.open_edit(cfg);
+        let failed = self.failed_connection.as_ref();
+        if let Some((_, DbError::Ssh(error))) = failed.filter(|(c, _)| c.id == cfg.id) {
+            self.conn_form.ssh.point_to(error);
+            self.conn_form.focus_first_field = false;
+        }
+    }
+
+    fn show_failed_test(&mut self, config: &ConnectionConfig, error: &DbError) {
+        self.conn_form.test_status = Some(Err(failure_text(config, error)));
+        if let DbError::Ssh(error) = error {
+            self.conn_form.ssh.point_to(error);
+        }
+    }
+
     /// Tests what the connection form says.
     pub(crate) fn test_connection(&mut self) {
         self.conn_form.test_status = None;
@@ -86,7 +103,7 @@ impl DbCraftApp {
             }
             Err(err) => {
                 if let Some(err) = self.ask_about_ssh(config.clone(), SshRetry::Test, err) {
-                    self.conn_form.test_status = Some(Err(failure_text(&config, &err)));
+                    self.show_failed_test(&config, &err);
                 }
             }
         }
@@ -140,9 +157,7 @@ impl DbCraftApp {
         };
         match prompt.retry {
             SshRetry::Connect => self.show_failed_connection(prompt.config, error),
-            SshRetry::Test => {
-                self.conn_form.test_status = Some(Err(failure_text(&prompt.config, &error)));
-            }
+            SshRetry::Test => self.show_failed_test(&prompt.config, &error),
         }
     }
 

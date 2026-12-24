@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use dbcraft_core::{SshAuthMethod, SshConfig, DEFAULT_SSH_PORT};
+use dbcraft_core::{SshAuthMethod, SshConfig, SshError, DEFAULT_SSH_PORT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SshMethod {
@@ -15,6 +15,17 @@ pub enum SshField {
     Port,
     Username,
     KeyPath,
+}
+
+/// Where the reason of a failure is most likely to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SshFix {
+    Field(SshField),
+    Secret,
+    /// The address of the database, which is outside the section.
+    Database,
+    /// Nothing to write: another method, or the fingerprint of the server.
+    Section,
 }
 
 /// "Túnel SSH" section of the connection form.
@@ -33,6 +44,8 @@ pub struct SshForm {
     pub unfold: Option<bool>,
     /// It is unfolding: it has to end up in view.
     pub unfolding: bool,
+    /// What to correct after a failure: it gets the keyboard as soon as it is drawn.
+    pub fix: Option<SshFix>,
     /// Method of the saved connection: its secret may already be in the vault.
     saved_method: Option<SshMethod>,
 }
@@ -51,6 +64,7 @@ impl Default for SshForm {
             error: None,
             unfold: Some(false),
             unfolding: false,
+            fix: None,
             saved_method: None,
         }
     }
@@ -109,6 +123,30 @@ impl SshForm {
         })
     }
 
+    /// Shows what to correct so that the tunnel works.
+    pub fn point_to(&mut self, error: &SshError) {
+        let secret = match self.method {
+            SshMethod::Agent => SshFix::Section,
+            SshMethod::Password | SshMethod::PrivateKey => SshFix::Secret,
+        };
+        let fix = match error {
+            SshError::Destination { .. } => SshFix::Database,
+            SshError::Network { .. } => SshFix::Field(SshField::Host),
+            SshError::PrivateKey(_) => SshFix::Field(SshField::KeyPath),
+            SshError::PassphraseRequired | SshError::WrongPassphrase => SshFix::Secret,
+            // The key was read and the server does not want it for that user.
+            SshError::Authentication { .. } if self.method != SshMethod::Password => {
+                SshFix::Field(SshField::Username)
+            }
+            SshError::Authentication { .. } | SshError::InvalidConfig(_) => secret,
+            _ => SshFix::Section,
+        };
+        self.fix = Some(fix);
+        if fix != SshFix::Database {
+            self.unfold = Some(true);
+        }
+    }
+
     /// `None` keeps the one already saved.
     pub fn typed_secret(&self) -> Option<String> {
         let used = self.enabled && self.method != SshMethod::Agent;
@@ -125,6 +163,7 @@ impl SshForm {
             self.method = method;
             self.secret.clear();
             self.error = None;
+            self.fix = None;
         }
     }
 
@@ -210,6 +249,53 @@ mod tests {
         check(|f| f.username.clear(), SshField::Username);
         check(|f| f.method = SshMethod::PrivateKey, SshField::KeyPath);
         assert!(filled().validate());
+    }
+
+    #[test]
+    fn each_failure_points_to_what_solves_it() {
+        let network = SshError::Network {
+            host: "bastion".to_string(),
+            port: 22,
+            reason: "sin respuesta".to_string(),
+        };
+        let destination = SshError::Destination {
+            host: "db".to_string(),
+            port: 5432,
+            reason: "rechazada".to_string(),
+        };
+        let refused = || SshError::Authentication {
+            username: "ana".to_string(),
+            reason: "no".to_string(),
+        };
+        let username = SshFix::Field(SshField::Username);
+        for (method, error, fix) in [
+            (SshMethod::Password, network, SshFix::Field(SshField::Host)),
+            (SshMethod::Password, refused(), SshFix::Secret),
+            (SshMethod::PrivateKey, refused(), username),
+            (SshMethod::Agent, refused(), username),
+            (
+                SshMethod::PrivateKey,
+                SshError::WrongPassphrase,
+                SshFix::Secret,
+            ),
+            (
+                SshMethod::PrivateKey,
+                SshError::PrivateKey("no existe".to_string()),
+                SshFix::Field(SshField::KeyPath),
+            ),
+            (
+                SshMethod::Agent,
+                SshError::Agent("cerrado".to_string()),
+                SshFix::Section,
+            ),
+            (SshMethod::Password, destination, SshFix::Database),
+        ] {
+            let mut form = filled();
+            form.method = method;
+            form.point_to(&error);
+            assert_eq!(form.fix, Some(fix), "{error}");
+            assert_eq!(form.unfold.is_some(), fix != SshFix::Database, "{error}");
+        }
     }
 
     #[test]
