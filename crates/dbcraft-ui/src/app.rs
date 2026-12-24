@@ -60,6 +60,8 @@ mod vault_changes_tests;
 #[cfg(test)]
 mod vault_flow_tests;
 mod window;
+#[cfg(test)]
+mod write_dialog_tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -82,9 +84,9 @@ use crate::runtime::vault_chain::Chain;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::agents::AgentsState;
 use crate::state::{
-    BottomTab, CompletionState, Confirmation, Connecting, ConnectionForm, DiagramState,
-    DiscardPrompt, FindBar, Level, MessageLog, ParameterEntry, ParameterPrompt, QueryTab,
-    SchemaWatch, SshAttempt, SshPrompt, DEFAULT_SQL,
+    AgentWrites, BottomTab, CompletionState, Confirmation, Connecting, ConnectionForm,
+    DiagramState, DiscardPrompt, FindBar, Level, MessageLog, ParameterEntry, ParameterPrompt,
+    QueryTab, SchemaWatch, SshAttempt, SshPrompt, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -160,6 +162,8 @@ pub struct DbCraftApp {
 
     // AI agents: the panel, the thread that reads and writes for it, and where applications are
     pub(crate) agents: AgentsState,
+    /// Changes that agents propose, waiting for the user.
+    pub(crate) agent_writes: AgentWrites,
     agents_worker: Option<AgentsWorker>,
     find_agent_apps: FindApps,
 
@@ -321,6 +325,7 @@ impl DbCraftApp {
             structure_error: None,
             diagram: None,
             agents: AgentsState::default(),
+            agent_writes: AgentWrites::default(),
             agents_worker: None,
             // Nothing by default, so that no test can reach the real applications.
             find_agent_apps: Arc::new(|| AgentApps {
@@ -390,6 +395,7 @@ impl DbCraftApp {
         self.confirmation.is_some()
             || self.ssh_prompt.is_some()
             || self.agents.detail.is_some()
+            || self.agent_writes.dialog.is_some()
             || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
@@ -460,9 +466,13 @@ impl eframe::App for DbCraftApp {
         if self.confirmation.is_none() {
             views::ssh_dialog::render_ssh_dialog(self, ctx);
         }
+        if self.confirmation.is_none() && self.ssh_prompt.is_none() {
+            views::write_dialog::render_write_dialog(self, ctx);
+        }
         views::agents::render_call_dialog(self, ctx);
         views::confirm_dialog::render_confirm_dialog(self, ctx);
-        views::toasts::render_toasts(self, ctx);
+        let notice = views::write_notice::render_write_notice(self, ctx);
+        views::toasts::render_toasts(self, ctx, notice);
         self.autosave_consoles();
     }
 
