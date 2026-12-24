@@ -98,7 +98,7 @@ This proves that the file arrived complete and is the one in the release. It doe
 
 #### New versions
 
-Versions after 0.4.0 look for a newer one once a day and tell you when there is. Before the first time, a notice says so and lets you refuse. You can change it later in "Actualizaciones", the icon at the bottom of the left bar. It only asks GitHub for the list: GitHub sees your IP address, as any website does, and nothing about your computer or your connections.
+DB Craft looks for a newer version once a day and tells you when there is one. Before the first time, a notice says so and lets you refuse. You can change it later in "Actualizaciones", the icon at the bottom of the left bar. It only asks GitHub for the list: GitHub sees your IP address, as any website does, and nothing about your computer or your connections.
 
 Releases are not signed yet, so for now the app only opens the download page. To update by hand, close the app and the AI agents that use it, and replace both programs. [How updates work](./docs/design/SELF_UPDATE.md).
 

@@ -16,10 +16,12 @@ see [Decisions for the maintainer](#decisions-for-the-maintainer).
 - **Before the first automatic check, a notice in the corner**, with «De acuerdo» and «No buscar»:
 
   > DB Craft buscará versiones nuevas en GitHub una vez al día. GitHub verá tu dirección IP, como
-  > cualquier web, y nada más sobre ti ni tus conexiones.
+  > cualquier web, y nada más sobre ti ni tus conexiones. Puedes cambiarlo en «Actualizaciones».
 
-  It stays until it is answered, and meanwhile nothing is asked. If nobody answers, but it has been
-  in sight for 30 seconds with the window in use, the next start goes ahead. If not, it is shown again.
+  It stays until it is answered, in any window, and meanwhile nothing is asked. If nobody answers, but
+  it has been in sight for 30 seconds in all, the next start goes ahead. If not, it is shown again.
+  Only the time when it is painted, with the window in use and no dialog open, counts.
+- If turning it on or off cannot be saved, a message says so and nothing changes.
 - When there is a newer version: a notice, a mark on the icon, and in the dialog its notes with
   «Actualizar», «Saltar esta versión» and «Cerrar». A skipped version is not announced again, but
   is still there if the user asks.
@@ -96,6 +98,7 @@ one takes its place, and there is an instant between the two.
   |---|---|
   | All are the new ones | Nothing: only the mark was missing |
   | Each one is the previous, the new or missing | The previous ones go back |
+  | The previous one has to go back, and its copy does not have the sum of the note | Nothing goes back, and the copy stays. A message asks to install by hand. It does not stop the next update |
   | Any is something else | Nothing goes back: the user has installed another version by hand |
   | The note is not whole | Nothing goes back: nothing had been replaced yet |
 
