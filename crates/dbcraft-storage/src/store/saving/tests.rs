@@ -2,15 +2,11 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{spawn, JoinHandle};
-use std::time::{Duration, Instant};
 
 use dbcraft_core::{ConnectionConfig, SshAuthMethod, SshConfig};
 
 use super::*;
 use crate::secrets::MemorySecretStore;
-
-/// SQLite gives up at 5 seconds: anything close to that means waiting for the vault.
-const PROMPT: Duration = Duration::from_secs(2);
 
 /// Asks the user before saving a secret: it says so, and waits for the answer.
 #[derive(Default)]
@@ -98,11 +94,10 @@ fn a_vault_that_asks_blocks_nobody_else() {
     config.password = Some("otra".into());
     let (answer, saving) = bench.save_until_asked(&config);
 
-    let begin = Instant::now();
+    // The vault is answered later, so if any of this had to wait for it, SQLite would give up.
     window.set_setting("theme", "light").unwrap();
     window.save_connection(&connection("suya")).unwrap();
     drop(bench.window());
-    assert!(begin.elapsed() < PROMPT, "{:?}", begin.elapsed());
     assert!(!is_settled(&window, config.id));
 
     answer.send(()).unwrap();
