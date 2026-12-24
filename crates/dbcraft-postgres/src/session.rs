@@ -38,6 +38,8 @@ pub struct PostgresSession {
     read_only: bool,
     migration_guard: MigrationGuard,
     cancel_handle: Arc<PostgresCancelHandle>,
+    /// A transaction of the user went away with the session, and nobody has been told.
+    lost_transaction: bool,
 }
 
 impl PostgresSession {
@@ -59,6 +61,7 @@ impl PostgresSession {
             read_only,
             migration_guard,
             cancel_handle,
+            lost_transaction: false,
         }
     }
 
@@ -208,9 +211,12 @@ impl PostgresSession {
     /// Ends the open read, if any, so what comes next runs exactly as without it. It is the first
     /// thing that every operation does, so it also waits for what was asked to the previous one.
     async fn finish_read(&mut self) -> Result<(), DbError> {
-        self.begin().await?;
+        let handle = Arc::clone(&self.cancel_handle);
+        let quiet = handle.begin().await;
+        self.check_doubt()?;
         self.close_read().await;
-        match self.cancel_handle.was_held() {
+        drop(quiet);
+        match handle.was_held() {
             true => Err(DbError::Cancelled),
             false => Ok(()),
         }
@@ -225,15 +231,15 @@ impl PostgresSession {
 
     /// Fails, and gives the session up, if an earlier request to cancel may still stop what comes
     /// next.
-    async fn begin(&mut self) -> Result<(), DbError> {
-        if self.cancel_handle.begin().await {
+    fn check_doubt(&mut self) -> Result<(), DbError> {
+        if !self.cancel_handle.is_in_doubt() {
             return Ok(());
         }
         // The server undoes what was open when it notices.
         self.conn_task.abort();
-        let had_transaction = self.tx_state != TxState::Idle;
+        self.lost_transaction |= self.tx_state != TxState::Idle;
         self.tx_state = TxState::Idle;
-        let lost = match had_transaction {
+        let lost = match self.lost_transaction {
             true => {
                 " Había una transacción abierta y se perdió: se deshizo todo lo que no estaba \
                  confirmado."
@@ -245,6 +251,13 @@ impl PostgresSession {
              siguiente. Por eso se cerró esta sesión y esto no se ha ejecutado.{lost} Al volver a \
              intentarlo se abrirá otra"
         )))
+    }
+
+    /// For what the user asked for, whose error is always shown. Others may drop it, and then the
+    /// loss is still to be told.
+    fn told(&mut self, err: DbError) -> DbError {
+        self.lost_transaction = false;
+        err
     }
 
     fn explain(&mut self, err: ReadError) -> DbError {
@@ -441,7 +454,7 @@ impl DatabaseSession for PostgresSession {
             ));
         }
 
-        self.finish_read().await?;
+        self.finish_read().await.map_err(|err| self.told(err))?;
         let start = Instant::now();
         let result = self.run(sql, &options).await;
         let elapsed_ms = start.elapsed().as_millis();
@@ -481,7 +494,9 @@ impl DatabaseSession for PostgresSession {
     }
 
     async fn fetch_more(&mut self, id: u64, max_rows: usize) -> Result<RowPage, DbError> {
-        self.begin().await?;
+        // What is asked before the page starts is seen there.
+        drop(self.cancel_handle.begin().await);
+        self.check_doubt().map_err(|err| self.told(err))?;
         let cursor = {
             let mut slot = self.cursor.lock().await;
             slot.take_if(|c| c.read.id == id)
@@ -501,7 +516,8 @@ impl DatabaseSession for PostgresSession {
 
     async fn end_read(&mut self) -> Result<(), DbError> {
         // If the session has to be given up, whoever uses it next is told, not this.
-        if self.cancel_handle.begin().await {
+        let _quiet = self.cancel_handle.begin().await;
+        if !self.cancel_handle.is_in_doubt() {
             self.close_read().await;
         }
         Ok(())

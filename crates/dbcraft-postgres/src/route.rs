@@ -1,13 +1,14 @@
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use dbcraft_core::{DbError, StreamConnector};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_postgres::config::{Host, TargetSessionAttrs};
-use tokio_postgres::tls::MakeTlsConnect;
+use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
 use tokio_postgres::{CancelToken, Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -108,7 +109,16 @@ impl Route {
     /// Returns once the server has passed the request on to the session, which it tells by
     /// closing the connection. `may_arrive` is left on if it was handed over and there was no
     /// such answer: giving up does not bring back what is already on its way.
-    pub async fn cancel(&self, token: &CancelToken, may_arrive: &mut bool) -> Result<(), DbError> {
+    ///
+    /// In two cases it is left on although it may do no harm, because nobody can tell:
+    /// - Only `tokio-postgres` knows the place, so its request is not seen going by. It counts
+    ///   from the start, even if there was no connection.
+    /// - The request did its work, but whatever is in between never closes, or fails instead.
+    pub async fn cancel(
+        &self,
+        token: &CancelToken,
+        may_arrive: &Arc<AtomicBool>,
+    ) -> Result<(), DbError> {
         let (timeout, result) = match self {
             Self::Direct {
                 place,
@@ -117,21 +127,20 @@ impl Route {
             } => {
                 let cancelling = async {
                     let Some(place) = place else {
-                        *may_arrive = true;
+                        may_arrive.store(true, Ordering::SeqCst);
                         let result = token.cancel_query(tls.clone()).await;
                         return result.map_err(|e| e.to_string());
                     };
                     let stream = place.open().await.map_err(|e| e.to_string())?;
-                    *may_arrive = true;
-                    cancel_through(token, stream, tls, &place.tls_name).await
+                    cancel_through(token, stream, tls, &place.tls_name, may_arrive).await
                 };
                 (timeout, tokio::time::timeout(*timeout, cancelling).await)
             }
             Self::Tunnel(route) => {
                 let cancelling = async {
                     let stream = route.open().await.map_err(|e| e.to_string())?;
-                    *may_arrive = true;
-                    cancel_through(token, stream, &route.tls, &route.target.tls_name).await
+                    let name = &route.target.tls_name;
+                    cancel_through(token, stream, &route.tls, name, may_arrive).await
                 };
                 let limit = &route.timeout;
                 (limit, tokio::time::timeout(*limit, cancelling).await)
@@ -139,7 +148,7 @@ impl Route {
         };
         let result = result.unwrap_or_else(|_| Err(no_answer(*timeout)));
         if result.is_ok() {
-            *may_arrive = false;
+            may_arrive.store(false, Ordering::SeqCst);
         }
         result.map_err(|reason| {
             DbError::Connection(format!("No se pudo cancelar la consulta: {reason}"))
@@ -152,6 +161,7 @@ async fn cancel_through<S>(
     stream: S,
     tls: &MakeRustlsConnect,
     tls_name: &str,
+    may_arrive: &Arc<AtomicBool>,
 ) -> Result<(), String>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -159,8 +169,41 @@ where
     let mut tls = tls.clone();
     let tls = MakeTlsConnect::<UntilClosed<S>>::make_tls_connect(&mut tls, tls_name);
     let tls = tls.map_err(|e| format!("nombre de servidor no válido: {e}"))?;
-    let cancelling = token.cancel_query_raw(UntilClosed(stream), tls);
+    let tls = ThenHandsOver {
+        tls,
+        may_arrive: Arc::clone(may_arrive),
+    };
+    let stream = UntilClosed {
+        stream,
+        may_arrive: Arc::clone(may_arrive),
+    };
+    let cancelling = token.cancel_query_raw(stream, tls);
     cancelling.await.map_err(|e| e.to_string())
+}
+
+/// Right after agreeing on the encryption, the request to cancel is written.
+struct ThenHandsOver<T> {
+    tls: T,
+    may_arrive: Arc<AtomicBool>,
+}
+
+impl<S, T> TlsConnect<S> for ThenHandsOver<T>
+where
+    T: TlsConnect<S>,
+    T::Future: Send + 'static,
+{
+    type Stream = T::Stream;
+    type Error = T::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<T::Stream, T::Error>> + Send>>;
+
+    fn connect(self, stream: S) -> Self::Future {
+        let (connecting, may_arrive) = (self.tls.connect(stream), self.may_arrive);
+        Box::pin(async move {
+            let stream = connecting.await?;
+            may_arrive.store(true, Ordering::SeqCst);
+            Ok(stream)
+        })
+    }
 }
 
 impl TunnelRoute {

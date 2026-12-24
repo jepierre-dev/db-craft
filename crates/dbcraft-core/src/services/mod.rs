@@ -23,7 +23,7 @@ pub mod table_query;
 pub mod visible_text;
 pub mod write_review;
 
-pub use batch::apply_row_edits;
+pub use batch::{apply_row_edits, apply_row_edits_unless};
 pub use connection_url::{split_url_param, split_url_password};
 pub use diff_builder::{build_diff_sql, GridChangeSet, PendingCellEdit};
 pub use explain::build_explain_sql;
