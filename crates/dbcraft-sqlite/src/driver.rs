@@ -28,13 +28,15 @@ pub(crate) fn open_sqlite_connection(config: &ConnectionConfig) -> Result<Connec
         ));
     }
 
-    let conn = if path == ":memory:" {
-        Connection::open_in_memory()
-    } else if config.read_only {
+    // Read-only comes first, also for `:memory:`: the files that `ATTACH` opens later get the same
+    // permissions as the first one, and never more.
+    let conn = if config.read_only {
         Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
+    } else if path == ":memory:" {
+        Connection::open_in_memory()
     } else {
         Connection::open_with_flags(
             path,

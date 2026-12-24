@@ -20,8 +20,10 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Error};
 
+use crate::cursor::ReadError;
 use crate::doubt::may_be_done;
 use crate::driver::{connect_client, map_pg_err};
+use crate::preamble::{self, NotPrepared, Scope};
 use crate::session::PostgresCancelHandle;
 
 /// Without it, closing the connection undoes everything as well, only later.
@@ -249,10 +251,13 @@ async fn identity(client: &Client) -> Result<i64, Error> {
     Ok(row.get(0))
 }
 
-/// Runs a single statement and returns the rows that the server says it affected.
+/// Runs a single statement and returns the rows that the server says it affected. A trigger or a
+/// function of the one before may have changed how the server reads this one, so it is asked
+/// each time, and nothing is put back: what the user saw is not what it would run.
 async fn run(client: &Client, sql: &str, at: usize) -> Result<u64, WriteError> {
     let failed = |error| undone(Some(at), explain(error));
-    let statement = client.prepare(sql).await.map_err(failed)?;
+    let statement = preamble::prepare(client, Scope::Free, sql).await;
+    let statement = statement.map_err(|error| undone(Some(at), not_prepared(error)))?;
     if !statement.params().is_empty() {
         let reason = "la sentencia tiene parámetros ($1) sin valor".to_string();
         return Err(undone(Some(at), DbError::Blocked(reason)));
@@ -335,6 +340,21 @@ fn explain(error: Error) -> DbError {
             DbError::Query("Otra sesión está usando esos datos y no los soltó a tiempo".to_string())
         }
         _ => map_pg_err(error),
+    }
+}
+
+fn not_prepared(error: NotPrepared) -> DbError {
+    match error {
+        NotPrepared::Failed(ReadError::Server(error) | ReadError::Unconfirmed(error)) => {
+            explain(error)
+        }
+        NotPrepared::Failed(ReadError::Local(error) | ReadError::NotRun(error)) => error,
+        NotPrepared::Settings => DbError::Blocked(
+            "la base de datos cambió «standard_conforming_strings» o «client_encoding» por su \
+             cuenta, y así podría leer otra cosa de lo que se aprobó"
+                .to_string(),
+        ),
+        NotPrepared::NoTransaction => DbError::Internal("no hay transacción".to_string()),
     }
 }
 

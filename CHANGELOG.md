@@ -10,11 +10,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The "Agentes de IA" panel also connects Antigravity and Gemini CLI. Antigravity, Antigravity IDE and their terminal program share one file, so they are one entry. An old Antigravity that uses another file is not changed: the app asks you to update it. Gemini CLI has only been checked against its documentation and source code.
 - The activity of the agents shows the name of the application for Antigravity and Gemini CLI, which introduce themselves with a technical one.
 
-### Fixed
-- The warnings before deleting or changing all the rows of a table no longer miss statements that the engine runs but the app took for part of a comment, a text or a name: after a lone carriage return or a text continued on another line in PostgreSQL, and after nested comments, names in brackets or backticks, or odd characters in SQLite.
+## [0.3.1] - 2026-12-24
 
 ### Security
-- A PostgreSQL connection marked as read-only could be opened for writing by hiding part of a `BEGIN`, `SET` or `RESET` after a comment ended by a carriage return. In the same way, an AI agent could call functions that it is not allowed to use, such as the ones that cancel the queries of others. It could not write.
+- **A connection marked as read-only could still write.** In PostgreSQL, some statements could turn the mode off for their session without the app noticing, and what came after was saved. It affects anybody who relied on that mark to run SQL written by others, or by mistake, with a database user who can write. Now PostgreSQL itself keeps every statement in a transaction that cannot go back to writing, also through an SSH tunnel. Statements that only work outside a transaction, such as `VACUUM` and `ALTER SYSTEM`, are now refused in read-only connections. All earlier versions are affected.
+- In SQLite, a read-only connection to `:memory:` could change other database files, if a statement attached them. Read-only connections to a file were not affected. All earlier versions are affected.
+- The warnings before deleting or changing all the rows of a table missed some statements, because the app and the database did not agree on where a comment, a text or a name ended. Now the app reads each statement with the rules of its database. Versions 0.2.0 and 0.3.0 are affected; 0.1.0 has no warnings.
+- An AI agent could call some functions that it is not allowed to use, such as the ones that cancel the queries of others. It could not write. Only 0.3.0 is affected.
+- PostgreSQL settings that change how a statement is read no longer go unnoticed. If a session has changed them, the app restores them and does not run the next statement: it asks you to review it.
+
+A read-only connection is still not a security boundary: use a database user without permission to write. [SECURITY.md](./SECURITY.md#known-limitations) says what it does not stop.
+
+### Fixed
+- Pressing or dragging a scroll bar of the results grid no longer freezes the app. Versions 0.2.0 and 0.3.0 are affected.
+
+### Changed
+- PostgreSQL sessions always start with `standard_conforming_strings` on, even if the server or the role turns it off. If you have old scripts that depend on that, write their texts as `E'...'`.
+- A read-only connection to `:memory:` cannot create tables, not even in memory.
 
 ## [0.3.0] - 2026-12-24
 

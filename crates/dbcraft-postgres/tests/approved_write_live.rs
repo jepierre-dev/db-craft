@@ -95,6 +95,38 @@ async fn an_error_undoes_everything() {
     }
 }
 
+/// With them, the server would not end the texts of the next one where the user saw them end.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn a_trigger_cannot_change_how_the_next_statement_is_read() {
+    let encoding = "client_encoding = 'SJIS'";
+    for setting in ["standard_conforming_strings = off", encoding] {
+        let _turn = Turn::take();
+        let mut other = Other::with_tables().await;
+        let function = format!(
+            "CREATE FUNCTION dbc_test_write.sly() RETURNS trigger LANGUAGE plpgsql AS
+             $$BEGIN SET {setting}; RETURN NEW; END$$"
+        );
+        other.run(&function).await;
+        other
+            .run(
+                "CREATE TRIGGER sly BEFORE UPDATE ON dbc_test_write.p
+                 FOR EACH ROW EXECUTE FUNCTION dbc_test_write.sly()",
+            )
+            .await;
+        let sql = "UPDATE dbc_test_write.p SET a = 'w' WHERE id = 1;
+                   INSERT INTO dbc_test_write.p VALUES (4, 'ñ\\')";
+        let (statement, error) = undone(write(sql).await);
+        // From version 19 the server does not even let anybody change the first one.
+        let is_refused = error.to_string().contains("non-standard string literals");
+        if setting == encoding || !is_refused {
+            assert_eq!(statement, Some(1), "{setting}: {error}");
+            assert!(matches!(error, DbError::Blocked(_)), "{setting}: {error:?}");
+        }
+        assert_eq!(other.rows().await, START, "{setting}");
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn more_rows_than_approved_undo_everything() {

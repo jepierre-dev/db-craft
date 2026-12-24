@@ -63,6 +63,8 @@ async fn grid_edits_round_trip_hostile_values_whatever_the_string_settings() {
             QueryOptions::default(),
         )
         .await;
+    // Where it is accepted, the next statement is refused and puts it back.
+    let _ = s.execute("SELECT 1", QueryOptions::default()).await;
     run(
         s,
         "CREATE TEMP TABLE edits (id int PRIMARY KEY, note text, raw bytea, price numeric)",

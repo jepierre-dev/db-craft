@@ -36,9 +36,9 @@ An open-source, lightweight, native database client written **100% in Rust** —
 
 ## Status
 
-DB Craft is in early development. Every version so far is a pre-release. If you use 0.1.0, update: it does not encrypt PostgreSQL connections. The interface is only in Spanish for now.
+DB Craft is in early development. Every version so far is a pre-release. Update from any earlier version: in all of them a read-only connection could still write, and 0.1.0 does not encrypt PostgreSQL connections. The interface is only in Spanish for now.
 
-| Feature | v0.2.0 | v0.3.0 | Limits today |
+| Feature | v0.2.0 | v0.3.1 | Limits today |
 |---|:---:|:---:|---|
 | PostgreSQL and SQLite connections | ✅ | ✅ | No other engine is planned |
 | Encrypted PostgreSQL connections | ✅ | ✅ | No client certificates or `sslrootcert` |
@@ -52,7 +52,7 @@ DB Craft is in early development. Every version so far is a pre-release. If you 
 | Editing the schema on the diagram | ❌ | ✅ | Production and read-only connections only get the script |
 | Access for AI agents (MCP) | ❌ | ✅ | Read-only. It cannot see what the functions of a PostgreSQL database do inside: use a database user with only the permissions needed |
 | Confirmation before statements that can destroy data | ✅ | ✅ | It prevents mistakes, not attacks |
-| Read-only connections | ✅ | ✅ | It prevents mistakes, not attacks |
+| Read-only connections | ⚠️ | ✅ | Before 0.3.1 some statements could turn it off. It prevents mistakes, not attacks |
 | Table explorer and structure | ✅ | ✅ | DDL only for SQLite. Indexes on expressions (PostgreSQL) and generated columns (SQLite) are missing |
 | PostgreSQL types | Partial | Partial | Intervals, network addresses and several arrays are not readable. Infinite dates look like `NULL`, and long numbers inside JSON lose digits |
 | Editing cells with SQL preview | ✅ | ✅ | Rows cannot be added or deleted from the grid |
@@ -89,7 +89,7 @@ shasum -a 256 --check --ignore-missing SHA256SUMS.txt
 
 Both must answer `OK` next to the file name. On Windows, in PowerShell, it must print `True`:
 ```powershell
-$file = "dbcraft-v0.3.0-windows-x86_64.zip"
+$file = "dbcraft-v0.3.1-windows-x86_64.zip"
 $expected = (Select-String -Path SHA256SUMS.txt -SimpleMatch $file).Line.Split(" ")[0]
 (Get-FileHash $file -Algorithm SHA256).Hash -eq $expected
 ```

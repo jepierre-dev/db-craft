@@ -7,6 +7,7 @@ mod guarded;
 mod guarded_values;
 mod introspection;
 mod migrator;
+mod preamble;
 mod route;
 mod schema_keys;
 mod schema_opaque_sql;
