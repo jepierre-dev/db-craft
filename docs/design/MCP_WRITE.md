@@ -336,8 +336,10 @@ interruption: while the text slides, each one is there for an instant. It does n
 moves: End leaves the middle unseen, and so does dragging the bar.
 
 - Whatever is painted over the dialog hides the rows below it. Notifications are not painted while it is
-  open: they wait, and their time does not pass.
-- With the window behind another program nothing is seen.
+  open: they wait, and their time does not pass. Then the last four are shown, and how many more are in
+  «Mensajes».
+- While another program has the keyboard nothing is seen. DB Craft cannot know which part of its own
+  window is covered by another one or out of the monitor: that part counts as seen.
 - It starts from nothing if the size of the window, the zoom, the width of the text or the theme change,
   and also when the dialog is put off and opened again.
 - The rows are measured when that changes, and not in each frame. A frame only touches what is on screen.

@@ -363,6 +363,28 @@ fn a_notification_is_never_over_the_question() {
     assert!(is_painted(&mut h, "Aviso 0."));
 }
 
+#[test]
+fn the_notifications_that_do_not_fit_are_counted() {
+    for (held, said) in [
+        (4, None),
+        (5, Some("Hay 1 aviso más en «Mensajes».")),
+        (7, Some("Hay 3 avisos más en «Mensajes».")),
+    ] {
+        let mut h = open(Sample::default());
+        for i in 0..held {
+            let text = format!("Aviso número {i}.");
+            h.app.messages.notify(Level::Error, text);
+            h.pause(1.0);
+        }
+        h.key(NONE, Key::Escape);
+        assert!(is_painted(&mut h, &format!("Aviso número {}.", held - 1)));
+        match said {
+            Some(said) => assert!(is_painted(&mut h, said), "{held}"),
+            None => assert!(!is_painted(&mut h, "más en «Mensajes»")),
+        }
+    }
+}
+
 /// Whatever is painted over the text, wherever it comes from.
 #[test]
 fn a_covered_line_does_not_count() {
