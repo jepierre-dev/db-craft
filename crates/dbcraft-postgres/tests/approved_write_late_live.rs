@@ -299,12 +299,21 @@ async fn cancelling_at_the_very_end_never_lies() {
     let _turn = Turn::take();
     let mut other = Other::with_tables().await;
     let (mut saved, mut cancelled) = (0, 0);
+    let mut whole = Duration::ZERO;
     let sql = "INSERT INTO dbc_test_write.p SELECT 4, pg_sleep(0.01)::text";
-    for i in 0..150u64 {
+    for i in 0..150u32 {
         let session = PostgresDriver::new().open_writer(&config()).await.unwrap();
         let cancel = session.cancel_handle();
+        // From the start to a while after the end, as long as it takes now in this computer: the
+        // first of each round is let alone to measure it.
+        let step = i % 30;
+        let after = match step {
+            0 => Duration::from_secs(60),
+            _ => whole * step / 20,
+        };
+        let begin = Instant::now();
         let request = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(i % 30)).await;
+            tokio::time::sleep(after).await;
             cancel.cancel().await
         });
         let yes = Arc::new(Asked(|| Ok(())));
@@ -315,10 +324,14 @@ async fn cancelling_at_the_very_end_never_lies() {
                 cancelled += 1;
             }
         }
+        if step == 0 {
+            whole = begin.elapsed();
+            request.abort();
+        }
         let _ = request.await;
         let count = "SELECT (count(*) - 3)::text FROM dbc_test_write.p";
         assert_eq!(other.text(count).await, saved.to_string(), "{i}");
     }
-    assert!(saved > 0 && cancelled > 0, "{saved} {cancelled}");
+    assert!(saved > 5 && cancelled > 0, "{saved} {cancelled}");
     println!("{saved} saved, {cancelled} cancelled");
 }
