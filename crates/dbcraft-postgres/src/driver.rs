@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Config};
 
+use crate::preamble::STANDARD_STRINGS;
 use crate::route::Route;
 use crate::session::PostgresSession;
 use crate::tls;
@@ -164,7 +165,13 @@ pub(crate) async fn connect_client(
         }
     });
 
+    // The server, or the role, may have another default.
+    client
+        .batch_execute(STANDARD_STRINGS)
+        .await
+        .map_err(map_pg_err)?;
     if cfg.read_only {
+        // It is not what protects the connection, since anybody can change it: see `preamble.rs`.
         client
             .batch_execute("SET default_transaction_read_only = on")
             .await
