@@ -1,3 +1,4 @@
+mod approved_write;
 mod catalog_race;
 mod cursor;
 mod doubt;

@@ -84,7 +84,8 @@ impl ApprovedWrite {
 /// The last word before a change becomes final.
 pub trait CommitPermit: Send + Sync {
     /// To be asked when everything has run and just before the `COMMIT`, and again if the engine
-    /// makes that wait and it has to be repeated. From then on it is too late to stop it. The error is the reason, in Spanish, and everything must be undone.
+    /// makes that wait and it has to be repeated. From then on it is too late to stop it. The
+    /// error is the reason, in Spanish, and everything must be undone.
     ///
     /// It reads files: never call it on an async thread.
     fn authorize_commit(&self) -> Result<(), String>;
