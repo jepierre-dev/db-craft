@@ -134,6 +134,14 @@ impl ConnectionConfig {
             && ssh_server(self) == ssh_server(other)
     }
 
+    /// Whether the secrets of one are for the other: same way, same users and same protection.
+    pub fn connects_like(&self, other: &Self) -> bool {
+        self.same_destination(other)
+            && self.username == other.username
+            && self.tls == other.tls
+            && self.ssh == other.ssh
+    }
+
     /// Moves a password embedded in `url` to the `password` field, so that persisting the
     /// configuration can never write it to disk. Returns whether anything changed.
     pub fn move_url_password_to_secret(&mut self) -> bool {

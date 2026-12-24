@@ -35,6 +35,7 @@ mod postgres_turn;
 mod protection;
 mod queries;
 pub(crate) mod results;
+mod saved_connections;
 mod shortcuts;
 pub(crate) mod ssh;
 #[cfg(test)]
@@ -43,8 +44,13 @@ mod ssh_tests;
 mod tabs;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_windows_tests;
 pub(crate) mod undo_memory;
 mod vault;
+mod vault_changes;
+#[cfg(test)]
+mod vault_changes_tests;
 #[cfg(test)]
 mod vault_flow_tests;
 mod window;
@@ -57,15 +63,16 @@ use dbcraft_core::{
     ConnectionConfig, DbError, DriverRegistry, EngineKind, MetadataNode, ObjectPath,
 };
 use dbcraft_core::{RowPool, ServerInfo, TableDetails};
-use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
+use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedAt, SavedConsole, StorageError};
 use uuid::Uuid;
 
 use crate::app::consoles::Autosave;
 use crate::app::held_input::HeldInput;
 use crate::app::protection::Protection;
-use crate::app::vault::VaultChange;
+use crate::app::vault_changes::VaultChange;
 use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
 use crate::runtime::vault::Vault;
+use crate::runtime::vault_chain::Chain;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::agents::AgentsState;
 use crate::state::{
@@ -93,13 +100,15 @@ pub struct DbCraftApp {
     pub(crate) worker: BackendWorker,
     pub(crate) store: Option<AppStore>,
     pub(crate) saved_connections: Vec<ConnectionConfig>,
+    /// What this window has read of each connection. Another one may have changed it since.
+    versions: HashMap<Uuid, SavedAt>,
     pub(crate) active_connection: Option<ActiveConnection>,
     pub(crate) connecting: Option<Connecting>,
     pub(crate) failed_connection: Option<(ConnectionConfig, DbError)>,
     ssh_attempt: Option<SshAttempt>,
     vault: Vault,
     /// What waits for the vault, by request.
-    vault_changes: BTreeMap<Uuid, VaultChange>,
+    vault_changes: BTreeMap<Uuid, (VaultChange, Chain)>,
     protection: Option<Protection>,
 
     // Lazy explorer tree state
@@ -166,6 +175,10 @@ pub struct DbCraftApp {
     pub(crate) editor_ratio: f32,
 }
 
+fn demo() -> ConnectionConfig {
+    ConnectionConfig::sqlite_memory("SQLite Demo (:memory:)")
+}
+
 impl DbCraftApp {
     /// `store` is built in the composition root; if it failed the app still works, without
     /// remembering anything.
@@ -206,23 +219,28 @@ impl DbCraftApp {
         let protection = store
             .as_ref()
             .and_then(|store| Protection::start(store, &mut vault));
-        let mut saved_connections = match store.as_ref().map(AppStore::list_connections) {
-            Some(Ok(connections)) => connections,
+        if let Some(store) = &store {
+            if matches!(store.list_connections(), Ok(saved) if saved.is_empty()) {
+                let _ = store.save_connection(&demo());
+            }
+        }
+        let rows = store.as_ref().map(AppStore::saved_connections);
+        let (mut saved_connections, versions) = match rows {
+            Some(Ok(rows)) => {
+                let versions = rows.iter().map(|(c, at)| (c.id, at.clone())).collect();
+                (rows.into_iter().map(|(c, _)| c).collect(), versions)
+            }
             Some(Err(err)) => {
                 messages.notify(
                     Level::Error,
                     format!("No se pudieron leer las conexiones guardadas: {err}"),
                 );
-                Vec::new()
+                (Vec::new(), HashMap::new())
             }
-            None => Vec::new(),
+            None => (Vec::new(), HashMap::new()),
         };
         if saved_connections.is_empty() {
-            let demo = ConnectionConfig::sqlite_memory("SQLite Demo (:memory:)");
-            if let Some(store) = &store {
-                let _ = store.save_connection(&demo);
-            }
-            saved_connections.push(demo);
+            saved_connections.push(demo());
         }
         let history = store
             .as_ref()
@@ -257,6 +275,7 @@ impl DbCraftApp {
             registry,
             store,
             saved_connections,
+            versions,
             active_connection: None,
             connecting: None,
             failed_connection: None,

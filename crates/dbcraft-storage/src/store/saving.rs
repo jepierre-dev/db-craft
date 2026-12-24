@@ -1,6 +1,8 @@
 //! A connection and its secrets are saved in two places, and the vault may take as long as the
 //! user does to answer. The database is never locked meanwhile. Instead, a mark says that they
 //! may not match, until the row is saved too. It stays there if the program ends halfway.
+//! Meanwhile nobody else can save it (see `lock.rs`), except the versions before 0.3.0. Those
+//! are found out because the row is no longer the one that was read.
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
@@ -14,6 +16,8 @@ use crate::error::StorageError;
 use crate::secrets::SecretStore;
 use crate::ssh;
 
+#[cfg(test)]
+mod steps_tests;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +34,21 @@ const UNMARK_ALL: &str = "DELETE FROM connection_saves WHERE connection_id = ?1"
 
 pub(super) fn init(conn: &Connection) -> Result<(), StorageError> {
     Ok(conn.execute_batch(MARKS)?)
+}
+
+/// Which of the times that a connection has been saved. A window keeps the one it read, and what
+/// it does later is only valid if it is still that one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedAt(pub(super) String);
+
+/// How a connection was saved.
+#[derive(Debug)]
+pub struct Saved {
+    pub at: SavedAt,
+    /// The vault still keeps a password that is no longer used. The next start deletes it.
+    pub has_leftovers: bool,
+    /// Nobody knew which server the stored secrets were for, and they were not typed.
+    pub forgot_secrets: bool,
 }
 
 /// What was saved of a connection when it was read. If it is settled, and still the same after
@@ -50,12 +69,23 @@ impl ConnectionVersion {
 }
 
 /// The vault, and whether something has changed in it.
-struct Watched<'a> {
+pub(super) struct Watched<'a> {
     secrets: &'a dyn SecretStore,
     changed: AtomicBool,
 }
 
-impl Watched<'_> {
+impl<'a> Watched<'a> {
+    pub fn new(secrets: &'a dyn SecretStore) -> Self {
+        Self {
+            secrets,
+            changed: AtomicBool::new(false),
+        }
+    }
+
+    pub fn has_changed(&self) -> bool {
+        self.changed.load(Ordering::Relaxed)
+    }
+
     fn note(&self, result: Result<(), StorageError>) -> Result<(), StorageError> {
         self.changed.fetch_or(result.is_ok(), Ordering::Relaxed);
         result
@@ -105,60 +135,125 @@ impl AppStore {
         Ok(())
     }
 
-    /// The row and its secrets, for whoever has already told the open sessions. The secrets go
-    /// first: if the vault fails, what was saved before stays as it was.
-    pub fn save_connection_quietly(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
-        self.write(config, true).map(|_| ())
+    pub(crate) fn saved_at(&self, id: Uuid) -> Result<Option<SavedAt>, StorageError> {
+        Ok(self.connection_version(id)?.saved_at.map(SavedAt))
     }
 
-    /// The same, but if the vault has to be used it returns `false` and saves nothing.
-    pub fn save_without_vault(&self, config: &ConnectionConfig) -> Result<bool, StorageError> {
-        self.write(config, false)
+    /// The row and its secrets, for whoever has already told the open sessions, and only if the
+    /// connection is still as it was `read`, or if it does not exist and was never read. The
+    /// secrets go first: if the vault fails, what was saved before stays as it was.
+    pub fn save_connection_over(
+        &self,
+        config: &ConnectionConfig,
+        read: Option<&SavedAt>,
+    ) -> Result<Saved, StorageError> {
+        let _lock = self.lock_connection(config.id)?;
+        let before = self.version_read(config.id, read)?;
+        self.save_in_steps(config, &before)
     }
 
-    fn write(&self, config: &ConnectionConfig, may_use_vault: bool) -> Result<bool, StorageError> {
-        let mut config = config.clone();
-        config.move_url_password_to_secret();
+    pub(super) fn save_connection_over_any(
+        &self,
+        config: &ConnectionConfig,
+    ) -> Result<Saved, StorageError> {
+        let _lock = self.lock_connection(config.id)?;
         let before = self.connection_version(config.id)?;
-        let changes = SecretChanges::to_save(&config, &before);
-        if !changes.need_vault() {
-            // A mark there now would be of somebody else, who still needs it.
-            let has_password = changes.apply(self.secrets.as_ref())?;
-            self.save_row(&config, &before, has_password, "")?;
-        } else if may_use_vault {
-            self.save_in_steps(&config, &before, &changes)?;
-            self.forget_leftovers(&config, &changes)?;
-        } else {
-            return Ok(false);
+        self.save_in_steps(config, &before)
+    }
+
+    /// Like `save_connection_over`, but if the vault has to be used it returns `None` and saves
+    /// nothing.
+    pub fn save_without_vault(
+        &self,
+        config: &ConnectionConfig,
+        read: Option<&SavedAt>,
+    ) -> Result<Option<Saved>, StorageError> {
+        let _lock = self.lock_connection(config.id)?;
+        let before = self.version_read(config.id, read)?;
+        let (config, changes) = prepare(config, &before);
+        if changes.need_vault() {
+            return Ok(None);
         }
-        Ok(true)
+        self.save_details(&config, &before, &changes).map(Some)
+    }
+
+    /// Nothing else changes: neither what another window may have saved, nor the mark of a save
+    /// left halfway. Returns which one it was and which one it is now, or `None` if it is gone.
+    pub fn move_connection_to_group(
+        &self,
+        id: Uuid,
+        group: Option<&str>,
+    ) -> Result<Option<(SavedAt, SavedAt)>, StorageError> {
+        let _lock = self.lock_connection(id)?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let Some(before) = self.saved_at(id)? else {
+            return Ok(None);
+        };
+        let now = Utc::now().to_rfc3339();
+        tx.execute(
+            "UPDATE connections SET group_name = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id.to_string(), group, now],
+        )?;
+        tx.commit()?;
+        Ok(Some((before, SavedAt(now))))
+    }
+
+    pub(super) fn version_read(
+        &self,
+        id: Uuid,
+        read: Option<&SavedAt>,
+    ) -> Result<ConnectionVersion, StorageError> {
+        let now = self.connection_version(id)?;
+        match now.saved_at.as_deref() == read.map(|read| read.0.as_str()) {
+            true => Ok(now),
+            false => Err(StorageError::ConnectionChanged),
+        }
     }
 
     fn save_in_steps(
         &self,
         config: &ConnectionConfig,
         before: &ConnectionVersion,
-        changes: &SecretChanges,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Saved, StorageError> {
+        let (config, changes) = prepare(config, before);
+        if !changes.need_vault() {
+            return self.save_details(&config, before, &changes);
+        }
         let (save, id) = (Uuid::new_v4().to_string(), config.id.to_string());
         self.conn.execute(MARK, params![save, id])?;
-        let watched = Watched {
-            secrets: self.secrets.as_ref(),
-            changed: AtomicBool::new(false),
-        };
-        let result = changes.apply(&watched).and_then(|has_password| {
-            // Also the marks left by saves that never ended. One that goes on in another window
-            // finds out that this one went first, and puts its mark back.
-            self.save_row(config, before, has_password, UNMARK_ALL)
+        let watched = Watched::new(self.secrets.as_ref());
+        let saved = changes.apply(&watched).and_then(|has_password| {
+            // Also the marks of saves that never ended. None of them goes on: this has the lock.
+            self.save_row(&config, before, &changes, has_password, UNMARK_ALL)
         });
-        if result.is_err() {
-            // Another save may have taken the mark away in the meantime.
-            let _ = match watched.changed.load(Ordering::Relaxed) {
-                true => self.conn.execute(MARK, params![save, id]),
-                false => self.conn.execute(UNMARK, params![save]),
-            };
+        match saved {
+            Ok(at) => Ok(Saved {
+                has_leftovers: self.forget_leftovers(&config, &changes, &at).is_err(),
+                forgot_secrets: changes.forgets,
+                at,
+            }),
+            // The mark stays.
+            Err(err) if watched.has_changed() => Err(StorageError::SavedHalfway(Box::new(err))),
+            Err(err) => {
+                let _ = self.conn.execute(UNMARK, params![save]);
+                Err(err)
+            }
         }
-        result
+    }
+
+    fn save_details(
+        &self,
+        config: &ConnectionConfig,
+        before: &ConnectionVersion,
+        changes: &SecretChanges,
+    ) -> Result<Saved, StorageError> {
+        let has_password = changes.apply(self.secrets.as_ref())?;
+        let at = self.save_row(config, before, changes, has_password, "")?;
+        Ok(Saved {
+            at,
+            has_leftovers: false,
+            forgot_secrets: false,
+        })
     }
 
     /// `unmark` is executed in the same transaction.
@@ -166,43 +261,65 @@ impl AppStore {
         &self,
         config: &ConnectionConfig,
         before: &ConnectionVersion,
+        changes: &SecretChanges,
         has_password: bool,
         unmark: &str,
-    ) -> Result<(), StorageError> {
+    ) -> Result<SavedAt, StorageError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         if self.connection_version(config.id)?.saved_at != before.saved_at {
-            // Both may have changed the secrets, and nobody knows which ones are left.
             return Err(StorageError::ConnectionChanged);
         }
-        write_row(&tx, config, has_password)?;
+        let now = Utc::now().to_rfc3339();
+        write_row(&tx, config, has_password, &now)?;
         if !unmark.is_empty() {
             tx.execute(unmark, params![config.id.to_string()])?;
         }
-        Ok(tx.commit()?)
+        if config.ssh.is_none() && !changes.leftovers.is_empty() {
+            tunnel_target::remember_deleted_tunnel(&tx, config.id)?;
+        }
+        tx.commit()?;
+        Ok(SavedAt(now))
     }
 
-    /// Only now: until the row is saved, this is where it says that they are.
+    /// Only now: until the row is saved, this is where it says that they are. And only if it is
+    /// still that row, because the next one may use them.
     fn forget_leftovers(
         &self,
         config: &ConnectionConfig,
         changes: &SecretChanges,
+        saved: &SavedAt,
     ) -> Result<(), StorageError> {
-        if config.ssh.is_some() && !changes.leftovers.is_empty() {
-            // If the vault fails, the next start tries again.
-            let _ = self.forget_direct_password(config.id);
+        let is_the_same = self.saved_at(config.id)?.as_ref() == Some(saved);
+        if changes.leftovers.is_empty() || !is_the_same {
             return Ok(());
         }
-        let mut leftovers = changes.leftovers.iter();
-        leftovers.try_for_each(|account| self.secrets.delete_secret(account))
+        if config.ssh.is_some() {
+            return self.forget_direct_password(config.id);
+        }
+        for account in &changes.leftovers {
+            self.secrets.delete_secret(account)?;
+        }
+        self.forget_deleted_tunnel(&config.id.to_string())
     }
+}
+
+/// The password must not be in the URL any more.
+fn prepare(
+    config: &ConnectionConfig,
+    before: &ConnectionVersion,
+) -> (ConnectionConfig, SecretChanges) {
+    let mut config = config.clone();
+    config.move_url_password_to_secret();
+    let changes = SecretChanges::to_save(&config, before);
+    (config, changes)
 }
 
 fn write_row(
     conn: &Connection,
     config: &ConnectionConfig,
     has_password: bool,
+    now: &str,
 ) -> Result<(), StorageError> {
-    let now = Utc::now().to_rfc3339();
     let destination = tunnel_target::Columns::of(config)?;
 
     conn.execute(

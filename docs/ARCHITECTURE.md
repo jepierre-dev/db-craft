@@ -24,10 +24,14 @@ El llavero puede pedir permiso al usuario y esperar la respuesta sin límite, as
 - Cada petición tiene su propio hilo, y las de una misma conexión van una detrás de otra. Una pregunta sin contestar no detiene a las demás conexiones ni impide cerrar la app.
 - Conectar y probar se pueden cancelar mientras se espera. Una respuesta que ya no interesa se descarta, y si la lectura no había empezado no llega a preguntarse nada.
 - `connection_secrets.rs`, en `dbcraft-storage`, es el único sitio que decide en qué cuentas del llavero están los secretos de una conexión y qué cambia en ellas al guardarla, al añadir o quitar el túnel y al borrarla.
-- Al guardar, SQLite nunca queda bloqueada mientras el llavero espera. Primero se marca la conexión como «a medias», después va el llavero y por último una transacción corta comprueba que nadie más la haya guardado, escribe la fila y quita la marca. Si otra ventana se adelantó, no se pisa su cambio.
-- Una conexión a medias no se abre: su contraseña podría ser de otro destino. Pasa si el programa se cerró entre los dos pasos. Se arregla al guardarla de nuevo, y una contraseña que se deje en blanco se borra en vez de darse por buena.
+- Al guardar, SQLite nunca queda bloqueada mientras el llavero espera. Primero se marca la conexión como «a medias», después va el llavero y por último una transacción corta comprueba que nadie más la haya guardado, escribe la fila y quita la marca.
+- Cada ventana recuerda qué versión de la conexión ha leído (`SavedAt`), y guardar, borrar, probar y conectar solo valen sobre esa. Si otra ventana la cambió, no se toca nada: se avisa, la lista se recarga y el formulario conserva lo escrito (`app/saved_connections.rs`).
+- Dos ventanas nunca cambian la misma conexión a la vez. Un archivo de bloqueo por conexión, junto a la base local (`store/lock.rs`), lo impide mientras el llavero espera, y el sistema lo suelta si el programa se cierra. La segunda ventana recibe un aviso y no hace nada.
+- Los cambios de una misma ventana que esperan al llavero van encadenados (`runtime/vault_chain.rs`): cada uno parte del anterior, y si ese falla el siguiente tampoco se guarda.
+- Las contraseñas que ya no se usan se borran después de guardar, y solo si la fila sigue siendo la que se guardó. Si no se puede, el guardado vale igual, se avisa y se reintenta en el siguiente arranque.
+- Una conexión a medias no se abre: su contraseña podría ser de otro destino. Pasa si el programa se cerró entre los dos pasos. Se arregla al guardarla de nuevo, y una contraseña que se deje en blanco se borra en vez de darse por buena, con un aviso. Moverla de grupo solo cambia el grupo: sigue a medias.
 - Conectar usa siempre lo que está guardado, no lo que muestra la ventana, y comprueba que no haya cambiado mientras se leía el secreto. Si no se puede guardar un cambio, la lista vuelve a mostrar lo guardado.
-- Al borrar, primero va el llavero. Si falla, la conexión sigue ahí. Al cerrar se esperan 3 s como mucho, y antes se avisa de lo que falta.
+- Al borrar, primero va el llavero. Si falla, la conexión sigue ahí, y si ya se había borrado alguna de sus contraseñas se dice. Al cerrar se esperan 3 s como mucho, y antes se avisa de lo que falta.
 - Al arrancar, las contraseñas que dejaron versiones anteriores se pasan al llavero con la ventana ya abierta (`app/protection.rs`). Esas conexiones no se pueden usar, editar ni borrar hasta que termine; las demás, sí.
 - Lo que no necesita un secreto (SQLite, cambiar el nombre o el grupo) no toca el llavero.
 

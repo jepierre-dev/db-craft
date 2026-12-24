@@ -10,6 +10,7 @@ mod results;
 mod sessions;
 pub mod sql_files;
 pub mod vault;
+pub mod vault_chain;
 pub mod worker;
 
 pub use attempt::Attempt;

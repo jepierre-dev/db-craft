@@ -12,16 +12,16 @@ use super::tests::{Harness, TempDir};
 use crate::runtime::vault::tests::SlowVault;
 use crate::state::ConnectingStep;
 
-struct World {
-    h: Harness,
-    vault: Arc<SlowVault>,
+pub(super) struct World {
+    pub h: Harness,
+    pub vault: Arc<SlowVault>,
     /// It accepts connections and says nothing.
     server: TcpListener,
-    dir: TempDir,
+    pub dir: TempDir,
 }
 
 impl World {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let (dir, vault) = (TempDir::new(), Arc::new(SlowVault::default()));
         let store = AppStore::open_at_path(&dir.0.join("app.sqlite"), vault.clone()).unwrap();
         let h = Harness::new(store);
@@ -33,19 +33,26 @@ impl World {
         }
     }
 
-    fn config(&self, password: Option<&str>) -> ConnectionConfig {
+    pub fn config(&self, password: Option<&str>) -> ConnectionConfig {
         let port = self.server.local_addr().unwrap().port();
         let password = password.map(str::to_string);
         ConnectionConfig::postgres("lenta", "127.0.0.1", port, "app", "ana", password)
     }
 
     /// Saved connection whose password is asked with a question that nobody answers.
-    fn held(&mut self) -> ConnectionConfig {
+    pub fn held(&mut self) -> ConnectionConfig {
         let config = self.config(None);
         self.h.app.save_connection_entry(&config);
         self.vault.kept.set_password(config.id, "clave").unwrap();
         self.vault.hold(config.id);
         config
+    }
+
+    /// As if the program had ended while it was saving that connection.
+    fn leave_halfway(&self, id: uuid::Uuid) {
+        let raw = rusqlite::Connection::open(self.dir.0.join("app.sqlite")).unwrap();
+        let mark = "INSERT INTO connection_saves (save_id, connection_id) VALUES ('x', ?1)";
+        assert_eq!(raw.execute(mark, [id.to_string()]).unwrap(), 1);
     }
 
     fn frames(&mut self) {
@@ -61,7 +68,7 @@ impl World {
     }
 
     /// Names in the file, as the next start will find them.
-    fn on_disk(&self) -> Vec<String> {
+    pub fn on_disk(&self) -> Vec<String> {
         let path = self.dir.0.join("app.sqlite");
         let store = AppStore::open_as_guest(&path, self.vault.clone()).unwrap();
         let all = store.list_connections().unwrap().into_iter();
@@ -70,7 +77,7 @@ impl World {
             .collect()
     }
 
-    fn said(&self, text: &str) -> bool {
+    pub fn said(&self, text: &str) -> bool {
         let mut said = self.h.app.messages.entries().iter();
         said.any(|m| m.text.contains(text))
     }
@@ -196,7 +203,7 @@ fn testing_can_be_cancelled_too() {
     for by_closing in [true, false] {
         let mut w = World::new();
         let config = w.held();
-        w.h.app.conn_form.open_edit(&config);
+        w.h.app.edit_connection(&config);
         w.h.app.test_connection();
         w.frames();
         assert!(w.h.app.conn_form.test_read.is_some());
@@ -272,28 +279,36 @@ fn after_a_save_left_halfway_the_next_start_does_not_connect() {
     let mut w = World::new();
     let config = w.config(None);
     w.h.app.save_connection_entry(&config);
-    let mut edited = config.clone();
-    edited.password = Some("nueva".into());
-    w.vault.hold(config.id);
-    w.h.app.save_connection_entry(&edited);
-    w.vault.wait_until_asked(1);
+    w.vault.kept.set_password(config.id, "nueva").unwrap();
+    w.leave_halfway(config.id);
+    w.h.app
+        .move_connection_to_group(config.id, Some("Ventas".into()));
 
-    // It is never answered in this window, as if the program had ended.
-    let vault = Arc::new(SlowVault::default());
-    vault.kept.set_password(config.id, "nueva").unwrap();
     let path = w.dir.0.join("app.sqlite");
-    let mut next = Harness::new(AppStore::open_unprotected(&path, vault).unwrap());
-    next.app.connect_to_saved(config.clone());
+    let mut next = Harness::new(AppStore::open_unprotected(&path, w.vault.clone()).unwrap());
+    let mut all = next.app.saved_connections.iter();
+    let shown = all.find(|c| c.id == config.id).unwrap().clone();
+    assert_eq!(shown.group.as_deref(), Some("Ventas"));
+    next.app.connect_to_saved(shown.clone());
     next.wait_for("rechazar", |app| app.connecting.is_none());
     let mut said = next.app.messages.entries().iter();
     assert!(said.any(|m| m.text.contains("no terminó de guardarse")));
-    next.app.conn_form.open_edit(&config);
+    next.app.edit_connection(&shown);
     next.app.test_connection();
     next.wait_for("rechazar la prueba", |app| app.conn_form.test_id.is_none());
     assert!(matches!(&next.app.conn_form.test_status, Some(Err(_))));
     w.server.set_nonblocking(true).unwrap();
     assert!(w.server.accept().is_err(), "nobody called the server");
-    w.vault.answer();
+    let kept = w.vault.kept.get_password(config.id).unwrap();
+    assert_eq!(kept.as_deref(), Some("nueva"), "only the group changed");
+
+    // Saved again without typing it, that password has no known server: it goes, and it is said.
+    let typed = next.app.conn_form.to_config();
+    assert!(next.app.save_form(&typed));
+    next.wait_for("guardar", |app| !app.waits_for_vault(config.id));
+    assert_eq!(w.vault.kept.get_password(config.id).unwrap(), None);
+    let mut said = next.app.messages.entries().iter();
+    assert!(said.any(|m| m.text.contains("se guardó sin contraseñas")));
 }
 
 #[test]
@@ -325,7 +340,7 @@ fn passwords_of_earlier_versions_are_moved_with_the_window_open() {
         .move_connection_to_group(dirty.id, Some("Local".into()));
     assert_eq!(shown(&h).group, None);
     h.app.delete_connection_now(dirty.id);
-    h.app.conn_form.open_edit(&shown(&h));
+    h.app.edit_connection(&shown(&h));
     h.app.test_connection();
     assert!(h.app.conn_form.test_id.is_none());
     h.app.connect_to_saved(clean.clone());

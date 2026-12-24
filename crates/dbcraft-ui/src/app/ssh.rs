@@ -3,6 +3,7 @@
 use dbcraft_core::{ConnectionConfig, DbError, ServerInfo, SshError};
 use uuid::Uuid;
 
+use crate::app::vault_changes::Saving;
 use crate::app::DbCraftApp;
 use crate::runtime::vault::Details;
 use crate::runtime::{HostKeyCommand, UiCommand};
@@ -44,9 +45,15 @@ impl DbCraftApp {
         if self.warn_if_unusable(config.id, &config.name) {
             return;
         }
+        if !self.form_is_up_to_date() {
+            return;
+        }
+        config = self.conn_form.to_config();
+        let read = self.conn_form.read_version().cloned();
+        let chain = self.chain(config.id, read);
         let test_id = Uuid::new_v4();
         self.conn_form.test_id = Some(test_id);
-        match self.read_secrets(&mut config, Details::Typed) {
+        match self.read_secrets(&mut config, Details::Typed(chain)) {
             Some(read) => self.conn_form.test_read = Some((read, Box::new(config))),
             None => self.start_test(test_id, config),
         }
@@ -219,8 +226,14 @@ impl DbCraftApp {
             return;
         };
         config.ssh_secret = attempt.config.ssh_secret;
-        let failure = "No se pudo guardar la frase en el llavero".to_string();
-        self.store_connection(&config, failure, Level::Warning);
+        let saving = Saving {
+            failure: "No se pudo guardar la frase en el llavero".to_string(),
+            level: Level::Warning,
+            form: None,
+            config: Box::new(config),
+        };
+        let read = self.versions.get(&saving.config.id).cloned();
+        self.store_connection(saving, read);
     }
 
     pub(crate) fn request_forget_ssh_host(&mut self, host: String, port: u16) {

@@ -96,6 +96,13 @@ pub(super) fn init(conn: &Connection) -> Result<(), StorageError> {
     Ok(conn.execute_batch(DELETED_TUNNELS)?)
 }
 
+/// Its secrets have to go. If they cannot now, the next start tries again.
+pub(super) fn remember_deleted_tunnel(conn: &Connection, id: Uuid) -> Result<(), StorageError> {
+    let sql = "INSERT OR IGNORE INTO deleted_tunnels (connection_id) VALUES (?1)";
+    conn.execute(sql, params![id.to_string()])?;
+    Ok(())
+}
+
 /// An earlier version has saved them, or their password has not been deleted yet.
 fn unhidden() -> String {
     format!(
@@ -144,7 +151,7 @@ impl AppStore {
     }
 
     fn separate_old_targets(&self) -> Result<(), StorageError> {
-        for config in self.connections_where(TOGETHER)? {
+        for (config, read) in self.connections_where(TOGETHER)? {
             let url = config.url.as_deref();
             // Its password could not be moved to the vault, so this would lose it.
             if url.is_some_and(|url| split_url_password(url).1.is_some()) {
@@ -152,21 +159,30 @@ impl AppStore {
             }
             // Left halfway: its password may not be for this destination, so the user decides.
             if self.connection_version(config.id)?.is_settled() {
-                let _ = self.save_connection_quietly(&config);
+                let _ = self.save_connection_over(&config, Some(&read));
             }
         }
         Ok(())
     }
 
     fn hide_targets_again(&self) -> Result<(), StorageError> {
-        let changed = ids_where(&self.conn, &unhidden())?;
-        for id in changed {
-            self.conn.execute(
+        for stored_id in ids_where(&self.conn, &unhidden())? {
+            let Ok(id) = Uuid::parse_str(&stored_id) else {
+                continue;
+            };
+            // Whoever is saving it hides them too.
+            let Ok(_lock) = self.lock_connection(id) else {
+                continue;
+            };
+            let hide = format!(
                 "UPDATE connections SET host = ?2, port = ?3, url = NULL, has_password = 1
-                 WHERE id = ?1",
-                params![id, NO_HOST, NO_PORT],
-            )?;
-            if let Ok(id) = Uuid::parse_str(&id) {
+                 WHERE id = ?1 AND {}",
+                unhidden()
+            );
+            let hidden = self
+                .conn
+                .execute(&hide, params![stored_id, NO_HOST, NO_PORT])?;
+            if hidden > 0 {
                 let _ = self.forget_direct_password(id);
             }
         }
@@ -174,16 +190,26 @@ impl AppStore {
     }
 
     fn purge_deleted_tunnels(&self) -> Result<(), StorageError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT connection_id, connection_id IN (SELECT id FROM connections)
-             FROM deleted_tunnels",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT connection_id FROM deleted_tunnels")?;
         let deleted = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<(String, bool)>, _>>()?;
-        for (stored_id, exists_again) in deleted {
-            if let (Ok(id), false) = (Uuid::parse_str(&stored_id), exists_again) {
-                SecretChanges::to_delete(id).apply(self.secrets.as_ref())?;
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        for stored_id in deleted {
+            if let Ok(id) = Uuid::parse_str(&stored_id) {
+                let Ok(_lock) = self.lock_connection(id) else {
+                    continue;
+                };
+                let is_done = match self.connection_version(id)?.stored {
+                    None => SecretChanges::to_delete(id, None).apply(self.secrets.as_ref()),
+                    // Only the tunnel was removed.
+                    Some(stored) if !stored.has_tunnel() => {
+                        SecretChanges::to_forget_tunnel(id).apply(self.secrets.as_ref())
+                    }
+                    Some(_) => Ok(false),
+                };
+                is_done?;
             }
             self.forget_deleted_tunnel(&stored_id)?;
         }

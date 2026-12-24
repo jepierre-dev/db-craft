@@ -11,6 +11,8 @@ use dbcraft_core::ConnectionConfig;
 use dbcraft_storage::{AppStore, StorageError, StoreSource};
 use uuid::Uuid;
 
+use crate::runtime::vault_chain::{Chain, Done};
+
 pub enum VaultEvent {
     /// The connection with its secrets.
     Resolved {
@@ -19,13 +21,15 @@ pub enum VaultEvent {
     },
     Changed {
         request: Uuid,
-        result: Result<(), VaultFailure>,
+        result: Result<Done, VaultFailure>,
     },
 }
 
 #[derive(Debug)]
 pub struct VaultFailure {
     pub text: String,
+    /// Another window had already changed the connection, and nothing was done.
+    pub is_conflict: bool,
     /// Only the vault failed. A connection can be tried anyway: maybe it needs no password.
     pub is_only_vault: bool,
 }
@@ -35,6 +39,7 @@ impl From<StorageError> for VaultFailure {
         Self {
             text: err.to_string(),
             is_only_vault: matches!(err, StorageError::Secret(_)),
+            is_conflict: matches!(err, StorageError::ConnectionChanged),
         }
     }
 }
@@ -44,28 +49,29 @@ impl From<String> for VaultFailure {
         Self {
             text,
             is_only_vault: false,
+            is_conflict: false,
         }
     }
 }
 
 /// Where the details of a connection come from.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum Details {
     /// What was saved the last time, whatever the window shows.
     Saved,
-    /// What the form says.
-    Typed,
+    /// What the form says, if its secrets are still the ones of what it was filled with.
+    Typed(Chain),
 }
 
 impl Details {
     pub fn resolve(
-        self,
+        &self,
         store: &AppStore,
         config: &ConnectionConfig,
     ) -> Result<ConnectionConfig, StorageError> {
         match self {
             Self::Saved => store.resolve_saved(config),
-            Self::Typed => store.resolve_with_secret(config),
+            Self::Typed(chain) => store.resolve_version(config, chain.read().as_ref()),
         }
     }
 }
@@ -129,7 +135,7 @@ impl Vault {
         &mut self,
         id: Uuid,
         source: StoreSource,
-        change: impl FnOnce(&AppStore) -> Result<(), StorageError> + Send + 'static,
+        change: impl FnOnce(&AppStore) -> Result<Done, StorageError> + Send + 'static,
     ) -> Uuid {
         let request = Uuid::new_v4();
         let answer = move |result| VaultEvent::Changed { request, result };

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
+use dbcraft_storage::SavedAt;
 use uuid::Uuid;
 
 use crate::runtime::vault::PendingRead;
@@ -17,6 +18,8 @@ pub enum FormField {
 pub struct ConnectionForm {
     pub open: bool,
     pub editing_id: Option<Uuid>,
+    /// The saved connection that the fields were filled with.
+    pub read: Option<(ConnectionConfig, SavedAt)>,
     pub name: String,
     pub engine: EngineKind,
     /// PostgreSQL only: connect with `url` instead of the individual fields.
@@ -50,6 +53,7 @@ impl Default for ConnectionForm {
         Self {
             open: false,
             editing_id: None,
+            read: None,
             name: "Local Postgres".to_string(),
             engine: EngineKind::Postgres,
             use_url: false,
@@ -108,6 +112,55 @@ impl ConnectionForm {
             ssh: SshForm::from_config(cfg.ssh.as_ref()),
             ..Self::default()
         };
+    }
+
+    /// Takes what only `failed` has: it was filled before this one, and was not saved.
+    pub fn inherit(&mut self, failed: Self) {
+        // The passwords typed there are of the server that it had.
+        if self.to_config().connects_like(&failed.to_config()) {
+            if self.password.is_empty() {
+                self.password = failed.password;
+            }
+            if self.ssh.secret.is_empty() {
+                self.ssh.secret = failed.ssh.secret;
+            }
+        }
+        if self.read.as_ref().map(|r| &r.1) == failed.read.as_ref().map(|r| &r.1) {
+            self.read = failed.read;
+        }
+    }
+
+    pub fn read_version(&self) -> Option<&SavedAt> {
+        self.read.as_ref().map(|(_, version)| version)
+    }
+
+    /// Another window has saved the connection. What was typed here stays, and the rest becomes
+    /// what is saved now. If it was deleted, this is a new one.
+    pub fn catch_up(&mut self, now: Option<(ConnectionConfig, SavedAt)>) {
+        let before = std::mem::replace(&mut self.read, now);
+        let Some((now, _)) = &self.read else {
+            // Unless it was never saved.
+            self.editing_id = self.editing_id.filter(|_| before.is_none());
+            return;
+        };
+        let fields = |config: &ConnectionConfig| {
+            let mut form = Self::default();
+            form.open_edit(config);
+            form
+        };
+        let now = fields(now);
+        let before = before.map(|(config, _)| fields(&config));
+        macro_rules! catch_up {
+            ($($field:ident)*) => {$(
+                if before.as_ref().is_some_and(|b| b.$field == self.$field) {
+                    self.$field = now.$field;
+                }
+            )*};
+        }
+        catch_up!(name engine use_url host port database username url read_only group color_tag tls);
+        if let Some(before) = before {
+            self.ssh.catch_up(&before.ssh, now.ssh);
+        }
     }
 
     /// Closes the form and forgets what was typed, password included.

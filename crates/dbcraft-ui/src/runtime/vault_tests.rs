@@ -14,6 +14,8 @@ pub(crate) struct SlowVault {
     answered: Condvar,
     /// The user says no to every change.
     pub refuses: AtomicBool,
+    /// It deletes nothing.
+    pub keeps: AtomicBool,
     /// Questions about connections. The consoles read their key whenever they need it.
     pub asked: AtomicUsize,
 }
@@ -62,6 +64,9 @@ impl SecretStore for SlowVault {
     }
     fn delete_secret(&self, account: &str) -> Result<(), StorageError> {
         self.ask(account);
+        if self.keeps.load(Ordering::SeqCst) {
+            return Err(StorageError::Secret("denegado".to_string()));
+        }
         self.kept.delete_secret(account)
     }
 }
@@ -136,7 +141,7 @@ fn what_is_read_after_saving_is_what_was_saved() {
     let config = connection(Some("nueva"));
     s.slow.hold(config.id);
     let (source, saving) = (s.source.clone(), config.clone());
-    let save = move |store: &AppStore| store.save_connection(&saving);
+    let save = move |store: &AppStore| Chain::default().save(store, &saving);
     s.vault.change(config.id, source, save);
     let mut asking = config.clone();
     asking.password = None;
