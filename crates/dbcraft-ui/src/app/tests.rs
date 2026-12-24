@@ -22,6 +22,7 @@ use crate::theme::sql_highlight::highlight_sql;
 pub(super) struct Harness {
     pub ctx: egui::Context,
     pub app: DbCraftApp,
+    pub screen: Vec2,
     time: f64,
 }
 
@@ -40,6 +41,7 @@ impl Harness {
         let mut harness = Self {
             ctx,
             app,
+            screen: Vec2::new(1280.0, 800.0),
             time: 0.0,
         };
         harness.frame(Vec::new(), Modifiers::NONE);
@@ -63,7 +65,7 @@ impl Harness {
         let mut input = egui::RawInput {
             screen_rect: input
                 .screen_rect
-                .or_else(|| Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)))),
+                .or_else(|| Some(Rect::from_min_size(Pos2::ZERO, self.screen))),
             time: Some(self.time),
             focused: true,
             ..input

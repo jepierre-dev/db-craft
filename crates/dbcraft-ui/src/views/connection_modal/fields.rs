@@ -1,9 +1,10 @@
 use dbcraft_core::{ConnectionMode, TlsMode};
 use egui::{CornerRadius, RichText, Sense, Stroke, TextEdit, Vec2};
 
+use super::ssh_fields::focus_if_wrong;
 use super::FIELD_WIDTH;
 use crate::app::DbCraftApp;
-use crate::state::{ConnectionForm, FormField};
+use crate::state::{ConnectionForm, FormField, SshFix};
 use crate::theme::{self, Palette};
 
 const GROUP_PRESETS: [&str; 4] = ["Local", "Desarrollo", "Staging", "Producción"];
@@ -133,8 +134,12 @@ fn checked_field(
             FormField::Database => &mut form.database,
             FormField::Url => &mut form.url,
         };
-        if text_field(ui, p, value, hint).changed() {
+        let edit = text_field(ui, p, value, hint);
+        if edit.changed() {
             form.error = None;
+        }
+        if matches!(field, FormField::Host | FormField::Url) {
+            focus_if_wrong(&mut form.ssh, ui, &edit, SshFix::Database);
         }
         if let Some(error) = error {
             ui.label(RichText::new(error).color(p.danger).small());

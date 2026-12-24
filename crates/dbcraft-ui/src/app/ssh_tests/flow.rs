@@ -158,9 +158,9 @@ fn a_changed_key_can_only_be_forgotten_from_the_form() {
 
     w.click("Editar conexión");
     w.settle();
-    assert!(!w.shows("Olvidar la huella"), "it starts folded");
-    w.click("Túnel SSH · 127.0.0.1");
-    w.settle();
+    // It is where the problem is, so it is already open, but Enter must not press the button.
+    assert!(w.shows("Olvidar la huella"));
+    assert_eq!(w.h.ctx.memory(|m| m.focused()), None);
     w.h.app.conn_form.name = "sin perder lo escrito".to_string();
     w.click("Olvidar la huella guardada...");
     w.click("Olvidar huella");
