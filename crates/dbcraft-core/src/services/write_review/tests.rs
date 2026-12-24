@@ -64,6 +64,7 @@ fn rows_and_structure_are_admitted() {
     }
     for sql in [
         "INSERT OR REPLACE INTO t VALUES (1)",
+        "REPLACE INTO t VALUES (1)",
         "ALTER TABLE [t] RENAME TO `u`",
     ] {
         assert!(review_write(sql, Sqlite).is_ok(), "{sql}");
@@ -170,6 +171,7 @@ fn the_rest_is_refused_for_what_it_is() {
         ("DELETE FROM t WHERE a = :id", Parameter),
         ("DELETE FROM t WHERE a = $1", Parameter),
         ("LOCK TABLE t", NotAdmitted),
+        ("REPLACE INTO t VALUES (1)", NotInThisEngine),
         ("(DELETE FROM t)", NotAdmitted),
     ] {
         assert_eq!(refused(sql, Postgres), reason, "{sql}");
@@ -189,6 +191,10 @@ fn the_rest_is_refused_for_what_it_is() {
         ),
         ("TRUNCATE t", NotInThisEngine),
         ("CREATE SCHEMA s", NotInThisEngine),
+        (
+            "MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE",
+            NotInThisEngine,
+        ),
         ("CREATE TEMP TABLE t (a)", Temporary),
         ("CREATE TABLE \"temp\".t AS SELECT 1", Temporary),
         ("DELETE FROM t WHERE a = ?1", Parameter),

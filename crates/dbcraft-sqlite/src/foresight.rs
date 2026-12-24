@@ -1,0 +1,150 @@
+//! Looks, before the user is asked, at the tables that a change would touch without naming them.
+//! The file is only read. The statements run on an empty copy of its tables in memory, because
+//! each one can change what the next one finds.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use dbcraft_core::{
+    assess_risks, ConnectionConfig, DbError, EngineKind, Foresight, SideEffect, StatementRisk,
+};
+use rusqlite::{Connection, Error, OpenFlags};
+
+use crate::approved_write::{authorize, harden, Hook, NO_AUTHORIZER, PROGRESS_STEP};
+use crate::side_effects::{has_rows, is_empty, of_deleting, replaces_by_itself, target, Verb};
+
+/// The user is waiting for the question.
+const TIME: Duration = Duration::from_secs(2);
+
+pub(crate) async fn foresee(
+    config: &ConnectionConfig,
+    statements: &[&str],
+) -> Result<Foresight, DbError> {
+    let path = config.database.trim().to_string();
+    let statements: Vec<_> = statements.iter().map(|s| (*s).to_string()).collect();
+    tokio::task::spawn_blocking(move || look(&path, &statements))
+        .await
+        .map_err(|e| DbError::Internal(e.to_string()))?
+        .map_err(|_| DbError::Query("no se pudo leer la estructura de la base".to_string()))
+}
+
+fn look(path: &str, statements: &[String]) -> Result<Foresight, Error> {
+    let mut found = Foresight::default();
+    // It would be an empty one in memory.
+    if !Path::new(path).is_file() {
+        return Err(Error::InvalidPath(path.into()));
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut file = Connection::open_with_flags(path, flags)?;
+    file.busy_timeout(TIME / 2)?;
+    let mut copy = Connection::open_in_memory()?;
+    let end = Instant::now() + TIME;
+    for conn in [&mut file, &mut copy] {
+        conn.execute_batch("PRAGMA trusted_schema = OFF")?;
+        conn.progress_handler(PROGRESS_STEP, Some(move || Instant::now() >= end))?;
+    }
+    copy_tables(&file, &copy)?;
+    harden(&copy)?;
+    copy.authorizer(Some(authorize as Hook))?;
+    let copy = &mut copy;
+
+    // Tables that an earlier statement of the same change already emptied, with the ones that
+    // went in cascade with them: dropping their parent later takes nothing more.
+    let mut emptied: Vec<String> = Vec::new();
+    for (i, sql) in statements.iter().enumerate() {
+        if let Some(target) = target(sql) {
+            let may_delete = matches!(target.verb, Verb::Delete | Verb::DropTable)
+                || target.replaces
+                || replaces_by_itself(copy, &target.table)?;
+            if may_delete && !is_in(&emptied, &target.table) {
+                copy.authorizer(NO_AUTHORIZER)?;
+                let raw = of_deleting(copy, i, &target.table);
+                copy.authorizer(Some(authorize as Hook))?;
+                let raw = raw?;
+                let effect = without_emptied(with_rows(&file, raw.clone())?, &emptied);
+                // A drop that still reaches rows of other tables is refused before asking.
+                if target.verb == Verb::DropTable
+                    && exists(&file, &target.table)?
+                    && !effect.deletes_in.is_empty()
+                    && found.refusal.is_none()
+                {
+                    found.refusal =
+                        Some(format!("sentencia {}: {}", i + 1, effect.refusal_to_drop()));
+                }
+                if !is_empty(&effect) {
+                    found.effects.push(effect);
+                }
+                if clears_whole_table(sql, target.verb) {
+                    add(&mut emptied, &target.table);
+                    for table in raw.deletes_in {
+                        add(&mut emptied, &table);
+                    }
+                }
+            }
+        }
+        // If it fails here, it will say so when it runs for real.
+        let _ = copy.execute_batch(sql);
+    }
+    Ok(found)
+}
+
+fn copy_tables(file: &Connection, copy: &Connection) -> Result<(), Error> {
+    let mut tables = file.prepare(
+        "SELECT sql FROM sqlite_master
+         WHERE type = 'table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+             AND sql NOT LIKE 'CREATE VIRTUAL%'",
+    )?;
+    let mut rows = tables.query([])?;
+    while let Some(row) = rows.next()? {
+        copy.execute_batch(&row.get::<_, String>(0)?)?;
+    }
+    Ok(())
+}
+
+/// A statement that leaves its table empty, so what cascaded with it is gone too.
+fn clears_whole_table(sql: &str, verb: Verb) -> bool {
+    verb == Verb::DropTable
+        || (verb == Verb::Delete
+            && assess_risks(sql, EngineKind::Sqlite).contains(&StatementRisk::DeleteWithoutWhere))
+}
+
+fn is_in(tables: &[String], name: &str) -> bool {
+    tables.iter().any(|t| t.eq_ignore_ascii_case(name))
+}
+
+fn add(tables: &mut Vec<String>, name: &str) {
+    if !is_in(tables, name) {
+        tables.push(name.to_string());
+    }
+}
+
+/// Drops from the effect the tables that are already empty by an earlier statement.
+fn without_emptied(mut effect: SideEffect, emptied: &[String]) -> SideEffect {
+    for list in [&mut effect.deletes_in, &mut effect.detaches_in] {
+        list.retain(|table| !is_in(emptied, table));
+    }
+    effect
+}
+
+fn exists(file: &Connection, table: &str) -> Result<bool, Error> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_master
+               WHERE type = 'table' AND name = ?1 COLLATE NOCASE)";
+    file.query_row(sql, [table], |row| row.get(0))
+}
+
+/// Without the tables that have nothing to lose now. Those that the change itself makes or
+/// renames stay: nobody knows what they will have.
+fn with_rows(file: &Connection, mut effect: SideEffect) -> Result<SideEffect, Error> {
+    let may_have = |table: &str| Ok::<_, Error>(!exists(file, table)? || has_rows(file, table)?);
+    let is_vain = !may_have(&effect.table)?;
+    for list in [&mut effect.deletes_in, &mut effect.detaches_in] {
+        let mut kept = Vec::new();
+        for table in list.drain(..) {
+            if !is_vain && may_have(&table)? {
+                kept.push(table);
+            }
+        }
+        *list = kept;
+    }
+    Ok(effect)
+}

@@ -5,7 +5,7 @@ use crate::domain::{
     ConnectionConfig, DbError, EngineCapabilities, EngineKind, ServerInfo, SshError,
 };
 use crate::ports::{
-    DatabaseDriver, DatabaseSession, StreamConnector, TunnelProvider, WriteSession,
+    DatabaseDriver, DatabaseSession, Foresight, StreamConnector, TunnelProvider, WriteSession,
 };
 
 /// Multi-engine registry mapping `EngineKind` to its concrete `DatabaseDriver` adapter.
@@ -78,6 +78,18 @@ impl DriverRegistry {
             Some(tunnel) => driver.open_writer_through(config, tunnel).await,
             None => driver.open_writer(config).await,
         }
+    }
+
+    /// Before asking the user about a change. It never connects through a tunnel.
+    pub async fn foresee(
+        &self,
+        config: &ConnectionConfig,
+        statements: &[&str],
+    ) -> Result<Foresight, DbError> {
+        if let Some(refusal) = config.refuses_agent_writes() {
+            return Err(DbError::Blocked(refusal.to_string()));
+        }
+        self.driver(config)?.foresee(config, statements).await
     }
 
     /// For work in the background. After a cut, only what somebody does opens a tunnel again.

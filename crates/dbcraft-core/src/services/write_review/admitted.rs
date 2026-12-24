@@ -78,10 +78,18 @@ impl Statement<'_> {
         }
     }
 
+    fn only_sqlite(&self, kind: WriteKind) -> Answer {
+        match self.engine {
+            EngineKind::Sqlite => Ok(kind),
+            EngineKind::Postgres => Err(RefusalReason::NotInThisEngine),
+        }
+    }
+
     fn kind(&self) -> Answer {
         match self.word(0).as_str() {
             "INSERT" | "UPDATE" | "DELETE" => Ok(WriteKind::Rows),
             "MERGE" => self.only_postgres(WriteKind::Rows),
+            "REPLACE" => self.only_sqlite(WriteKind::Rows),
             "TRUNCATE" => self.only_postgres(WriteKind::Truncate),
             "WITH" if self.writes().next().is_some() => Ok(WriteKind::Rows),
             "COMMENT" => self.only_postgres(WriteKind::Structure),
