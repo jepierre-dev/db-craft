@@ -84,6 +84,15 @@ impl AppStore {
     fn move_to_vault(&self, item: &UrlWithPassword) -> Result<(), StorageError> {
         let id = Uuid::parse_str(&item.connection_id)
             .map_err(|err| StorageError::CorruptData(err.to_string()))?;
+        // Somebody may have saved it since it was read, with another password.
+        let _lock = self.lock_connection(id)?;
+        let sql = "SELECT EXISTS (SELECT 1 FROM connections WHERE id = ?1 AND url = ?2)";
+        let is_the_same: bool =
+            self.conn
+                .query_row(sql, params![item.connection_id, item.url], |row| row.get(0))?;
+        if !is_the_same {
+            return Err(StorageError::ConnectionChanged);
+        }
         if !item.password.is_empty() {
             self.secrets.set_password(id, &item.password)?;
         }

@@ -1,13 +1,15 @@
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{ConnectionConfig, ObjectKind, ObjectPath};
+use dbcraft_storage::SavedAt;
 use uuid::Uuid;
 
+use crate::app::vault_changes::Saving;
 use crate::app::DbCraftApp;
 use crate::runtime::vault::Details;
 use crate::runtime::{Attempt, UiCommand};
 use crate::state::{
-    BottomTab, Confirmation, ConfirmedAction, Connecting, ConnectingStep, Level, QueryTab,
-    SshAttempt,
+    BottomTab, Confirmation, ConfirmedAction, Connecting, ConnectingStep, ConnectionForm, Level,
+    QueryTab, SshAttempt,
 };
 
 /// Schemas loaded ahead of time so search and filter find tables without expanding anything.
@@ -24,75 +26,83 @@ impl DbCraftApp {
 
     /// Saves a connection and updates every place that shows it.
     pub(crate) fn save_connection_entry(&mut self, cfg: &ConnectionConfig) {
+        let read = self.versions.get(&cfg.id).cloned();
+        self.save_connection_over(cfg, read, None);
+    }
+
+    /// `read` is what `cfg` was made from: nothing is saved over what another window did later.
+    /// Returns `false` if it is already known that it could not be saved.
+    pub(super) fn save_connection_over(
+        &mut self,
+        cfg: &ConnectionConfig,
+        read: Option<SavedAt>,
+        form: Option<Box<ConnectionForm>>,
+    ) -> bool {
         if let Some(why) = self.why_unusable(cfg.id, &cfg.name) {
             let text = format!("{why} No se guardó el cambio.");
-            self.messages.notify(Level::Warning, text);
-            return;
+            self.messages.notify(Level::Warning, text.as_str());
+            self.review_form(cfg.id, form, false, text);
+            return false;
         }
         // Without waiting for the vault, so that sessions already open obey a new restriction.
         MigrationGuard::connection_saved(cfg);
-        let failure = format!("No se pudo guardar «{}»", cfg.name);
         let mut public = cfg.clone();
         public.forget_secrets();
-
-        if let Some(active) = self.active_connection.as_mut() {
-            if active.config.id == public.id {
-                active.config.name = public.name.clone();
-                active.config.group = public.group.clone();
-                active.config.color_tag = public.color_tag.clone();
-                // The rest describes the session already open. Showing "solo lectura" over a
-                // session that can still write would be worse than waiting for a reconnection.
-                let needs_reconnect = cfg.password.is_some()
-                    || cfg.ssh_secret.is_some()
-                    || active.config.ssh != public.ssh
-                    || active.config.read_only != public.read_only
-                    || active.config.tls != public.tls
-                    || active.config.username != public.username
-                    || !active.config.same_destination(&public);
-                if needs_reconnect {
-                    self.messages.notify(
-                        Level::Warning,
-                        format!("Vuelve a conectar «{}» para usar los cambios.", public.name),
-                    );
-                }
-            }
-        }
-
         let saved = self.saved_connections.iter().find(|c| c.id == public.id);
         // While connected, what is known is from the session that is open.
         if let Some(before) = saved.filter(|c| !self.is_active(c.id)).cloned() {
             self.forget_schema_if_moved(&before, &public);
         }
-
-        match self
-            .saved_connections
-            .iter_mut()
-            .find(|c| c.id == public.id)
-        {
+        let mut shown = self.saved_connections.iter_mut();
+        match shown.find(|c| c.id == public.id) {
             Some(existing) => *existing = public,
             None => self.saved_connections.push(public),
         }
         // The last, because if it fails right now the list has to show what is saved.
-        self.store_connection(cfg, failure, Level::Error);
+        let saving = Saving {
+            config: Box::new(cfg.clone()),
+            form,
+            failure: format!("No se pudo guardar «{}»", cfg.name),
+            level: Level::Error,
+        };
+        self.store_connection(saving, read)
+    }
+
+    /// Once it is saved. A session already open goes on as it was opened.
+    pub(super) fn update_active(&mut self, cfg: &ConnectionConfig) {
+        let active = self.active_connection.as_mut();
+        let Some(active) = active.filter(|a| a.config.id == cfg.id) else {
+            return;
+        };
+        active.config.name = cfg.name.clone();
+        active.config.group = cfg.group.clone();
+        active.config.color_tag = cfg.color_tag.clone();
+        // The rest describes the session already open. Showing "solo lectura" over a session that
+        // can still write would be worse than waiting for a reconnection.
+        let needs_reconnect = cfg.password.is_some()
+            || cfg.ssh_secret.is_some()
+            || active.config.read_only != cfg.read_only
+            || !active.config.connects_like(cfg);
+        if needs_reconnect {
+            let text = format!("Vuelve a conectar «{}» para usar los cambios.", cfg.name);
+            self.messages.notify(Level::Warning, text);
+        }
     }
 
     pub(crate) fn duplicate_connection(&mut self, cfg: &ConnectionConfig) {
+        let Some(cfg) = self.latest(cfg) else {
+            return;
+        };
         let mut copy = cfg.clone();
         copy.id = Uuid::new_v4();
         copy.name = format!("{} (copia)", cfg.name);
         copy.forget_secrets();
         self.save_connection_entry(&copy);
-        self.conn_form.open_edit(&copy);
-    }
-
-    pub(crate) fn move_connection_to_group(&mut self, id: Uuid, group: Option<String>) {
-        if let Some(mut cfg) = self.saved_connections.iter().find(|c| c.id == id).cloned() {
-            cfg.group = group;
-            self.save_connection_entry(&cfg);
-        }
+        self.edit_connection(&copy);
     }
 
     pub(crate) fn request_delete_connection(&mut self, id: Uuid) {
+        self.refresh_connections();
         let Some(cfg) = self.saved_connections.iter().find(|c| c.id == id) else {
             return;
         };
@@ -149,6 +159,20 @@ impl DbCraftApp {
             return;
         }
         self.failed_connection = None;
+        let Some(mut latest) = self.latest(&cfg) else {
+            return;
+        };
+        if latest.connects_like(&cfg) {
+            latest.password = cfg.password;
+            latest.ssh_secret = cfg.ssh_secret;
+        } else {
+            let text = format!(
+                "Otra ventana de DB Craft ha cambiado «{}»: se conecta con los datos de ahora.",
+                latest.name
+            );
+            self.messages.notify(Level::Warning, text);
+        }
+        cfg = latest;
         let (id, name) = (cfg.id, cfg.name.clone());
         match self.read_secrets(&mut cfg, Details::Saved) {
             Some(read) => {

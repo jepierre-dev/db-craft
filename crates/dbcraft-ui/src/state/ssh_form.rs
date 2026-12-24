@@ -80,6 +80,20 @@ impl SshForm {
         }
     }
 
+    /// What was not changed since `before` becomes what is saved `now`.
+    pub fn catch_up(&mut self, before: &Self, now: Self) {
+        macro_rules! catch_up {
+            ($($field:ident)*) => {$(
+                if before.$field == self.$field {
+                    self.$field = now.$field;
+                }
+            )*};
+        }
+        self.unfold = Some(now.enabled || self.enabled);
+        self.saved_method = now.saved_method;
+        catch_up!(enabled host port username method key_path);
+    }
+
     pub fn to_config(&self) -> Option<SshConfig> {
         self.enabled.then(|| SshConfig {
             host: self.host.trim().to_string(),

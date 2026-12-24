@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::app::DbCraftApp;
 use crate::runtime::vault::Vault;
+use crate::runtime::vault_chain::Done;
 use crate::state::Level;
 
 /// Connections whose secrets are being moved to where they belong, once per start.
@@ -20,7 +21,7 @@ impl Protection {
         let connections = store.protect_without_vault()?;
         let request = vault.change(Uuid::nil(), store.source()?, |store| {
             store.protect_secrets();
-            Ok(())
+            Ok(Done::Other)
         });
         Some(Self {
             request,
@@ -68,6 +69,7 @@ impl DbCraftApp {
             for id in done.connections {
                 self.show_as_saved(id);
             }
+            self.refresh_connections();
         }
     }
 }

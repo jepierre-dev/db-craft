@@ -21,4 +21,4 @@ pub use models::{
 };
 pub use secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 pub use spill::SpillDir;
-pub use store::{AppStore, ConnectionVersion, DiagramPosition, StoreSource};
+pub use store::{AppStore, ConnectionVersion, DiagramPosition, Saved, SavedAt, StoreSource};

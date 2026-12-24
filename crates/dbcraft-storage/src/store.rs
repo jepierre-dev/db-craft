@@ -1,4 +1,6 @@
+mod deleting;
 mod diagram_positions;
+mod lock;
 mod plaintext_secrets;
 mod resolving;
 mod saving;
@@ -16,7 +18,7 @@ use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
-use crate::connection_secrets::{SecretChanges, SecretReader};
+use crate::connection_secrets::SecretReader;
 use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
 use crate::error::StorageError;
 use crate::host_keys::{SshHostKeys, HOST_KEYS_SCHEMA};
@@ -25,7 +27,7 @@ use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 use crate::ssh;
 
 pub use diagram_positions::DiagramPosition;
-pub use saving::ConnectionVersion;
+pub use saving::{ConnectionVersion, Saved, SavedAt};
 pub use source::StoreSource;
 
 /// Older entries are pruned: history is a convenience, not an ever-growing log on disk.
@@ -234,23 +236,34 @@ impl AppStore {
 
     /// Saves (inserts or updates) a connection. Passwords are NEVER written to SQLite;
     /// they are stored in the OS credential vault via `SecretStore`.
+    ///
+    /// Whatever was there before. What a window shows may be old: it uses `save_connection_over`.
     pub fn save_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
         // First, so that sessions already open obey a new restriction even if saving fails.
         MigrationGuard::connection_saved(config);
-        self.save_connection_quietly(config)
+        self.save_connection_over_any(config).map(|_| ())
     }
 
     /// Lists all saved connections (without loading passwords from the OS keyring).
     pub fn list_connections(&self) -> Result<Vec<ConnectionConfig>, StorageError> {
+        let saved = self.saved_connections()?.into_iter();
+        Ok(saved.map(|(config, _)| config).collect())
+    }
+
+    /// The same, with what identifies what was read of each one.
+    pub fn saved_connections(&self) -> Result<Vec<(ConnectionConfig, SavedAt)>, StorageError> {
         self.connections_where("TRUE")
     }
 
-    fn connections_where(&self, condition: &str) -> Result<Vec<ConnectionConfig>, StorageError> {
+    fn connections_where(
+        &self,
+        condition: &str,
+    ) -> Result<Vec<(ConnectionConfig, SavedAt)>, StorageError> {
         let mut stmt = self.conn.prepare(&format!(
             r#"
             SELECT id, name, engine, host, port, database_name, username, url,
                    read_only, group_name, color_tag, tls_mode, ssh_config,
-                   tunnel_target
+                   tunnel_target, updated_at
             FROM connections
             WHERE {condition}
             ORDER BY COALESCE(group_name, ''), created_at ASC, name ASC
@@ -272,6 +285,7 @@ impl AppStore {
             tls: Option<String>,
             ssh: Option<String>,
             tunnel_target: Option<String>,
+            saved_at: String,
         }
 
         let rows = stmt.query_map([], |row| {
@@ -290,6 +304,7 @@ impl AppStore {
                 tls: row.get(11)?,
                 ssh: row.get(12)?,
                 tunnel_target: row.get(13)?,
+                saved_at: row.get(14)?,
             })
         })?;
 
@@ -319,7 +334,7 @@ impl AppStore {
                 ssh_secret: None,
             };
             tunnel_target::restore(&mut config, r.tunnel_target.as_deref())?;
-            list.push(config);
+            list.push((config, SavedAt(r.saved_at)));
         }
         Ok(list)
     }
@@ -327,18 +342,6 @@ impl AppStore {
     /// To read secrets without holding the store: the vault may take as long as the user does.
     pub fn secret_reader(&self) -> SecretReader {
         SecretReader::new(Arc::clone(&self.secrets))
-    }
-
-    /// Deletes a saved connection and purges its stored secrets from the OS keyring.
-    pub fn delete_connection(&self, connection_id: Uuid) -> Result<(), StorageError> {
-        // Secrets first: if the vault fails, the row survives and the user can retry.
-        SecretChanges::to_delete(connection_id).apply(self.secrets.as_ref())?;
-        self.conn.execute(
-            "DELETE FROM connections WHERE id = ?1",
-            params![connection_id.to_string()],
-        )?;
-        self.forget_saves(connection_id)?;
-        self.forget_deleted_tunnel(&connection_id.to_string())
     }
 
     /// Records a query execution in the local history table, masking any credential in the SQL

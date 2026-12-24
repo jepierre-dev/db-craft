@@ -106,26 +106,82 @@ fn a_vault_that_asks_blocks_nobody_else() {
 }
 
 #[test]
-fn of_two_windows_saving_the_same_the_second_to_end_has_to_look_again() {
+fn two_windows_never_save_the_same_at_once() {
     let bench = Bench::new();
     let window = bench.window();
     let mut config = connection("una");
     window.save_connection(&config).unwrap();
+    let read = window.saved_at(config.id).unwrap();
     let mut other = config.clone();
     (other.host, other.password) = (Some("otra".into()), Some("de-otra".into()));
     let (answer, saving) = bench.save_until_asked(&other);
+
     config.password = Some("mia".into());
-    window.save_connection(&config).unwrap();
+    let is_busy = |result| matches!(result, Err(StorageError::ConnectionBusy));
+    assert!(is_busy(window.save_connection(&config)));
+    assert!(is_busy(window.delete_connection(config.id)));
+    let moved = window.move_connection_to_group(config.id, Some("Local"));
+    assert!(is_busy(moved.map(drop)));
+    config.password = None;
+    assert!(is_busy(window.resolve_saved(&config).map(drop)));
+    assert!(!is_settled(&window, config.id), "the mark is still there");
 
     answer.send(()).unwrap();
+    saving.join().unwrap().unwrap();
+    let ready = window.resolve_saved(&config).unwrap();
+    assert_eq!(ready.host.as_deref(), Some("otra"));
+    assert_eq!(ready.password.as_deref(), Some("de-otra"));
+    // And what this window read is no longer valid.
+    let result = window.save_connection_over(&config, read.as_ref());
+    assert!(matches!(result, Err(StorageError::ConnectionChanged)));
+}
+
+#[test]
+fn an_earlier_version_that_saves_meanwhile_is_noticed() {
+    let bench = Bench::new();
+    let window = bench.window();
+    let mut config = connection("una");
+    window.save_connection(&config).unwrap();
+    config.host = Some("otra".into());
+    config.password = Some("de-otra".into());
+    let (answer, saving) = bench.save_until_asked(&config);
+    let as_earlier = "UPDATE connections SET host = 'antigua', updated_at = 'despues'";
+    window.conn.execute(as_earlier, []).unwrap();
+    answer.send(()).unwrap();
     let error = saving.join().unwrap().unwrap_err();
-    assert!(matches!(error, StorageError::ConnectionChanged), "{error}");
-    // The password is the one of the other window, and the server is not.
+    assert!(matches!(error, StorageError::SavedHalfway(_)), "{error}");
     let saved = window.list_connections().unwrap().remove(0);
-    assert_eq!(saved.host.as_deref(), Some("db"));
+    assert_eq!(saved.host.as_deref(), Some("antigua"));
     assert!(!is_settled(&window, config.id));
-    window.save_connection(&other).unwrap();
-    assert!(is_settled(&window, config.id));
+}
+
+#[test]
+fn moving_to_a_group_leaves_a_connection_left_halfway_as_it_was() {
+    let bench = Bench::new();
+    let window = bench.window();
+    let config = connection("una");
+    window.save_connection(&config).unwrap();
+    let mark = "INSERT INTO connection_saves VALUES ('x', ?1)";
+    let id = config.id.to_string();
+    window.conn.execute(mark, [id]).unwrap();
+    let (before, after) = window
+        .move_connection_to_group(config.id, Some("Local"))
+        .unwrap()
+        .unwrap();
+    assert!(before != after && !is_settled(&window, config.id));
+    let kept = bench.vault.inner.get_password(config.id).unwrap();
+    assert_eq!(kept.as_deref(), Some("una"));
+    let saved = window.list_connections().unwrap().remove(0);
+    assert_eq!(
+        (saved.group.as_deref(), saved.host),
+        (Some("Local"), config.host)
+    );
+    let error = window.resolve_saved(&listed(&window)).unwrap_err();
+    assert!(matches!(error, StorageError::ConnectionUnsettled));
+}
+
+fn listed(store: &AppStore) -> ConnectionConfig {
+    store.list_connections().unwrap().remove(0)
 }
 
 #[test]

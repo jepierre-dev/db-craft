@@ -50,6 +50,10 @@ impl Stored {
             ssh_accounts,
         }
     }
+
+    pub fn has_tunnel(&self) -> bool {
+        self.has_tunnel
+    }
 }
 
 /// Reads the secrets of the connections, and nothing else.
@@ -125,6 +129,8 @@ pub(crate) struct SecretChanges {
     /// To delete once the row is saved: until then, it is where the row says that they are.
     pub leftovers: Vec<String>,
     has_tunnel: bool,
+    /// Some secret is deleted without the user having asked for it.
+    pub forgets: bool,
     /// The connection has a password, as far as it is known without asking.
     has_password: bool,
 }
@@ -148,13 +154,20 @@ impl SecretChanges {
         if let Some(account) = &current {
             match typed(&config.ssh_secret) {
                 Some(secret) => changes.set.push((account.clone(), secret)),
-                None if !before.is_settled() => changes.delete.push(account.clone()),
+                None if !before.is_settled() => {
+                    changes.delete.push(account.clone());
+                    changes.forgets = true;
+                }
                 None => {}
             }
         }
         let used = stored.into_iter().flat_map(|s| &s.ssh_accounts);
         let unused = used.filter(|account| current.as_ref() != Some(account));
-        changes.delete.extend(unused.cloned());
+        match has_tunnel {
+            true => changes.delete.extend(unused.cloned()),
+            // The next start tries again with all the secrets of a tunnel that is gone.
+            false => changes.leftovers.extend(unused.cloned()),
+        }
 
         let account = match has_tunnel {
             true => tunnel_password_account(id),
@@ -165,7 +178,10 @@ impl SecretChanges {
                 changes.set.push((account, password));
                 changes.has_password = true;
             }
-            _ if !before.is_settled() => changes.delete.push(account),
+            _ if !before.is_settled() => {
+                changes.delete.push(account);
+                changes.forgets = true;
+            }
             (None, Some(from)) if from.has_target != has_tunnel => {
                 let from = from.clone();
                 changes.moved = Some(Move { from, to: account });
@@ -185,9 +201,17 @@ impl SecretChanges {
         changes
     }
 
-    pub fn to_delete(id: Uuid) -> Self {
-        let mut delete = ssh::accounts(id).to_vec();
-        delete.extend([password_account(id), tunnel_password_account(id)]);
+    /// The ones in use go first: if the vault fails right away, nothing has been lost.
+    pub fn to_delete(id: Uuid, stored: Option<&Stored>) -> Self {
+        let mut delete = stored.map_or_else(Vec::new, |s| s.ssh_accounts.clone());
+        let mut passwords = [password_account(id), tunnel_password_account(id)];
+        if stored.is_some_and(|s| s.has_target) {
+            passwords.reverse();
+        }
+        delete.extend(passwords);
+        delete.extend(ssh::accounts(id));
+        let mut seen = std::collections::HashSet::new();
+        delete.retain(|account| seen.insert(account.clone()));
         Self {
             id,
             delete,
@@ -199,6 +223,17 @@ impl SecretChanges {
     pub fn need_vault(&self) -> bool {
         self.moved.is_some()
             || !(self.set.is_empty() && self.delete.is_empty() && self.leftovers.is_empty())
+    }
+
+    /// The accounts that only a connection with a tunnel uses.
+    pub fn to_forget_tunnel(id: Uuid) -> Self {
+        let mut delete = ssh::accounts(id).to_vec();
+        delete.push(tunnel_password_account(id));
+        Self {
+            id,
+            delete,
+            ..Self::default()
+        }
     }
 
     /// Everything but the leftovers. Returns what the row has to say in `has_password`.

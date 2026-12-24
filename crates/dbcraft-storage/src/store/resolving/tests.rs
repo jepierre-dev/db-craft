@@ -124,8 +124,11 @@ fn a_save_that_ends_halfway_sends_no_password_anywhere() {
         }
 
         // Saving without typing the password forgets the one that nobody knows whose it is.
-        assert!(!store.save_without_vault(&row).unwrap());
-        store.save_connection(&row).unwrap();
+        let read = store.saved_at(row.id).unwrap();
+        let quick = store.save_without_vault(&row, read.as_ref()).unwrap();
+        assert!(quick.is_none());
+        let saved = store.save_connection_over(&row, read.as_ref()).unwrap();
+        assert!(saved.forgot_secrets, "the user is told");
         assert_eq!(store.resolve_saved(&row).unwrap().password, None);
         edited.password = Some("tercera".into());
         store.save_connection(&edited).unwrap();

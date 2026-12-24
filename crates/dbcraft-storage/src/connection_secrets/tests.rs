@@ -45,7 +45,13 @@ fn direct() -> ConnectionConfig {
 fn the_vault_is_only_needed_for_secrets_that_change() {
     let store = AppStore::open_in_memory().unwrap();
     let mut config = direct();
-    let saved = |c: &ConnectionConfig| store.save_without_vault(c).unwrap();
+    let saved = |c: &ConnectionConfig| {
+        let read = store.saved_at(c.id).unwrap();
+        store
+            .save_without_vault(c, read.as_ref())
+            .unwrap()
+            .is_some()
+    };
     assert!(saved(&config));
     config.name = "otro nombre".to_string();
     assert!(saved(&config));
@@ -88,7 +94,7 @@ fn a_password_in_the_url_is_a_password_that_changes() {
     let store = AppStore::open_in_memory().unwrap();
     let mut config = direct();
     config.url = Some("postgres://ana:s3cret@db/app".to_string());
-    assert!(!store.save_without_vault(&config).unwrap());
+    assert!(store.save_without_vault(&config, None).unwrap().is_none());
     assert!(store.list_connections().unwrap().is_empty());
     store.save_connection(&config).unwrap();
     let saved = store.list_connections().unwrap().remove(0);
@@ -130,7 +136,7 @@ fn deleting_empties_every_account() {
     for account in &accounts {
         secrets.set_secret(account, "clave").unwrap();
     }
-    SecretChanges::to_delete(id).apply(&secrets).unwrap();
+    SecretChanges::to_delete(id, None).apply(&secrets).unwrap();
     for account in &accounts {
         assert_eq!(secrets.get_secret(account).unwrap(), None, "{account}");
     }

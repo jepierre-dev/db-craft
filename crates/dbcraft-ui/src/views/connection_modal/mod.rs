@@ -107,10 +107,11 @@ fn run(app: &mut DbCraftApp, action: Action) {
     if !app.conn_form.validate() {
         return;
     }
+    if !app.form_is_up_to_date() {
+        return;
+    }
     let config = app.conn_form.to_config();
-    app.save_connection_entry(&config);
-    app.conn_form.close();
-    if matches!(action, Action::SaveAndConnect) {
+    if app.save_form(&config) && matches!(action, Action::SaveAndConnect) {
         app.connect_to_saved(config);
     }
 }
