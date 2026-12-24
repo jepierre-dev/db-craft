@@ -38,7 +38,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
 
 DB Craft is in early development. Every version so far is a pre-release. Update from any earlier version: in all of them a read-only connection could still write, and 0.1.0 does not encrypt PostgreSQL connections. The interface is only in Spanish for now.
 
-| Feature | v0.2.0 | v0.3.1 | Limits today |
+| Feature | v0.2.0 | v0.3.3 | Limits today |
 |---|:---:|:---:|---|
 | PostgreSQL and SQLite connections | ✅ | ✅ | No other engine is planned |
 | Encrypted PostgreSQL connections | ✅ | ✅ | No client certificates or `sslrootcert` |
@@ -89,7 +89,7 @@ shasum -a 256 --check --ignore-missing SHA256SUMS.txt
 
 Both must answer `OK` next to the file name. On Windows, in PowerShell, it must print `True`:
 ```powershell
-$file = "dbcraft-v0.3.1-windows-x86_64.zip"
+$file = "dbcraft-v0.3.3-windows-x86_64.zip"
 $expected = (Select-String -Path SHA256SUMS.txt -SimpleMatch $file).Line.Split(" ")[0]
 (Get-FileHash $file -Algorithm SHA256).Hash -eq $expected
 ```

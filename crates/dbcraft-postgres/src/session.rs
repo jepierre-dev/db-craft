@@ -15,8 +15,9 @@ use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{CancelToken, Client, Statement};
+use tokio_postgres::{Client, Statement};
 
+use crate::cancelling::PostgresCancelHandle;
 use crate::cursor::{self, can_use_cursor, ReadError, SharedCursor};
 use crate::driver::map_pg_err;
 use crate::introspection;
@@ -27,28 +28,6 @@ use crate::schema_reader;
 use crate::schema_version;
 use crate::type_mapper::push_pg_row;
 
-pub(crate) struct PostgresCancelHandle {
-    token: CancelToken,
-    /// Cancelling opens another connection, which must go the same way as the first one.
-    route: Route,
-}
-
-impl PostgresCancelHandle {
-    pub(crate) fn new(client: &Client, route: Route) -> Self {
-        Self {
-            token: client.cancel_token(),
-            route,
-        }
-    }
-}
-
-#[async_trait]
-impl CancelHandle for PostgresCancelHandle {
-    async fn cancel(&self) -> Result<(), DbError> {
-        self.route.cancel(&self.token).await
-    }
-}
-
 pub struct PostgresSession {
     client: Arc<Client>,
     /// The read left open by the last query.
@@ -58,7 +37,7 @@ pub struct PostgresSession {
     tx_state: TxState,
     read_only: bool,
     migration_guard: MigrationGuard,
-    cancel_handle: Arc<dyn CancelHandle>,
+    cancel_handle: Arc<PostgresCancelHandle>,
 }
 
 impl PostgresSession {
@@ -73,7 +52,7 @@ impl PostgresSession {
         let cancel_handle = Arc::new(PostgresCancelHandle::new(&client, route));
         Self {
             client: Arc::new(client),
-            cursor: SharedCursor::default(),
+            cursor: SharedCursor::new(PostgresCancelHandle::clone(&cancel_handle)),
             conn_task,
             server_info,
             tx_state: TxState::Idle,
@@ -126,9 +105,24 @@ impl PostgresSession {
     async fn end_own(&self, scope: Scope, succeeded: bool) -> Result<(), tokio_postgres::Error> {
         match (scope, succeeded) {
             // What it leaves in the session, such as a `SET`, has to stay.
-            (Scope::Own, true) => self.client.batch_execute("COMMIT").await,
-            (Scope::Own | Scope::Opened, false) => self.client.batch_execute("ROLLBACK").await,
+            (Scope::Own, true) => self.cancel_handle.commit_own(&self.client).await,
+            (Scope::Own | Scope::Opened, false) => self.undo("ROLLBACK").await,
             _ => Ok(()),
+        }
+    }
+
+    /// Nothing that was meant for the statement may stop what undoes it.
+    async fn undo(&self, sql: &str) -> Result<(), tokio_postgres::Error> {
+        self.cancel_handle.undisturbed(&self.client, sql).await
+    }
+
+    /// For what leaves the end of its own transaction to the library, where a second request to
+    /// cancel could have stopped it.
+    async fn make_sure_it_was_undone(&self) {
+        let quiet = self.cancel_handle.quiet().await;
+        if quiet.after_any() && self.tx_state == TxState::Idle {
+            // Without a transaction it is only a warning.
+            let _ = self.client.batch_execute("ROLLBACK").await;
         }
     }
 
@@ -203,7 +197,7 @@ impl PostgresSession {
     /// there is no transaction left; if it was before trying, as with a syntax error, it goes on
     /// and is failed. Only the server knows, and it refuses any query in the second case.
     async fn state_after_rejecting_the_end(&self) -> TxState {
-        match self.client.batch_execute("SELECT 1").await {
+        match self.undo("SELECT 1").await {
             Err(err) if err.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) => {
                 TxState::FailedTransaction
             }
@@ -211,12 +205,46 @@ impl PostgresSession {
         }
     }
 
-    /// Ends the open read, if any, so what comes next runs exactly as without it.
-    async fn finish_read(&self) {
+    /// Ends the open read, if any, so what comes next runs exactly as without it. It is the first
+    /// thing that every operation does, so it also waits for what was asked to the previous one.
+    async fn finish_read(&mut self) -> Result<(), DbError> {
+        self.begin().await?;
+        self.close_read().await;
+        match self.cancel_handle.was_held() {
+            true => Err(DbError::Cancelled),
+            false => Ok(()),
+        }
+    }
+
+    async fn close_read(&self) {
         if let Some(cursor) = self.cursor.lock().await.take() {
             // If the server had already closed the session, the next statement will say so.
-            let _ = cursor::close(&self.client, cursor).await;
+            let _ = cursor::close(&self.client, &self.cancel_handle, cursor).await;
         }
+    }
+
+    /// Fails, and gives the session up, if an earlier request to cancel may still stop what comes
+    /// next.
+    async fn begin(&mut self) -> Result<(), DbError> {
+        if self.cancel_handle.begin().await {
+            return Ok(());
+        }
+        // The server undoes what was open when it notices.
+        self.conn_task.abort();
+        let had_transaction = self.tx_state != TxState::Idle;
+        self.tx_state = TxState::Idle;
+        let lost = match had_transaction {
+            true => {
+                " Había una transacción abierta y se perdió: se deshizo todo lo que no estaba \
+                 confirmado."
+            }
+            false => "",
+        };
+        Err(DbError::Connection(format!(
+            "no se supo si una petición de cancelar llegó al servidor, y podría detener lo \
+             siguiente. Por eso se cerró esta sesión y esto no se ha ejecutado.{lost} Al volver a \
+             intentarlo se abrirá otra"
+        )))
     }
 
     fn explain(&mut self, err: ReadError) -> DbError {
@@ -247,7 +275,7 @@ impl Drop for PostgresSession {
     /// and the locks of the read, until it ran out.
     fn drop(&mut self) {
         // If it is taken, the timer is already ending the read.
-        if let Ok(mut slot) = self.cursor.try_lock() {
+        if let Some(mut slot) = self.cursor.try_lock() {
             slot.take();
         }
     }
@@ -341,41 +369,45 @@ impl DatabaseSession for PostgresSession {
     }
 
     fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
-        Arc::clone(&self.cancel_handle)
+        Arc::clone(&self.cancel_handle) as Arc<dyn CancelHandle>
     }
 
     async fn list_children(
         &mut self,
         parent: Option<&ObjectPath>,
     ) -> Result<Vec<MetadataNode>, DbError> {
-        self.finish_read().await;
+        self.finish_read().await?;
         introspection::list_children(&self.client, self.tx_state, parent).await
     }
 
     async fn table_details(&mut self, path: &ObjectPath) -> Result<TableDetails, DbError> {
-        self.finish_read().await;
+        self.finish_read().await?;
         introspection::table_details(&self.client, self.tx_state, path).await
     }
 
     async fn read_schema(&mut self) -> Result<SchemaModel, DbError> {
         let tx_state = self.tx_state;
         // It uses savepoints with the same name as this read, whose cursor has to be gone.
-        self.finish_read().await;
+        self.finish_read().await?;
         let client = wait_for_client(&mut self.client).await?;
-        Ok(schema_reader::read_schema(client, tx_state).await?)
+        let result = schema_reader::read_schema(client, tx_state).await;
+        if result.is_err() {
+            self.make_sure_it_was_undone().await;
+        }
+        Ok(result?)
     }
 
     async fn schema_version(&mut self) -> Result<Option<String>, DbError> {
         if self.tx_state != TxState::Idle {
             return Ok(None);
         }
-        self.finish_read().await;
+        self.finish_read().await?;
         let version = schema_version::schema_version(&self.client).await;
         version.map(Some).map_err(map_pg_err)
     }
 
     async fn search_path(&mut self) -> Result<Vec<String>, DbError> {
-        self.finish_read().await;
+        self.finish_read().await?;
         // Only the ones that exist, and without `pg_catalog`, which is always there.
         let path = "SELECT pg_catalog.current_schemas(false)::text[]";
         let row = self.client.query_one(path, &[]).await.map_err(map_pg_err)?;
@@ -387,10 +419,15 @@ impl DatabaseSession for PostgresSession {
         request: &MigrationRequest,
     ) -> Result<MigrationReport, MigrationError> {
         self.migration_guard.authorize(request, self.tx_state)?;
-        self.finish_read().await;
+        let ready = self.finish_read().await;
+        ready.map_err(|e| MigrationError::Rejected(e.to_string()))?;
         let client = wait_for_client(&mut self.client).await;
         let client = client.map_err(|e| MigrationError::Rejected(e.to_string()))?;
-        migrator::apply(client, &self.migration_guard, request).await
+        let result = migrator::apply(client, &self.migration_guard, request).await;
+        if result.is_err() {
+            self.make_sure_it_was_undone().await;
+        }
+        result
     }
 
     async fn execute(
@@ -404,7 +441,7 @@ impl DatabaseSession for PostgresSession {
             ));
         }
 
-        self.finish_read().await;
+        self.finish_read().await?;
         let start = Instant::now();
         let result = self.run(sql, &options).await;
         let elapsed_ms = start.elapsed().as_millis();
@@ -444,6 +481,7 @@ impl DatabaseSession for PostgresSession {
     }
 
     async fn fetch_more(&mut self, id: u64, max_rows: usize) -> Result<RowPage, DbError> {
+        self.begin().await?;
         let cursor = {
             let mut slot = self.cursor.lock().await;
             slot.take_if(|c| c.read.id == id)
@@ -462,7 +500,10 @@ impl DatabaseSession for PostgresSession {
     }
 
     async fn end_read(&mut self) -> Result<(), DbError> {
-        self.finish_read().await;
+        // If the session has to be given up, whoever uses it next is told, not this.
+        if self.cancel_handle.begin().await {
+            self.close_read().await;
+        }
         Ok(())
     }
 

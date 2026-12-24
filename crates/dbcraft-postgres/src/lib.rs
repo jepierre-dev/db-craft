@@ -1,6 +1,8 @@
 mod approved_write;
+mod cancelling;
 mod catalog_race;
 mod cursor;
+mod direct;
 mod doubt;
 mod driver;
 mod guarded;

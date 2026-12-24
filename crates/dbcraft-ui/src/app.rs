@@ -67,6 +67,8 @@ mod vault_flow_tests;
 mod window;
 #[cfg(test)]
 mod write_dialog_tests;
+#[cfg(test)]
+mod write_reading_tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;

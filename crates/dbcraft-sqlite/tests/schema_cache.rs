@@ -137,7 +137,7 @@ async fn whoever_reads_never_waits_for_a_refresh() {
 
     // Abandoned halfway, it does not block the next one.
     {
-        let mut abandoned = Box::pin(cache.refresh(a.as_mut()));
+        let mut abandoned = std::pin::pin!(cache.refresh(a.as_mut()));
         let waker = std::task::Waker::noop();
         let mut context = std::task::Context::from_waker(waker);
         let _ = abandoned.as_mut().poll(&mut context);

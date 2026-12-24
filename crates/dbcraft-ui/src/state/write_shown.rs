@@ -6,9 +6,10 @@ use std::ops::Range;
 use dbcraft_core::services::sql_lexer::Token;
 use dbcraft_core::{
     redact_sql_secrets, tokenize_for, visible_line, visible_sql, EngineKind, MarkCounts,
-    StatementRisk, TokenKind, VisibleText, WriteKind, WriteTarget, DEFAULT_SSH_PORT,
+    StatementRisk, TokenKind, VisibleText, WriteKind,
 };
 
+use crate::state::write_place::place;
 use crate::state::write_review::WriteProposal;
 use crate::theme::sql_highlight::is_keyword;
 
@@ -58,6 +59,21 @@ impl ShownText {
         }
         out.push("»", Style::Plain);
         out
+    }
+
+    /// The pieces of a part of it, without looking at the rest.
+    pub fn part(&self, part: Range<usize>) -> impl Iterator<Item = (&str, Style)> {
+        let first = self
+            .spans
+            .partition_point(|(span, _)| span.end <= part.start);
+        let spans = self.spans[first..].iter();
+        spans
+            .take_while(move |(span, _)| span.start < part.end)
+            .map(move |(span, style)| {
+                let piece = span.start.max(part.start)..span.end.min(part.end);
+                (&self.text[piece], *style)
+            })
+            .filter(|(piece, _)| !piece.is_empty())
     }
 
     /// `styled` receives each piece without marks, with its place in the original.
@@ -148,12 +164,14 @@ pub fn shown_message(text: &str, mut can_draw: impl FnMut(char) -> bool) -> Show
 /// Everything in the dialog that somebody else wrote.
 pub struct ShownProposal {
     pub connection: ShownText,
-    pub database: ShownText,
+    /// Where the change would be made, each fact with its name.
+    pub place: Vec<(&'static str, ShownText)>,
     pub environment: ShownText,
     /// `None` if the agent did not say.
     pub client: Option<ShownText>,
     pub reason: Option<ShownText>,
     pub sql: ShownText,
+    pub sql_lines: usize,
     pub warnings: Vec<String>,
 }
 
@@ -163,17 +181,19 @@ impl ShownProposal {
         let target = proposal.target();
         let mut line = |text: &str| shown_line(text, &mut can_draw);
         let connection = line(&target.name);
-        let database = line(&place(target));
+        let place = place(target).into_iter();
+        let place: Vec<_> = place.map(|(name, text)| (name, line(&text))).collect();
         let environment = line(target.environment.as_deref().unwrap_or("sin marcar"));
-        let client = proposal.client().map(&mut line);
+        let client = proposal.client().map(&mut line).map(ShownText::quoted);
         let reason = proposal.reason().map(line).map(ShownText::quoted);
         let sql = shown_sql(proposal.sql(), target.engine, can_draw);
 
         let mut counts = MarkCounts::default();
         let others = [&client, &reason].into_iter().flatten();
-        for shown in [&connection, &database, &environment, &sql]
+        for shown in [&connection, &environment, &sql]
             .into_iter()
             .chain(others)
+            .chain(place.iter().map(|(_, text)| text))
         {
             counts.hidden += shown.counts.hidden;
             counts.undrawable += shown.counts.undrawable;
@@ -181,39 +201,15 @@ impl ShownProposal {
         }
         Self {
             connection,
-            database,
+            place,
             environment,
             client,
             reason,
+            sql_lines: sql.text.matches('\n').count() + 1,
             sql,
             warnings: warnings(proposal, counts),
         }
     }
-}
-
-/// Where the change would be made, with everything that tells one place from another.
-fn place(target: &WriteTarget) -> String {
-    if target.engine == EngineKind::Sqlite {
-        return target.database.clone();
-    }
-    let url = target.url.as_deref().map(str::trim);
-    let mut text = match url.filter(|url| !url.is_empty()) {
-        Some(url) => url.to_string(),
-        None => {
-            let host = target.host.as_deref().unwrap_or("localhost");
-            let port = target.port.map_or(String::new(), |port| format!(":{port}"));
-            let user = target.username.as_deref().unwrap_or_default();
-            format!("{} en {host}{port}, usuario «{user}»", target.database)
-        }
-    };
-    if let Some(ssh) = &target.ssh {
-        text.push_str(", por SSH con ");
-        text.push_str(&ssh.host);
-        if ssh.port != DEFAULT_SSH_PORT {
-            text.push_str(&format!(":{}", ssh.port));
-        }
-    }
-    text
 }
 
 fn warnings(proposal: &WriteProposal, counts: MarkCounts) -> Vec<String> {
@@ -248,8 +244,8 @@ fn warnings(proposal: &WriteProposal, counts: MarkCounts) -> Vec<String> {
     ));
     out.extend(marked(
         counts.foreign,
-        "carácter de otro alfabeto en el código, marcado en rojo: puede parecer otro.",
-        "caracteres de otro alfabeto en el código, marcados en rojo: pueden parecer otros.",
+        "carácter que puede pasar por otro, marcado en rojo.",
+        "caracteres que pueden pasar por otros, marcados en rojo.",
     ));
     if redact_sql_secrets(proposal.sql()) != **proposal.sql() {
         let text = "El SQL lleva una contraseña o una clave. El agente y su proveedor ya la \
@@ -341,6 +337,28 @@ mod tests {
     }
 
     #[test]
+    fn a_part_has_the_same_pieces_as_the_whole() {
+        let shown = shown_sql(
+            "DELETE FROM ñu -- á\nWHERE a = 'é'",
+            EngineKind::Sqlite,
+            |_| true,
+        );
+        let whole: String = shown.part(0..shown.text.len()).map(|(t, _)| t).collect();
+        assert_eq!(whole, shown.text);
+        let from = shown.text.find("ROM").unwrap();
+        let to = shown.text.find('\n').unwrap();
+        let part: Vec<_> = shown.part(from..to).collect();
+        let expected = [
+            ("ROM", Style::Keyword),
+            (" ", Style::Comment),
+            ("ñu", Style::Plain),
+            (" -- á", Style::Comment),
+        ];
+        assert_eq!(part, expected);
+        assert_eq!(shown.part(to..to).count(), 0);
+    }
+
+    #[test]
     fn each_kind_of_word_has_its_style() {
         let found = styles("UPDATE t SET \"a\" = 'x' + 12", EngineKind::Postgres);
         let expected = [
@@ -403,7 +421,7 @@ mod tests {
                  claves foráneas.",
                 "Sentencia 4: eliminar una columna borra sus datos en todas las filas.",
                 "Hay 2 caracteres invisibles, marcados en rojo.",
-                "Hay 1 carácter de otro alfabeto en el código, marcado en rojo: puede parecer otro.",
+                "Hay 1 carácter que puede pasar por otro, marcado en rojo.",
             ]
         );
     }
@@ -455,10 +473,6 @@ mod tests {
     fn an_ordinary_change_gets_no_warning_and_no_promise() {
         let shown = ShownProposal::new(&proposal(Sample::default()), |_| true);
         assert!(shown.warnings.is_empty());
-        assert_eq!(
-            shown.database.text,
-            "app en db.interna:5432, usuario «ana», por SSH con bastion"
-        );
     }
 
     #[test]

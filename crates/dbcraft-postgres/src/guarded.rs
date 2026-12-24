@@ -18,9 +18,9 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Row, Statement, Transaction};
 
+use crate::cancelling::PostgresCancelHandle;
 use crate::driver::{connect_client, map_pg_err, PostgresDriver};
 use crate::guarded_values::{bounded_columns, read_cell};
-use crate::session::PostgresCancelHandle;
 
 /// Waiting for the lock of a migration would hold a connection for nothing.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(3);

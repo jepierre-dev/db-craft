@@ -446,3 +446,50 @@ async fn it_only_opens_what_agents_may_change() {
     assert!(!error.contains("missing"), "{error}");
     assert_eq!(std::fs::read_dir(&shop.0).unwrap().count(), 1);
 }
+
+/// Whatever the moment, what is said is what happened, and what comes after is left alone.
+#[tokio::test]
+async fn cancelling_at_the_very_end_never_lies() {
+    let shop = Shop::new();
+    let count = || {
+        let sql = "SELECT count(*) - 3 FROM p";
+        let found = shop.other().query_row(sql, [], |row| row.get::<_, i64>(0));
+        found.unwrap()
+    };
+    let limits = WriteLimits {
+        max_rows: Some(1_000),
+        ..LIMITS
+    };
+    let sql = "INSERT INTO p (a) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n \
+               WHERE i < 1000) SELECT 'new' FROM n";
+    let begin = Instant::now();
+    shop.write_with(sql, limits).await.unwrap();
+    let usual = begin.elapsed().max(Duration::from_millis(2));
+    let (mut saved, mut cancelled) = (1, 0);
+    for i in 0..200 {
+        let writer = shop.writer().await;
+        let cancel = writer.cancel_handle();
+        let writing = tokio::spawn(writer.write(approve(sql, limits), Arc::new(Yes)));
+        let begin = Instant::now();
+        // It sleeps for longer than asked for: another thread has to look at the clock.
+        let wait = usual * (i % 40) / 20;
+        let late = tokio::task::spawn_blocking(move || {
+            while begin.elapsed() < wait {
+                std::hint::spin_loop();
+            }
+        });
+        late.await.unwrap();
+        cancel.cancel().await.unwrap();
+        match writing.await.unwrap() {
+            Ok(_) => saved += 1,
+            outcome => {
+                assert!(matches!(undone(outcome).1, DbError::Cancelled), "{i}");
+                cancelled += 1;
+            }
+        }
+        // It has ended: there is nothing left to stop.
+        cancel.cancel().await.unwrap();
+        assert_eq!(count(), saved * 1_000, "{i}");
+    }
+    assert!(saved > 1 && cancelled > 0, "{saved} {cancelled}");
+}

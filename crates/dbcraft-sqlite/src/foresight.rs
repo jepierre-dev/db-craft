@@ -10,11 +10,13 @@ use dbcraft_core::{
 };
 use rusqlite::{Connection, Error, OpenFlags};
 
-use crate::approved_write::{authorize, harden, Hook, NO_AUTHORIZER, PROGRESS_STEP};
+use crate::approved_write::{authorize, harden, Hook, NO_AUTHORIZER};
 use crate::side_effects::{has_rows, is_empty, of_deleting, replaces_by_itself, target, Verb};
 
 /// The user is waiting for the question.
 const TIME: Duration = Duration::from_secs(2);
+/// SQLite instructions between two checks of the clock, on this file's own copies.
+const PROGRESS_STEP: i32 = 1_000;
 
 pub(crate) async fn foresee(
     config: &ConnectionConfig,

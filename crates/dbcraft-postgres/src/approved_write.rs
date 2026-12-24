@@ -1,6 +1,9 @@
 //! Runs a change that the user has approved, on a connection used only for it. The review of the
 //! text is repeated here, but what counts is PostgreSQL: each statement is prepared, which admits
 //! only one, and the transaction has to be the same from beginning to end.
+//!
+//! A request to cancel stops whatever the server finds when it gets there, so only the writer sends
+//! them, and never anything else until they have arrived. After the `COMMIT` it sends none.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,12 +23,12 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Error};
 
+use crate::cancelling::PostgresCancelHandle;
 use crate::cursor::ReadError;
 use crate::doubt::may_be_done;
 use crate::driver::{connect_client, map_pg_err};
 use crate::preamble::{self, NotPrepared, Scope};
 use crate::row_tally::Tally;
-use crate::session::PostgresCancelHandle;
 
 /// Without it, closing the connection undoes everything as well, only later.
 const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -35,7 +38,7 @@ const COMMIT_TIMEOUT: Duration = Duration::from_secs(30);
 struct PostgresWriter {
     client: Client,
     server: Server,
-    cancel: Arc<Canceller>,
+    stop: Arc<Stop>,
 }
 
 /// The server does not notice that nobody listens until it ends the statement, so whoever leaves
@@ -56,17 +59,36 @@ impl Drop for Server {
     }
 }
 
-/// The server forgets what arrives between two statements, so there is a mark as well.
-struct Canceller {
-    server: Arc<PostgresCancelHandle>,
-    is_requested: watch::Sender<bool>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    NotYet,
+    ToStop,
+    /// It has ended, well or not, and what is left has to be let alone.
+    TooLate,
+}
+
+/// Whoever cancels only leaves a mark. The writer sees it at once and tells the server, once it
+/// has stopped sending anything else.
+struct Stop(watch::Sender<Asked>);
+
+impl Stop {
+    /// Asking has no effect from here on. Tells whether somebody had.
+    fn close(&self) -> bool {
+        self.0.send_replace(Asked::TooLate) == Asked::ToStop
+    }
 }
 
 #[async_trait]
-impl CancelHandle for Canceller {
+impl CancelHandle for Stop {
     async fn cancel(&self) -> Result<(), DbError> {
-        self.is_requested.send_replace(true);
-        self.server.cancel().await
+        self.0.send_if_modified(|asked| {
+            let is_first = *asked == Asked::NotYet;
+            if is_first {
+                *asked = Asked::ToStop;
+            }
+            is_first
+        });
+        Ok(())
     }
 }
 
@@ -78,25 +100,22 @@ pub(crate) async fn open_writer(
         return Err(DbError::Blocked(refusal.to_string()));
     }
     let (client, conn_task, _, route) = connect_client(config, tunnel).await?;
-    let server = Arc::new(PostgresCancelHandle::new(&client, route));
+    let cancel = Arc::new(PostgresCancelHandle::new(&client, route));
     Ok(Box::new(PostgresWriter {
         client,
         server: Server {
             conn_task,
-            cancel: Arc::clone(&server),
+            cancel,
             is_working: false,
         },
-        cancel: Arc::new(Canceller {
-            server,
-            is_requested: watch::Sender::new(false),
-        }),
+        stop: Arc::new(Stop(watch::Sender::new(Asked::NotYet))),
     }))
 }
 
 #[async_trait]
 impl WriteSession for PostgresWriter {
     fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
-        Arc::clone(&self.cancel) as Arc<dyn CancelHandle>
+        Arc::clone(&self.stop) as Arc<dyn CancelHandle>
     }
 
     async fn write(
@@ -107,10 +126,10 @@ impl WriteSession for PostgresWriter {
         let Self {
             client,
             mut server,
-            cancel,
+            stop,
         } = *self;
         let kinds = review(&change)?;
-        let mut cancelled = cancel.is_requested.subscribe();
+        let mut cancelled = stop.0.subscribe();
         let total = change.limits().total_timeout;
 
         server.is_working = true;
@@ -121,35 +140,35 @@ impl WriteSession for PostgresWriter {
             tokio::select! {
                 // First, so that nothing goes on once it is cancelled.
                 biased;
-                _ = cancelled.wait_for(|is_requested| *is_requested) => None,
+                _ = cancelled.wait_for(|asked| *asked == Asked::ToStop) => None,
                 result = timeout(total, prepare) => Some(result),
             }
         };
+        let is_cancelled = stop.close();
         let (error, is_running) = match result {
-            Some(Ok(Ok(report))) => {
+            Some(Ok(Ok(report))) if !is_cancelled => {
                 server.is_working = false;
                 return commit(&client).await.map(|()| report);
             }
             // What got out of the transaction is not undone by cancelling.
             Some(Ok(Err(error @ WriteError::Unknown(_)))) => (error, false),
-            // The server may say that it was cancelled before the mark is seen here.
-            Some(Ok(Err(error))) if !*cancel.is_requested.borrow() => (error, false),
-            Some(Err(_)) => (undone(at, too_long()), true),
+            Some(Ok(Err(error))) if !is_cancelled => (error, false),
+            Some(Ok(_)) => (undone(at, DbError::Cancelled), false),
+            Some(Err(_)) if !is_cancelled => (undone(at, too_long()), true),
             _ => (undone(at, DbError::Cancelled), true),
         };
+        // The `COMMIT` has not been sent, so nothing is saved whatever happens here. If it is not
+        // known that the request has arrived, closing the connection is what undoes it.
         let undo = async {
-            if is_running {
-                let _ = server.cancel.cancel().await;
-            }
-            client.batch_execute("ROLLBACK").await
+            let has_arrived = !is_running || server.cancel.cancel_and_settle().await;
+            has_arrived && server.cancel.undisturbed(&client, "ROLLBACK").await.is_ok()
         };
-        let result = timeout(ROLLBACK_TIMEOUT, undo).await;
-        server.is_working = !matches!(result, Ok(Ok(())));
+        server.is_working = !timeout(ROLLBACK_TIMEOUT, undo).await.unwrap_or(false);
         Err(error)
     }
 }
 
-/// From here on there is no way back.
+/// From here on there is no way back, and nobody can cancel it either.
 async fn commit(client: &Client) -> Result<(), WriteError> {
     match timeout(COMMIT_TIMEOUT, client.batch_execute("COMMIT")).await {
         Ok(Ok(())) => Ok(()),

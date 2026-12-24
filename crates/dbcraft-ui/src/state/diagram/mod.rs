@@ -63,8 +63,10 @@ pub struct DiagramState {
     pub view: DiagramView,
     /// The read of the database being waited for. An answer to any other is late.
     pub reading: Option<u64>,
-    /// Why there is no drawing.
+    /// Why the last read failed. The drawing, if there is one, is of the one before.
     pub error: Option<String>,
+    /// Why what was read could not be arranged.
+    pub layout_error: Option<String>,
     pub source: Option<Arc<DiagramSource>>,
     /// The database of the drawing, without any change of the user, and when it was like that.
     pub known: Option<Arc<SchemaModel>>,
@@ -146,6 +148,7 @@ impl DiagramState {
             view,
             reading: None,
             error: None,
+            layout_error: None,
             source: None,
             known: None,
             read_at: None,
@@ -314,12 +317,12 @@ impl DiagramState {
         };
         let tables = self.view_tables();
         self.left_out = LeftOut::of(&source, &self.view, &tables);
-        self.error = None;
+        self.layout_error = None;
         self.drag = None;
         self.moved = None;
         match arrange::spawn(source, tables, start, self.wake.clone()) {
             Ok(receiver) => self.pending = Some(receiver),
-            Err(err) => self.error = Some(format!("No se pudo ordenar el diagrama: {err}")),
+            Err(err) => self.layout_error = Some(format!("No se pudo ordenar el diagrama: {err}")),
         }
     }
 
@@ -332,7 +335,7 @@ impl DiagramState {
             Ok(arranged) => self.show(arranged),
             Err(TryRecvError::Disconnected) => {
                 self.scene = None;
-                self.error = Some("No se pudo ordenar el diagrama.".to_string());
+                self.layout_error = Some("No se pudo ordenar el diagrama.".to_string());
             }
             Err(TryRecvError::Empty) => return,
         }

@@ -116,7 +116,7 @@ async fn cancelling_takes_the_same_tunnel_with_the_same_verified_tls() {
     let token = client.cancel_token();
     let cancelling = async {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        route.cancel(&token).await.unwrap();
+        route.cancel(&token, &mut false).await.unwrap();
     };
     let both = async { tokio::join!(client.simple_query("SELECT 1"), cancelling) };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), both)

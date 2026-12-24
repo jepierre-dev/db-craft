@@ -346,3 +346,32 @@ fn the_minimap_is_only_offered_when_there_is_one_to_show() {
     window.frame(Vec::new());
     assert_eq!(press(&mut window, "Mostrar minimapa"), 0);
 }
+
+#[test]
+fn a_refresh_that_fails_is_said_over_the_old_drawing() {
+    let mut window = Window::new(sample::workshop(), vec2(1100.0, 700.0));
+    let says = |window: &mut Window, wanted: &str| {
+        let output = window.frame(Vec::new());
+        output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(text) => text.galley.text().contains(wanted),
+            _ => false,
+        })
+    };
+    let config = dbcraft_core::ConnectionConfig::sqlite_memory("x");
+    window.diagram.connection = Some(config);
+    window.diagram.read_at = Some(Instant::now());
+    assert!(says(&mut window, "Leído"));
+    window.diagram.error = Some("se cayó".to_string());
+    for _ in 0..600 {
+        window.frame(Vec::new());
+    }
+    assert!(says(&mut window, "No se pudo actualizar: esto se leyó"));
+    assert!(says(&mut window, "Actualizar"));
+    assert!(window.diagram.scene.is_some());
+
+    // That it cannot be arranged is something else.
+    window.diagram.error = None;
+    window.diagram.layout_error = Some("sin hilos".to_string());
+    assert!(says(&mut window, "No se pudo ordenar el diagrama"));
+    assert!(!says(&mut window, "No se pudo actualizar"));
+}

@@ -15,6 +15,8 @@ use dbcraft_core::{
 use dbcraft_storage::{ProposalContent, PROPOSAL_LIFETIME};
 use uuid::Uuid;
 
+use crate::state::write_reading::{CodeRows, Page, Reading};
+use crate::state::write_repeats::{is_same_change, Approvals, Repeats};
 use crate::state::write_shown::ShownProposal;
 
 pub const EXPIRED: &str =
@@ -194,8 +196,17 @@ pub struct WriteDialog {
     pub step: u32,
     /// When it appeared. A click already on its way must not decide anything.
     pub shown_at: f64,
-    /// The end of the SQL has been on screen.
-    pub read_to_end: bool,
+    /// When the button of the mouse last went down.
+    pub pressed_at: f64,
+    /// The window had the keyboard in the last frame.
+    pub had_focus: bool,
+    /// Which lines have been on screen, and on which page: another one starts over.
+    pub reading: Reading,
+    pub page: Option<Page>,
+    pub rows: CodeRows,
+    /// The user wants to see the first line that is missing.
+    pub goes_to_unseen: bool,
+    pub repeats: Repeats,
     /// Prepared once by whoever paints it, who knows the font.
     pub shown: Option<Box<ShownProposal>>,
 }
@@ -220,6 +231,7 @@ pub struct AgentWrites {
     waiting: VecDeque<WriteProposal>,
     pub dialog: Option<WriteDialog>,
     decisions: Vec<WriteDecision>,
+    approvals: Approvals,
     opened: u64,
     calls_for_attention: bool,
 }
@@ -229,12 +241,14 @@ impl AgentWrites {
     pub fn receive(&mut self, proposal: WriteProposal) {
         self.waiting.push_back(proposal);
         self.calls_for_attention = true;
+        self.look_for_repeats();
     }
 
     /// It can no longer be approved. If the user is reading it, the dialog says why.
     pub fn withdraw(&mut self, id: Uuid, why: &str) {
         self.waiting.retain(|proposal| proposal.id != id);
         self.make_stale(|proposal| proposal.id == id, why);
+        self.look_for_repeats();
     }
 
     pub fn take_decisions(&mut self) -> Vec<WriteDecision> {
@@ -242,6 +256,7 @@ impl AgentWrites {
     }
 
     pub fn finish(&mut self, id: Uuid, end: WriteEnd) {
+        self.approvals.finish(id, &end);
         let Some(dialog) = &mut self.dialog else {
             return;
         };
@@ -270,8 +285,20 @@ impl AgentWrites {
     }
 
     pub fn forget_expired(&mut self) {
+        let before = self.waiting.len();
         self.waiting.retain(|proposal| !proposal.is_expired());
         self.make_stale(WriteProposal::is_expired, EXPIRED);
+        if self.waiting.len() != before {
+            self.look_for_repeats();
+        }
+    }
+
+    fn look_for_repeats(&mut self) {
+        if let Some(dialog) = &mut self.dialog {
+            if let Stage::Asking(proposal) = &dialog.stage {
+                dialog.repeats = Repeats::of(proposal, self.waiting.iter(), &self.approvals);
+            }
+        }
     }
 
     fn make_stale(&mut self, is_it: impl FnOnce(&WriteProposal) -> bool, why: &str) {
@@ -299,9 +326,16 @@ impl AgentWrites {
                 number: self.opened,
                 step: 0,
                 shown_at: 0.0,
-                read_to_end: false,
+                pressed_at: 0.0,
+                had_focus: true,
+                reading: Reading::default(),
+                page: None,
+                rows: CodeRows::default(),
+                goes_to_unseen: false,
+                repeats: Repeats::default(),
                 shown: None,
             });
+            self.look_for_repeats();
         }
     }
 
@@ -323,13 +357,13 @@ impl AgentWrites {
         }
     }
 
-    /// The click of the user. Only what is on screen, read to the end and still waiting.
+    /// The click of the user. Only what is on screen, seen line by line and still waiting.
     pub fn approve(&mut self) {
         self.forget_expired();
         let Some(dialog) = &mut self.dialog else {
             return;
         };
-        if !dialog.read_to_end {
+        if !dialog.reading.is_complete() {
             return;
         }
         let mut approved = None;
@@ -341,6 +375,7 @@ impl AgentWrites {
                         change: ChangeSummary::of(&proposal),
                         stopping: false,
                     };
+                    self.approvals.add(&proposal);
                     approved = Some(proposal);
                     running
                 }
@@ -359,6 +394,9 @@ impl AgentWrites {
             id: proposal.id,
             withdraw_permission,
         });
+        // The answer is for the change, however many times it was proposed.
+        self.waiting
+            .retain(|other| !is_same_change(other, proposal));
         self.dialog = None;
     }
 
@@ -386,6 +424,8 @@ pub mod samples {
         pub client: Option<&'static str>,
         pub reason: Option<&'static str>,
         pub lifetime: Duration,
+        /// Another one each time if it is not said.
+        pub connection: Option<Uuid>,
     }
 
     impl Default for Sample {
@@ -396,6 +436,7 @@ pub mod samples {
                 client: Some("claude-code 2.1"),
                 reason: Some("Corregir los pedidos duplicados"),
                 lifetime: PROPOSAL_LIFETIME,
+                connection: None,
             }
         }
     }
@@ -414,7 +455,10 @@ pub mod samples {
     }
 
     pub fn try_proposal(sample: Sample) -> Result<WriteProposal, String> {
-        let target = target();
+        let mut target = target();
+        if let Some(id) = sample.connection {
+            target.connection_id = id;
+        }
         let content = ProposalContent {
             connection_id: target.connection_id,
             sql: sample.sql.to_string(),
@@ -453,7 +497,11 @@ mod tests {
     }
 
     fn read(writes: &mut AgentWrites) {
-        writes.dialog.as_mut().unwrap().read_to_end = true;
+        let reading = &mut writes.dialog.as_mut().unwrap().reading;
+        reading.start(0..1);
+        for now in [0.0, 1.0] {
+            reading.look(0..1, now);
+        }
     }
 
     fn stage(writes: &AgentWrites) -> &Stage {
@@ -490,7 +538,7 @@ mod tests {
         assert!(writes.take_decisions().is_empty());
         writes.review();
         assert!(matches!(stage(&writes), Stage::Asking(p) if p.id == ids[0]));
-        assert!(!writes.dialog.as_ref().unwrap().read_to_end);
+        assert!(!writes.dialog.as_ref().unwrap().reading.is_complete());
         writes.reject(true);
         let decisions = writes.take_decisions();
         assert!(

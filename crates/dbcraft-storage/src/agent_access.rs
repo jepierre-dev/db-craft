@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use chrono::Utc;
 use dbcraft_core::{AgentAccess, AgentGrant, ConnectionConfig, WriteTarget};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
 use crate::error::StorageError;
@@ -90,9 +90,7 @@ const TABLES: &str = r#"
 impl AppStore {
     pub(crate) fn init_agent_tables(&self) -> Result<(), StorageError> {
         self.conn.execute_batch(TABLES)?;
-        self.conn
-            .execute_batch(crate::agent_activity::ACTIVITY_TABLE)?;
-        Ok(())
+        crate::agent_activity::init_activity_table(&self.conn)
     }
 
     /// The general switch. While it is off no agent can do anything, whatever each connection says.
@@ -138,6 +136,49 @@ impl AppStore {
         }
         self.store_agent_access(connection_id, level)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// What the user chose where the panel said that the level was `shown`. Another window may have
+    /// changed it since: choosing less never ends in more than there is now, and choosing more
+    /// needs it to be as it was shown. Returns `false`, changing nothing, if it is not.
+    pub fn change_agent_access(
+        &self,
+        connection_id: Uuid,
+        shown: AgentAccess,
+        level: AgentAccess,
+    ) -> Result<bool, StorageError> {
+        if level <= shown {
+            self.lower_agent_access(connection_id, level)?;
+            return Ok(true);
+        }
+        // It takes the write lock first, so nobody can change the level after it is read.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let is_as_shown = self.agent_grant(connection_id)?.level == shown;
+        if is_as_shown {
+            self.store_agent_access(connection_id, level)?;
+            tx.commit()?;
+        }
+        Ok(is_as_shown)
+    }
+
+    /// Leaves the level at `most`, or below it if it already was. One statement: whatever another
+    /// window does at the same time, this never gives anything.
+    pub fn lower_agent_access(
+        &self,
+        connection_id: Uuid,
+        most: AgentAccess,
+    ) -> Result<(), StorageError> {
+        let above = AgentAccess::ALL.into_iter().filter(|level| *level > most);
+        let above: Vec<_> = above.map(|level| format!("'{}'", level.as_str())).collect();
+        let sql = format!(
+            "UPDATE agent_access SET level = ?2, production_read_confirmed = 0, updated_at = ?3
+             WHERE connection_id = ?1 AND level IN ({})",
+            above.join(", ")
+        );
+        let now = Utc::now().to_rfc3339();
+        self.conn
+            .execute(&sql, params![connection_id.to_string(), most.as_str(), now])?;
         Ok(())
     }
 
@@ -583,6 +624,46 @@ mod tests {
         let store = AppStore::open_in_memory().unwrap();
         let unknown = store.set_agent_access(Uuid::new_v4(), AgentAccess::Write);
         assert!(matches!(unknown, Err(StorageError::ConnectionChanged)));
+    }
+
+    #[test]
+    fn taking_the_writing_away_never_gives_anything() {
+        use AgentAccess::{None, Read, Schema, Write};
+        for (now, expected) in [(None, None), (Schema, Schema), (Read, Read), (Write, Read)] {
+            let (store, cfg) = store_with("dev");
+            store.set_agent_access(cfg.id, now).unwrap();
+            store.lower_agent_access(cfg.id, Read).unwrap();
+            assert_eq!(store.agent_grant(cfg.id).unwrap().level, expected);
+        }
+        // Nor does it create a permission where there was none.
+        let (store, cfg) = store_with("dev");
+        store.lower_agent_access(cfg.id, Read).unwrap();
+        assert!(store.agent_grants().unwrap().is_empty());
+    }
+
+    /// The panel shows one level and another window has already left a different one.
+    #[test]
+    fn a_choice_made_over_an_old_level_gives_nothing_unexpected() {
+        for shown in AgentAccess::ALL {
+            for now in AgentAccess::ALL {
+                for chosen in AgentAccess::ALL
+                    .into_iter()
+                    .filter(|l| *l < AgentAccess::Write)
+                {
+                    let (store, cfg) = store_with("dev");
+                    store.set_agent_access(cfg.id, now).unwrap();
+                    let done = store.change_agent_access(cfg.id, shown, chosen).unwrap();
+                    let level = store.agent_grant(cfg.id).unwrap().level;
+                    let expected = match chosen > shown {
+                        true if now == shown => chosen,
+                        true => now,
+                        false => now.min(chosen),
+                    };
+                    assert_eq!(level, expected, "{shown:?} {now:?} {chosen:?}");
+                    assert_eq!(done, chosen <= shown || now == shown);
+                }
+            }
+        }
     }
 
     #[test]

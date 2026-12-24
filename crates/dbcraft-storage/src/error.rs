@@ -65,3 +65,16 @@ pub enum StorageError {
     #[error("Datos corruptos en almacenamiento local: {0}")]
     CorruptData(String),
 }
+
+impl StorageError {
+    /// Another program has the local database locked. Nothing was read nor written, and it can be
+    /// tried again.
+    pub fn is_busy(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        let code = match self {
+            Self::Database(err) => err.sqlite_error_code(),
+            _ => None,
+        };
+        matches!(code, Some(DatabaseBusy | DatabaseLocked))
+    }
+}

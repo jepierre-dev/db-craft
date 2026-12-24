@@ -24,7 +24,7 @@ pub use services::{
     statement_at_offset, substitute_parameters, summarize, tokenize, tokenize_for, tries_to_write,
     visible_line, visible_sql, write_export, CellRange, DriverRegistry, ExportFormat,
     GridChangeSet, InsertTarget, Mark, MarkCounts, ParameterValue, PendingCellEdit, RefusalReason,
-    ReviewedStatement, Selection, SelectionSummary, SortDirection, SqlParameter, SqlRefusal,
-    SqlStatement, StatementRisk, TableQuery, TokenKind, VisibleSegment, VisibleText,
-    WriteFingerprint, WriteKind, WriteReview,
+    ReviewedStatement, Selection, SelectionSummary, ServerAddress, ServerName, SortDirection,
+    SqlParameter, SqlRefusal, SqlStatement, StatementRisk, TableQuery, TokenKind, VisibleSegment,
+    VisibleText, WriteFingerprint, WriteKind, WriteReview,
 };

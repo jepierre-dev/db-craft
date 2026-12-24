@@ -8,7 +8,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - AI agents can propose changes, and DB Craft runs them only if you approve them. The new level "Escritura" is off by default, asks before it is turned on, and cannot be chosen in connections that are production, read-only or without an environment. The app shows all the SQL, the connection, the limit of rows and warnings about what deletes or changes whole tables. What you approve runs once, in one transaction: if it fails or changes more rows than announced, everything is undone. An approval protects from the mistakes of an agent, not from other programs on your computer. See [docs/MCP.md](./docs/MCP.md#cambios-que-propone-un-agente).
+- To approve a change of an agent, each line must have been on screen. The dialog says how many are left and takes you to them. It cannot prove that somebody read them.
+- The dialog shows the server, the encryption, the tunnel, the database and the user that will really be used, and warns if the same change is repeated or was approved a short time ago.
 - The activity of the agents says how each proposed change ended: saved, rejected, expired, cancelled, failed or, if the connection was lost at the last moment, that it is not known.
+- The last 500 approved changes are kept apart in the activity, so that other calls of the agents do not push them out.
+
+### Fixed
+- Cancelling a query can no longer stop the next one.
+- In a read-only PostgreSQL connection, cancelling a query at the very end no longer leaves the console unable to run anything else. Versions 0.3.1 and later are affected.
+- If it is not known whether a request to cancel reached PostgreSQL, the console opens a new session instead of risking the next statement. If there was an open transaction, the app says clearly that it was lost and undone.
+- In SQLite, cancelling when nothing is running no longer closes a result that is only half read.
+- If a diagram cannot be refreshed, the app says so until a later read ends well, for as long as the earlier version stays on screen. It is told apart from not being able to arrange the drawing.
+
+## [0.3.3] - 2026-12-24
+
+### Security
+- An AI agent with read access could call some PostgreSQL functions that are not meant for agents, among them functions that run SQL written inside a text. The connection still refused direct writes, but what else could be reached depended on the permissions of the database user and on the extensions installed: with a superuser, an agent could read files of the server. If an extension that opens other connections is installed, writing through it cannot be ruled out. The list of functions was reviewed against PostgreSQL 17 and 19 and the extensions that come with them, and calls written after a dot are now found too. Only connections with access for agents are affected, in versions 0.3.0 to 0.3.2.
+
+The list is a precaution, not a boundary: it does not see what a function of your own calls. Give agents a database user that can only read and is not a superuser. See [docs/MCP.md](./docs/MCP.md) and [SECURITY.md](./SECURITY.md#known-limitations).
+
+## [0.3.2] - 2026-12-24
+
+### Added
 - The "Agentes de IA" panel also connects Antigravity and Gemini CLI. Antigravity, Antigravity IDE and their terminal program share one file, so they are one entry. An old Antigravity that uses another file is not changed: the app asks you to update it. Gemini CLI has only been checked against its documentation and source code.
 - The activity of the agents shows the name of the application for Antigravity and Gemini CLI, which introduce themselves with a technical one.
 

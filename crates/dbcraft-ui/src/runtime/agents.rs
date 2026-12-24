@@ -37,6 +37,8 @@ pub enum AgentRequest {
     SetEnabled(bool),
     SetAccess {
         id: Uuid,
+        /// The level that the user had in front.
+        shown: AgentAccess,
         level: AgentAccess,
     },
     /// Sent only after the user accepts, in its own dialog, that agents read this production.
@@ -163,7 +165,7 @@ impl<E: Fn(AgentEvent)> Desk<E> {
             self.access = Some(access.clone());
             (self.emit)(AgentEvent::Access(access));
         }
-        let activity = self.store.list_agent_activity(MAX_ACTIVITY);
+        let activity = self.store.list_agent_activity_and_approved(MAX_ACTIVITY);
         let activity = activity.map_err(|e| e.to_string());
         if self.activity.as_ref() != Some(&activity) {
             self.activity = Some(activity.clone());
@@ -175,7 +177,10 @@ impl<E: Fn(AgentEvent)> Desk<E> {
         let result = match request {
             AgentRequest::Watch(_) => Ok(()),
             AgentRequest::SetEnabled(enabled) => self.store.set_agents_enabled(enabled),
-            AgentRequest::SetAccess { id, level } => self.store.set_agent_access(id, level),
+            AgentRequest::SetAccess { id, shown, level } => {
+                let done = self.store.change_agent_access(id, shown, level);
+                self.tell_if_not(done)
+            }
             AgentRequest::AllowProductionRead(id) => {
                 let allowed = self.store.allow_production_read(id);
                 self.tell_if_not(allowed)
