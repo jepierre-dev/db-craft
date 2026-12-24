@@ -59,6 +59,9 @@ pub enum StorageError {
     #[error("Los agentes no pueden escribir aquí: {0}")]
     WritesRefused(WriteRefusal),
 
+    #[error("no se pudo cifrar lo que propone el agente")]
+    SealFailed,
+
     #[error("Datos corruptos en almacenamiento local: {0}")]
     CorruptData(String),
 }

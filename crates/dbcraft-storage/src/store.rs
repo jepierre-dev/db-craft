@@ -23,10 +23,12 @@ use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
 use crate::error::StorageError;
 use crate::host_keys::{SshHostKeys, HOST_KEYS_SCHEMA};
 use crate::models::QueryHistoryEntry;
+use crate::proposals::PROPOSALS_SCHEMA;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 use crate::ssh;
 
 pub use diagram_positions::DiagramPosition;
+pub(crate) use lock::ApproverLock;
 pub use saving::{ConnectionVersion, Saved, SavedAt};
 pub use source::StoreSource;
 
@@ -206,6 +208,7 @@ impl AppStore {
         tunnel_target::init(&self.conn)?;
         saving::init(&self.conn)?;
         self.init_agent_tables()?;
+        self.conn.execute_batch(PROPOSALS_SCHEMA)?;
         if role == Role::App {
             diagram_positions::create_table(&self.conn)?;
         }
