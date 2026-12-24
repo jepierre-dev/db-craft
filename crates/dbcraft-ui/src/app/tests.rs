@@ -25,7 +25,7 @@ pub(super) struct Harness {
     pub ctx: egui::Context,
     pub app: DbCraftApp,
     pub screen: Vec2,
-    time: f64,
+    pub time: f64,
 }
 
 impl Harness {

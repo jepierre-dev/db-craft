@@ -3,6 +3,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::domain::{ConnectionConfig, DbError, EngineCapabilities, EngineKind, ServerInfo};
+use crate::ports::approved_write::WriteSession;
+use crate::ports::foresight::Foresight;
 use crate::ports::session::DatabaseSession;
 use crate::ports::tunnel::StreamConnector;
 
@@ -39,6 +41,38 @@ pub trait DatabaseDriver: Send + Sync {
     ) -> Result<Box<dyn DatabaseSession>, DbError> {
         Err(no_tunnels(self.kind()))
     }
+
+    /// For a change that an agent proposed and the user approved. Always a new connection: what
+    /// others left in theirs must not change what it does.
+    async fn open_writer(
+        &self,
+        _config: &ConnectionConfig,
+    ) -> Result<Box<dyn WriteSession>, DbError> {
+        Err(no_writer(self.kind()))
+    }
+
+    async fn open_writer_through(
+        &self,
+        _config: &ConnectionConfig,
+        _tunnel: Arc<dyn StreamConnector>,
+    ) -> Result<Box<dyn WriteSession>, DbError> {
+        Err(no_writer(self.kind()))
+    }
+
+    /// Looks at what the statements of a proposed change would do in tables that they do not
+    /// name, before asking the user. It only reads, and only what needs neither a password nor
+    /// the network. Without anything to say, the answer is an empty one.
+    async fn foresee(
+        &self,
+        _config: &ConnectionConfig,
+        _statements: &[&str],
+    ) -> Result<Foresight, DbError> {
+        Ok(Foresight::default())
+    }
+}
+
+fn no_writer(engine: EngineKind) -> DbError {
+    DbError::UnsupportedOperation(format!("{engine} no admite cambios propuestos por agentes"))
 }
 
 fn no_tunnels(engine: EngineKind) -> DbError {

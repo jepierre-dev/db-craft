@@ -116,7 +116,7 @@ async fn cancelling_takes_the_same_tunnel_with_the_same_verified_tls() {
     let token = client.cancel_token();
     let cancelling = async {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        route.cancel(&token).await.unwrap();
+        route.cancel(&token, &Arc::default()).await.unwrap();
     };
     let both = async { tokio::join!(client.simple_query("SELECT 1"), cancelling) };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), both)
@@ -179,4 +179,62 @@ async fn a_server_that_does_not_answer_is_given_up_on() {
     let result = tokio::time::timeout(Duration::from_secs(5), connecting).await;
     let message = result.unwrap().err().unwrap().to_string();
     assert!(message.contains("no respondió en 0.2 s"), "{message}");
+}
+
+/// Asks to cancel through `second`, and says whether the request may still get to the server.
+async fn may_arrive<F>(second: impl FnOnce(TcpStream, TcpStream) -> F) -> bool
+where
+    F: Future<Output = std::io::Result<()>> + Send + 'static,
+{
+    let server = fake_server::start().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let url = format!(
+        "postgres://ana@db.interna.test:{port}/app?hostaddr=127.0.0.1&sslmode=require\
+         &connect_timeout=1"
+    );
+    let config = url.parse().unwrap();
+    let accept = async {
+        let near = listener.accept().await.unwrap().0;
+        (near, TcpStream::connect(&server).await.unwrap())
+    };
+    let connecting = Route::direct(&config, fake_server::client_tls());
+    let (route, ()) = tokio::join!(connecting, async {
+        let (mut near, mut far) = accept.await;
+        tokio::spawn(async move { tokio::io::copy_bidirectional(&mut near, &mut far).await });
+    });
+    let (client, connection, route) = route.unwrap();
+    tokio::spawn(connection);
+    let (token, may_arrive) = (client.cancel_token(), Arc::default());
+    let (result, ()) = tokio::join!(route.cancel(&token, &may_arrive), async {
+        let near = listener.accept().await.unwrap().0;
+        let far = TcpStream::connect(&server).await.unwrap();
+        tokio::spawn(second(near, far));
+    });
+    assert!(result.is_err());
+    may_arrive.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn a_request_counts_only_from_when_it_is_written() {
+    use tokio::io::{copy, split, AsyncReadExt, AsyncWriteExt};
+    // There is no agreement on the encryption, so nothing is asked.
+    let refused = may_arrive(|mut near, _| async move {
+        near.read_u64().await?;
+        near.write_all(b"N").await
+    });
+    assert!(!refused.await);
+    let broken = may_arrive(|mut near, _| async move {
+        near.read_u64().await?;
+        near.write_all(b"Sand something else").await?;
+        near.read_u8().await.map(|_| ())
+    });
+    assert!(!broken.await);
+    // It is asked, but nobody says that it arrived.
+    let unanswered = may_arrive(|near, far| async move {
+        let ((mut near, mut answers), (mut from, mut to)) = (split(near), split(far));
+        let _ = tokio::join!(copy(&mut near, &mut to), copy(&mut from, &mut answers));
+        std::future::pending().await
+    });
+    assert!(unanswered.await);
 }

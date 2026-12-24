@@ -3,10 +3,12 @@ use std::path::Path;
 use async_trait::async_trait;
 use dbcraft_core::{
     ConnectionConfig, ConnectionMode, DatabaseDriver, DatabaseSession, DbError, EngineCapabilities,
-    EngineKind, ServerInfo,
+    EngineKind, Foresight, ServerInfo, WriteSession,
 };
 use rusqlite::{Connection, OpenFlags};
 
+use crate::approved_write::open_writer;
+use crate::foresight::foresee;
 use crate::session::spawn_sqlite_session;
 
 /// SQLite driver backed by embedded `rusqlite` running each session on a dedicated OS thread.
@@ -116,5 +118,20 @@ impl DatabaseDriver for SqliteDriver {
         config: &ConnectionConfig,
     ) -> Result<Box<dyn DatabaseSession>, DbError> {
         spawn_sqlite_session(config).await
+    }
+
+    async fn open_writer(
+        &self,
+        config: &ConnectionConfig,
+    ) -> Result<Box<dyn WriteSession>, DbError> {
+        open_writer(config).await
+    }
+
+    async fn foresee(
+        &self,
+        config: &ConnectionConfig,
+        statements: &[&str],
+    ) -> Result<Foresight, DbError> {
+        foresee(config, statements).await
     }
 }

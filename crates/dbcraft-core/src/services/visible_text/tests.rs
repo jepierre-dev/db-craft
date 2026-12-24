@@ -1,0 +1,242 @@
+use super::*;
+
+fn painted(text: &VisibleText) -> String {
+    text.segments.iter().map(|s| s.text.as_ref()).collect()
+}
+
+fn sql(text: &str) -> (String, MarkCounts) {
+    let visible = visible_sql(text, EngineKind::Postgres, |_| true);
+    (painted(&visible), visible.counts)
+}
+
+fn counts(hidden: usize, undrawable: usize, foreign: usize) -> MarkCounts {
+    MarkCounts {
+        hidden,
+        undrawable,
+        foreign,
+    }
+}
+
+#[test]
+fn ordinary_sql_is_one_untouched_piece() {
+    let text = "SELECT \"año\", 'Ωmega €' FROM niño -- привет\r\nWHERE\tn\u{303} = 1;\n";
+    let visible = visible_sql(text, EngineKind::Postgres, |_| true);
+    assert_eq!(visible.counts.total(), 0);
+    let whole = VisibleSegment {
+        text: Cow::Borrowed(text),
+        mark: None,
+        source: 0..text.len(),
+    };
+    assert_eq!(visible.segments, vec![whole]);
+    assert!(visible_sql("", EngineKind::Postgres, |_| true)
+        .segments
+        .is_empty());
+}
+
+#[test]
+fn each_marked_character_is_a_piece_with_its_place() {
+    let visible = visible_sql("a\u{202e}b", EngineKind::Postgres, |_| true);
+    let pieces: Vec<_> = visible
+        .segments
+        .iter()
+        .map(|s| (s.text.as_ref(), s.mark, s.source.clone()))
+        .collect();
+    let expected = [
+        ("a", None, 0..1),
+        ("⟦U+202E⟧", Some(Mark::Hidden), 1..4),
+        ("b", None, 4..5),
+    ];
+    assert_eq!(pieces, expected);
+}
+
+#[test]
+fn what_cannot_be_seen_is_marked_everywhere() {
+    let hidden = [
+        '\0',
+        '\u{1b}',
+        '\u{7f}',
+        '\u{85}',
+        '\u{a0}',
+        '\u{ad}',
+        '\u{34f}',
+        '\u{61c}',
+        '\u{1680}',
+        '\u{180e}',
+        '\u{2003}',
+        '\u{200b}',
+        '\u{200d}',
+        '\u{200f}',
+        '\u{2028}',
+        '\u{202e}',
+        '\u{202f}',
+        '\u{2060}',
+        '\u{2066}',
+        '\u{2800}',
+        '\u{3000}',
+        '\u{3164}',
+        '\u{fe0f}',
+        '\u{feff}',
+        '\u{ffa0}',
+        '\u{e0041}',
+        '\u{e0100}',
+    ];
+    for c in hidden {
+        let code = format!("⟦U+{:04X}⟧", u32::from(c));
+        for (before, after) in [("a", "b"), ("'a", "b'"), ("\"a", "b\""), ("-- a", "b")] {
+            let (text, found) = sql(&format!("{before}{c}{after}"));
+            assert_eq!(text, format!("{before}{code}{after}"));
+            assert_eq!(found, counts(1, 0, 0), "{code}");
+        }
+        let line = format!("a{c}b");
+        assert_eq!(painted(&visible_line(&line, |_| true)), format!("a{code}b"));
+    }
+}
+
+#[test]
+fn only_a_return_without_its_line_break_is_marked() {
+    assert_eq!(sql("-- a\r\nb").1.total(), 0);
+    let (text, found) = sql("-- a\rDROP TABLE t\r");
+    assert_eq!(text, "-- a⟦U+000D⟧DROP TABLE t⟦U+000D⟧");
+    assert_eq!(found, counts(2, 0, 0));
+}
+
+#[test]
+fn what_is_not_latin_is_marked_only_in_code() {
+    // Cyrillic, Greek, a click, phonetic, full-width, mathematical, Kelvin, and signs that look
+    // like a semicolon and a minus.
+    for c in "аοǃɑａ𝐚\u{212a}\u{37e}\u{2212}".chars() {
+        let code = format!("⟦U+{:04X}⟧", u32::from(c));
+        for (before, after) in [("p", "g"), ("\"p", "g\""), ("'x' ", " 'y'")] {
+            let (text, found) = sql(&format!("{before}{c}{after}"));
+            assert_eq!(text, format!("{before}{code}{after}"));
+            assert_eq!(found, counts(0, 0, 1), "{code}");
+        }
+        for text in ["'?'", "E'\\'?'", "$$ ? $$", "$t$?$t$", "-- ?", "/* ? */ a"] {
+            let text = text.replace('?', &c.to_string());
+            assert_eq!(sql(&text), (text.clone(), counts(0, 0, 0)));
+        }
+    }
+}
+
+#[test]
+fn a_word_of_two_alphabets_is_marked_wherever_it_is() {
+    // The first letter, the last one, both, Greek, full width and mathematics.
+    for (word, expected) in [
+        ("аdmin", "⟦U+0430⟧dmin"),
+        ("admiп1", "admi⟦U+043F⟧1"),
+        ("аdminа", "⟦U+0430⟧dmin⟦U+0430⟧"),
+        ("rοot", "r⟦U+03BF⟧ot"),
+        ("ａdmin", "⟦U+FF41⟧dmin"),
+        ("𝐚dmin", "⟦U+1D41A⟧dmin"),
+        ("ñо", "ñ⟦U+043E⟧"),
+    ] {
+        for around in ["'?'", "'hola ? 1'", "-- ?", "/* ? */ a", "$$?$$"] {
+            let (text, found) = sql(&around.replace('?', word));
+            assert_eq!(text, around.replace('?', expected));
+            assert_eq!(found.foreign, expected.matches('⟦').count());
+        }
+        assert_eq!(painted(&visible_line(word, |_| true)), expected);
+    }
+    // Whole words of each alphabet, side by side or not, and what is written like this every day.
+    for text in [
+        "привет admin",
+        "Москва-Madrid",
+        "оса",
+        "10 μm, 5 kΩ, Δt",
+        "αβγ",
+        "ａｂ",
+    ] {
+        assert_eq!(visible_line(text, |_| true).counts.total(), 0, "{text}");
+        assert_eq!(sql(&format!("'{text}'")).1.total(), 0, "{text}");
+    }
+}
+
+#[test]
+fn a_latin_letter_that_passes_for_another_is_marked_in_code() {
+    for c in "ıƖƅſǆ".chars() {
+        let code = format!("ped⟦U+{:04X}⟧do", u32::from(c));
+        assert_eq!(sql(&format!("ped{c}do")), (code, counts(0, 0, 1)));
+        // In a text it can be Turkish.
+        assert_eq!(sql(&format!("'ped{c}do'")).1.total(), 0);
+    }
+    assert_eq!(sql("año, señal, größe, œuvre, łódź").1.total(), 0);
+}
+
+#[test]
+fn an_accent_needs_its_letter() {
+    assert_eq!(sql("ma\u{301}s e\u{302}\u{301}").1.total(), 0);
+    assert_eq!(sql("a =\u{301} 1").1, counts(0, 0, 1));
+    // This one crosses the letter out.
+    assert_eq!(sql("a\u{338}").1, counts(0, 0, 1));
+}
+
+#[test]
+fn the_caller_says_what_the_font_can_draw() {
+    let ascii = |c: char| {
+        assert!(!matches!(c, '\t' | '\n' | '\r'));
+        c.is_ascii()
+    };
+    let visible = visible_sql("'漢'\r\n\t'a'", EngineKind::Postgres, ascii);
+    assert_eq!(painted(&visible), "'⟦U+6F22⟧'\r\n\t'a'");
+    assert_eq!(visible.counts, counts(0, 1, 0));
+    // An icon of the interface is not text, even if the font has it.
+    assert_eq!(sql("'\u{e001}'").1, counts(0, 1, 0));
+}
+
+#[test]
+fn a_line_cannot_imitate_the_ones_around_it() {
+    let visible = visible_line("bien\r\n\tEntorno local, привет", |_| true);
+    let expected = "bien⟦U+000D⟧⟦U+000A⟧⟦U+0009⟧Entorno local, привет";
+    assert_eq!(painted(&visible), expected);
+    assert_eq!(visible.counts, counts(3, 0, 0));
+}
+
+#[test]
+fn control_characters_are_found_to_refuse_them() {
+    assert_eq!(forbidden_control("a\tb\r\nc\rñ\u{202e}"), None);
+    assert_eq!(forbidden_control("a\0b"), Some('\0'));
+    assert_eq!(forbidden_control("a\u{9b}\0"), Some('\u{9b}'));
+}
+
+/// The longest SQL admitted, in the ways that give most work.
+#[test]
+fn a_long_text_is_read_once_and_nothing_is_lost() {
+    let pieces = [
+        "a", "\u{a0}", "а", "аa", "$", "$a", "$a-", "$a$", "'", "E'\\", "\"", "/*", "/**/",
+        "-- ñ\n", "ñ;", "\r",
+    ];
+    for piece in pieces {
+        let text = piece.repeat(16_000 / piece.len());
+        let mut asked = 0;
+        let visible = visible_sql(&text, EngineKind::Postgres, |_| {
+            asked += 1;
+            true
+        });
+        assert!(asked <= text.chars().count());
+        let mut end = 0;
+        for segment in &visible.segments {
+            assert_eq!(segment.source.start, end, "{piece}");
+            end = segment.source.end;
+            if segment.mark.is_none() {
+                assert_eq!(segment.text, text[segment.source.clone()]);
+            }
+        }
+        assert_eq!(end, text.len());
+        let marked = visible.segments.iter().filter(|s| s.mark.is_some());
+        assert_eq!(marked.count(), visible.counts.total());
+    }
+}
+
+#[test]
+#[ignore = "measures time"]
+fn time_grows_with_the_length() {
+    for piece in ["a", "\u{a0}", "а", "$a-", "$a", "E'\\", "/*", "ñ;"] {
+        let times = [16_000, 160_000, 1_600_000].map(|size| {
+            let text = piece.repeat(size / piece.len());
+            let start = std::time::Instant::now();
+            std::hint::black_box(visible_sql(&text, EngineKind::Postgres, |_| true));
+            start.elapsed()
+        });
+        println!("{piece:?}: {times:?}");
+    }
+}

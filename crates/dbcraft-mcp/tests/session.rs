@@ -38,10 +38,14 @@ fn a_whole_session() {
     assert_eq!(*versions, json!(["2026-07-28"]));
     let tools = client.request("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(tools.len(), 6);
-    assert!(tools
-        .iter()
-        .all(|t| t["annotations"]["readOnlyHint"] == true));
+    assert_eq!(tools.len(), 8);
+    for tool in tools {
+        let hints = &tool["annotations"];
+        let proposes = tool["name"] == "propose_write";
+        assert_eq!(hints["readOnlyHint"], !proposes, "{tool}");
+        assert_eq!(hints["destructiveHint"], proposes, "{tool}");
+        assert_eq!(hints["idempotentHint"], !proposes, "{tool}");
+    }
 
     let list = client.call("list_connections", json!({})).ok().data;
     assert_eq!(list["connections"].as_array().unwrap().len(), 2);
@@ -179,7 +183,9 @@ fn permissions_apply_at_once_and_hide_what_is_not_allowed() {
     describe(&mut client, "shop").ok();
     let list = client.call("list_connections", json!({})).ok();
     assert_eq!(list.data["connections"][0]["access"], "schema");
-    assert!(store.confirm_production_read(shop.id).unwrap());
+    let shown = dbcraft_core::WriteTarget::of(&shop);
+    let answer = store.allow_production_read(&shown, AgentAccess::Read);
+    assert_eq!(answer.unwrap(), dbcraft_storage::GrantAnswer::Done);
     query(&mut client, "shop").ok();
     // The confirmation does not survive leaving and returning to production.
     for tag in ["dev", "prod"] {

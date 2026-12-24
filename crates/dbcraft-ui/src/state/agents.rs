@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use dbcraft_core::{tries_to_write, AgentAccess, AgentGrant, ConnectionConfig, EngineKind};
+use dbcraft_core::{
+    tries_to_write, AgentAccess, AgentGrant, ConnectionConfig, EngineKind, WriteRefusal,
+    WriteTarget,
+};
 use dbcraft_mcp::clients::{ClientKind, ClientStatus};
 use dbcraft_storage::{AgentActivityEntry, AgentOutcome};
 use uuid::Uuid;
@@ -24,6 +27,8 @@ pub struct AgentsState {
     pub access: Option<Result<AccessView, String>>,
     pub apps: Option<AppsView>,
     pub filter: AccessFilter,
+    /// Connection whose reason not to admit «Escritura» is in view.
+    pub explained: Option<Uuid>,
     pub activity: Option<Result<Vec<AgentActivityEntry>, String>>,
     /// Call shown whole, over everything else.
     pub detail: Option<AgentActivityEntry>,
@@ -90,6 +95,10 @@ pub struct AgentConnection {
     pub is_production: bool,
     /// Only exists inside DB Craft, so no agent could ever see it.
     pub is_in_memory: bool,
+    /// Why agents cannot write there, if so.
+    pub refuses_writes: Option<WriteRefusal>,
+    /// What the user has in front when giving permission to write.
+    pub target: WriteTarget,
     pub grant: AgentGrant,
 }
 
@@ -98,6 +107,8 @@ impl AgentConnection {
         Self {
             is_production: config.is_production(),
             is_in_memory: config.is_in_memory(),
+            refuses_writes: config.refuses_agent_writes(),
+            target: WriteTarget::of(&config),
             id: config.id,
             name: config.name,
             engine: config.engine,
@@ -110,20 +121,35 @@ impl AgentConnection {
         if self.is_in_memory {
             return AgentAccess::None;
         }
-        self.grant.effective(self.is_production)
+        let access = self.grant.effective(self.is_production);
+        match self.refuses_writes {
+            Some(_) => access.min(AgentAccess::Read),
+            None => access,
+        }
     }
 
     /// Reading was chosen, but this is production and nobody has confirmed it.
     pub fn needs_confirmation(&self) -> bool {
-        !self.is_in_memory && self.effective() != self.grant.level
+        self.is_production && !self.is_in_memory && self.effective() != self.grant.level
     }
 
     pub fn reads_production(&self) -> bool {
         self.is_production && self.effective() == AgentAccess::Read
     }
 
-    pub fn needs_careful_user(&self) -> bool {
-        self.engine == EngineKind::Postgres && self.effective() == AgentAccess::Read
+    /// What DB Craft cannot see, for whoever chooses the user of the database.
+    pub fn advice(&self) -> Option<&'static str> {
+        match (self.engine, self.effective()) {
+            (EngineKind::Postgres, AgentAccess::Read) => Some(
+                "Usa un usuario de base de datos con los permisos justos. DB Craft impide \
+                 escribir en esta base, pero no lo que hagan por dentro sus funciones.",
+            ),
+            (EngineKind::Postgres, AgentAccess::Write) => Some(
+                "Usa un usuario de base de datos con los permisos justos. Apruebas el SQL que ves, \
+                 pero no se ve lo que hacen por dentro las funciones y los triggers.",
+            ),
+            _ => None,
+        }
     }
 }
 
@@ -132,6 +158,26 @@ pub fn access_help(level: AgentAccess) -> &'static str {
         AgentAccess::None => "El agente no sabe que existe.",
         AgentAccess::Schema => "Ve tablas y columnas, no filas.",
         AgentAccess::Read => "También consulta filas. No puede escribir.",
+        AgentAccess::Write => "También propone cambios. Solo se hacen los que apruebes.",
+    }
+}
+
+/// Why «Escritura» cannot be chosen, and what the user can do about it.
+pub fn write_refusal_help(refusal: WriteRefusal) -> &'static str {
+    match refusal {
+        WriteRefusal::Production => {
+            "Los agentes nunca pueden proponer cambios en producción. Pídeles el script y \
+             ejecútalo tú."
+        }
+        WriteRefusal::ReadOnly => {
+            "La conexión es de solo lectura. Para que los agentes puedan proponer cambios, edítala \
+             y desmarca «Solo lectura»."
+        }
+        WriteRefusal::InMemory => "No disponible: solo existe dentro de DB Craft.",
+        WriteRefusal::NoEnvironment => {
+            "La conexión no dice de qué entorno es, y podría ser producción. Edítala y elige uno \
+             en «Color»."
+        }
     }
 }
 
@@ -201,6 +247,9 @@ pub struct AppNote {
     pub text: String,
 }
 
+/// Name in the record of what the user answered to a proposal, and how it ended.
+pub const ANSWERED_CHANGE: &str = "answer_write";
+
 /// What the agent did, or tried to do, in words of the user.
 pub fn call_label(entry: &AgentActivityEntry) -> &str {
     if entry.outcome != AgentOutcome::Blocked {
@@ -240,6 +289,10 @@ fn tool_label(tool: &str) -> &str {
         "run_read_query" => "Consultó filas",
         "explain_query" => "Vio un plan",
         "draft_migration" => "Redactó una migración",
+        "propose_write" => "Propuso un cambio",
+        "check_write" => "Preguntó por un cambio",
+        // Of the application, not of the agent: how the change ended.
+        ANSWERED_CHANGE => "Respuesta a un cambio",
         other => other,
     }
 }
@@ -303,6 +356,30 @@ mod tests {
         assert!(!confirmed.needs_confirmation() && confirmed.reads_production());
         assert!(!connection("dev", AgentAccess::Read, false).needs_confirmation());
         assert!(!connection("prod", AgentAccess::Schema, false).needs_confirmation());
+    }
+
+    #[test]
+    fn writing_is_never_shown_where_it_does_not_apply() {
+        let shown = |change: fn(&mut ConnectionConfig)| {
+            let mut config = ConnectionConfig::sqlite_file("ventas", "ventas.db");
+            config.color_tag = Some("dev".to_string());
+            change(&mut config);
+            let grant = AgentGrant {
+                level: AgentAccess::Write,
+                production_read_confirmed: true,
+            };
+            AgentConnection::new(config, grant)
+        };
+        assert_eq!(shown(|_| {}).effective(), AgentAccess::Write);
+        let refused: [fn(&mut ConnectionConfig); 2] =
+            [|c| c.read_only = true, |c| c.color_tag = None];
+        for change in refused {
+            let connection = shown(change);
+            assert_eq!(connection.effective(), AgentAccess::Read);
+            assert!(!connection.needs_confirmation());
+        }
+        let production = shown(|c| c.color_tag = Some("prod".to_string()));
+        assert_eq!(production.effective(), AgentAccess::Schema);
     }
 
     #[test]

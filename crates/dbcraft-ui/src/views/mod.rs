@@ -35,6 +35,8 @@ pub mod tool_stripe;
 pub mod toolbar;
 pub mod welcome;
 pub mod workspace;
+pub mod write_dialog;
+pub mod write_notice;
 
 use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
 

@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+### Added
+- AI agents can propose changes, and DB Craft runs them only if you approve them. The new level "Escritura" is off by default, asks before it is turned on, and cannot be chosen in connections that are production, read-only or without an environment. The app shows all the SQL, the connection, the limit of rows and warnings about what deletes or changes whole tables. What you approve runs once, in one transaction: if it fails or changes more rows than announced, everything is undone, except the numbers that a sequence has already given and what a trigger does outside the database. An approval protects from the mistakes of an agent, not from other programs on your computer. See [docs/MCP.md](./docs/MCP.md#cambios-que-propone-un-agente).
+- To approve a change of an agent, each line must have been on screen. The dialog says how many are left and takes you to them. It cannot prove that somebody read them.
+- Rows changed in cascade, by triggers and by rules also count for the limit of an approved change. In SQLite, the dialog names the other tables that would lose rows, and a `DROP TABLE` that would change rows of other tables is refused.
+- Changes of rows hidden inside something that is created, changes of tables in other servers or of the internal tables of PostgreSQL, and `setval`, are refused.
+- The dialog shows the server, the encryption, the tunnel, the database and the user that will really be used, and warns if the same change is repeated or was approved a short time ago.
+- The activity of the agents says how each proposed change ended: saved, rejected, expired, cancelled, failed or, if the connection was lost at the last moment, that it is not known.
+- The last 500 approved changes are kept apart in the activity, so that other calls of the agents do not push them out.
+
+### Fixed
+- Accepting a question about AI agents reading production that had been open for a while no longer gives back an access that you had taken away in another window, nor gives it to a connection that has changed. The app says why nothing was given. Versions 0.3.0 to 0.3.3 are affected.
+- Cancelling a query can no longer stop the next one.
+- In a read-only PostgreSQL connection, cancelling a query at the very end no longer leaves the console unable to run anything else. Versions 0.3.1 and later are affected.
+- If it is not known whether a request to cancel reached PostgreSQL, the console opens a new session instead of risking the next statement. If there was an open transaction, the app says clearly that it was lost and undone, whatever you run next.
+- Cancelling while several edited rows are being saved no longer lets them all be saved: they are undone and the app says so.
+- In SQLite, cancelling the saving of edited rows no longer says that they could not be undone. If it also loses the transaction you had open, which SQLite can do, the app says so.
+- In SQLite, cancelling when nothing is running no longer closes a result that is only half read.
+- If a diagram cannot be refreshed, the app says so until a later read ends well, for as long as the earlier version stays on screen. It is told apart from not being able to arrange the drawing.
+
 ## [0.3.3] - 2026-12-24
 
 ### Security

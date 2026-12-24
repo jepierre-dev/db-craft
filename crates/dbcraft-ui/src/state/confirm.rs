@@ -1,4 +1,4 @@
-use dbcraft_core::{AgentAccess, ConnectionConfig};
+use dbcraft_core::{AgentAccess, ConnectionConfig, WriteTarget};
 use uuid::Uuid;
 
 use crate::state::{DiagramView, TableListing};
@@ -26,9 +26,15 @@ pub enum ConfirmedAction {
     ClearHistory,
     /// Lets agents read rows of a production connection. Declining leaves what it had.
     AllowAgentRead {
-        id: Uuid,
+        shown: Box<WriteTarget>,
+        level_shown: AgentAccess,
         /// What agents can do with it now.
         current: AgentAccess,
+    },
+    /// Lets agents propose changes in the connection that was shown, and in no other.
+    AllowAgentWrite {
+        shown: Box<WriteTarget>,
+        level_shown: AgentAccess,
     },
     ClearAgentActivity,
     /// Writes in the file of an application the change that was shown.
@@ -49,7 +55,9 @@ impl ConfirmedAction {
         match self {
             Self::AllowAgentRead { current, .. } => match current {
                 AgentAccess::None => "Mantener sin acceso",
-                AgentAccess::Schema | AgentAccess::Read => "Mantener solo el esquema",
+                AgentAccess::Schema | AgentAccess::Read | AgentAccess::Write => {
+                    "Mantener solo el esquema"
+                }
             },
             _ => "Cancelar",
         }

@@ -72,6 +72,7 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(move |cc| {
             let app = DbCraftApp::new(cc, registry, store, pool);
+            let app = app.with_agent_writes();
             Ok(Box::new(app.with_agent_apps(std::sync::Arc::new(|| {
                 AgentApps {
                     paths: ClientPaths::from_system(),

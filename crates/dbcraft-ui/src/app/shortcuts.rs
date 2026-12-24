@@ -88,6 +88,7 @@ impl DbCraftApp {
         reasons.extend(self.design_lost_on_exit());
         reasons.extend(self.text_lost_on_exit());
         reasons.extend(self.vault_lost_on_exit());
+        reasons.extend(self.write_lost_on_exit());
         if reasons.is_empty() {
             return;
         }
@@ -118,8 +119,13 @@ impl DbCraftApp {
             ConfirmedAction::DeleteConnection(id) => self.delete_connection_now(id),
             ConfirmedAction::ForgetSshHost { host, port } => self.forget_ssh_host_now(host, port),
             ConfirmedAction::ClearHistory => self.clear_history_now(),
-            ConfirmedAction::AllowAgentRead { id, .. } => {
-                self.ask_agents(AgentRequest::AllowProductionRead(id));
+            ConfirmedAction::AllowAgentRead {
+                shown, level_shown, ..
+            } => {
+                self.ask_agents(AgentRequest::AllowProductionRead { shown, level_shown });
+            }
+            ConfirmedAction::AllowAgentWrite { shown, level_shown } => {
+                self.ask_agents(AgentRequest::AllowWrites { shown, level_shown });
             }
             ConfirmedAction::ClearAgentActivity => {
                 self.ask_agents(AgentRequest::ClearActivity);

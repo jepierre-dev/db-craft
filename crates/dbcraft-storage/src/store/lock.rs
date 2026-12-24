@@ -4,6 +4,8 @@
 //! left halfway is told from the one of a save that goes on.
 
 use std::fs::{File, TryLockError};
+use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use uuid::Uuid;
 
@@ -40,9 +42,67 @@ impl AppStore {
         }
     }
 
-    fn lock_path(&self, id: Uuid) -> Option<std::path::PathBuf> {
+    fn lock_path(&self, id: Uuid) -> Option<PathBuf> {
+        self.lock_named(&id.to_string())
+    }
+
+    fn lock_named(&self, name: &str) -> Option<PathBuf> {
         let mut path = self.db_path.clone()?.into_os_string();
-        path.push(format!("-{id}.lock"));
+        path.push(format!("-{name}.lock"));
         Some(path.into())
+    }
+}
+
+const APPROVER: &str = "approver";
+
+/// Held by the one window that asks the user about the proposals of the agents.
+pub(crate) struct ApproverLock {
+    file: File,
+}
+
+impl Drop for ApproverLock {
+    fn drop(&mut self) {
+        // Closing the file is enough, but Windows may take its time.
+        let _ = self.file.unlock();
+    }
+}
+
+impl AppStore {
+    /// `None` if somebody else has it, or if the store is in memory.
+    pub(crate) fn lock_approver(&self) -> Result<Option<ApproverLock>, StorageError> {
+        let Some(path) = self.lock_named(APPROVER) else {
+            return Ok(None);
+        };
+        let mut options = File::options();
+        let file = options
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(ApproverLock { file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(err)) => Err(err.into()),
+        }
+    }
+
+    /// Whether some window has it now. Several may ask at once.
+    pub(crate) fn has_approver(&self) -> Result<bool, StorageError> {
+        let Some(path) = self.lock_named(APPROVER) else {
+            return Ok(false);
+        };
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err.into()),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => {
+                let _ = file.unlock();
+                Ok(false)
+            }
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(err)) => Err(err.into()),
+        }
     }
 }

@@ -5,7 +5,9 @@ use uuid::Uuid;
 use super::wrapped;
 use crate::app::DbCraftApp;
 use crate::runtime::agents::AgentRequest;
-use crate::state::agents::{access_help, AccessFilter, AccessView, AgentConnection};
+use crate::state::agents::{
+    access_help, write_refusal_help, AccessFilter, AccessView, AgentConnection,
+};
 use crate::theme::icons::draw_inline_icon;
 use crate::theme::{self, Icon, Palette};
 use crate::views::engine_tag;
@@ -36,7 +38,7 @@ pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
             if access.connections.len() > FILTER_FROM {
                 filter_bar(&mut app.agents.filter, ui, p);
             }
-            let filter = &app.agents.filter;
+            let (filter, explained) = (&app.agents.filter, app.agents.explained);
             let listed: Vec<_> = access
                 .connections
                 .iter()
@@ -53,7 +55,7 @@ pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
             for connection in listed {
                 theme::hairline(ui, p.border_subtle);
                 ui.add_space(6.0);
-                chosen = connection_row(connection, ui, p).or(chosen);
+                chosen = connection_row(connection, explained, ui, p).or(chosen);
                 ui.add_space(8.0);
             }
             switch.or(chosen)
@@ -103,7 +105,12 @@ fn filter_bar(filter: &mut AccessFilter, ui: &mut egui::Ui, p: &Palette) {
     ui.add_space(8.0);
 }
 
-fn connection_row(connection: &AgentConnection, ui: &mut egui::Ui, p: &Palette) -> Option<Action> {
+fn connection_row(
+    connection: &AgentConnection,
+    explained: Option<Uuid>,
+    ui: &mut egui::Ui,
+    p: &Palette,
+) -> Option<Action> {
     let mut chosen = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -127,19 +134,30 @@ fn connection_row(connection: &AgentConnection, ui: &mut egui::Ui, p: &Palette) 
     }
 
     ui.push_id(connection.id, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+        ui.horizontal_wrapped(|ui| {
+            // The four fit in one line at the usual width of the panel.
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().button_padding.x = 6.0;
             for level in AgentAccess::ALL {
                 // What really applies, not what was asked for and nobody has confirmed.
                 let selected = connection.effective() == level;
-                let response = ui.selectable_label(selected, level.label());
+                // It can be pressed all the same: the answer is why not.
+                let refusal = connection.refuses_writes;
+                let refusal = refusal.filter(|_| level == AgentAccess::Write);
+                let mut label = RichText::new(level.label());
                 // The name says which connection it is: a screen reader only hears this.
-                let name = format!("{}: {}", connection.name, level.label());
+                let mut name = format!("{}: {}", connection.name, level.label());
+                if refusal.is_some() {
+                    label = label.color(p.text_muted);
+                    name.push_str(", no disponible");
+                }
+                let response = ui.selectable_label(selected, label);
                 response.widget_info(|| {
                     let kind = egui::WidgetType::RadioButton;
                     egui::WidgetInfo::selected(kind, true, selected, &name)
                 });
-                let response = response.on_hover_text(access_help(level));
+                let help = refusal.map_or(access_help(level), write_refusal_help);
+                let response = response.on_hover_text(help);
                 // Choosing what already applies withdraws the pending request.
                 if theme::clicked_once(&response) && (!selected || connection.needs_confirmation())
                 {
@@ -147,6 +165,10 @@ fn connection_row(connection: &AgentConnection, ui: &mut egui::Ui, p: &Palette) 
                 }
             }
         });
+        let refusal = connection.refuses_writes;
+        if let (true, Some(refusal)) = (explained == Some(connection.id), refusal) {
+            wrapped(ui, write_refusal_help(refusal), p.warning);
+        }
         if connection.needs_confirmation() {
             wrapped(ui, access_help(connection.effective()), p.text_secondary);
             wrapped(ui, "Producción: falta confirmar la lectura.", p.warning);
@@ -160,18 +182,9 @@ fn connection_row(connection: &AgentConnection, ui: &mut egui::Ui, p: &Palette) 
         if connection.reads_production() {
             wrapped(ui, "Lectura de producción confirmada.", p.warning);
         }
-        if connection.needs_careful_user() {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Usa un usuario de base de datos con los permisos justos. DB Craft impide \
-                         escribir en esta base, pero no lo que hagan por dentro sus funciones.",
-                    )
-                    .color(p.text_muted)
-                    .small(),
-                )
-                .wrap(),
-            );
+        if let Some(advice) = connection.advice() {
+            let text = RichText::new(advice).color(p.text_muted).small();
+            ui.add(egui::Label::new(text).wrap());
         }
     });
     chosen.map(|level| Action::SetAccess(connection.id, level))

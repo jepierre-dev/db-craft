@@ -1,9 +1,10 @@
-//! What an agent can do. Nothing here writes in any database.
+//! What an agent can do. Nothing here writes in any database: `propose` only asks for it.
 mod connections;
 mod definitions;
 mod diagram;
 mod job;
 mod migration;
+mod propose;
 mod query;
 mod schema;
 mod schema_json;
@@ -75,7 +76,7 @@ pub(crate) async fn run(server: &Server, call: Call, signal: CancelSignal) -> Va
             .and_then(Value::as_str)
             .map(str::to_string),
     };
-    let mut job = Job::new(server, signal, template.clone());
+    let mut job = Job::new(server, signal, template.clone(), start);
     let result = dispatch(&mut job, tool, arguments).await;
 
     let (outcome, rows) = match &result {
@@ -83,12 +84,12 @@ pub(crate) async fn run(server: &Server, call: Call, signal: CancelSignal) -> Va
         Err(error) => (error.outcome(), None),
     };
     let mut entries = job.into_entries();
-    if entries.is_empty() {
+    if entries.as_ref().is_some_and(Vec::is_empty) {
         // It was rejected before reaching any connection.
-        entries.extend(server.gate.begin(template).await);
+        entries = server.gate.begin(template).await.ok().map(|id| vec![id]);
     }
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    for entry in entries {
+    for entry in entries.unwrap_or_default() {
         server.gate.finish(entry, outcome, rows, elapsed).await;
     }
     match result {
@@ -112,6 +113,8 @@ async fn dispatch(
         Tool::ExplainQuery => query::run(job, decode(arguments)?, GuardedAction::Plan).await,
         Tool::DrawDiagram => diagram::draw(job, decode(arguments)?).await,
         Tool::DraftMigration => migration::draft(job, decode(arguments)?).await,
+        Tool::ProposeWrite => propose::propose(job, decode(arguments)?).await,
+        Tool::CheckWrite => propose::check(job, decode(arguments)?).await,
     }
 }
 

@@ -158,6 +158,7 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "DROP TRIGGER agent_access_forget_confirmation_of_tunnel;
+                 DROP TRIGGER agent_access_lower_write;
                  DROP TRIGGER agent_access_forget_confirmation_of_target;
                  DROP TRIGGER remember_deleted_tunnel;
                  ALTER TABLE connections DROP COLUMN tunnel_target;

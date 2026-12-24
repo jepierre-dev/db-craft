@@ -122,7 +122,7 @@ const SQL_KEYWORDS: &[&str] = &[
     "WITH",
 ];
 
-fn is_keyword(word: &str) -> bool {
+pub fn is_keyword(word: &str) -> bool {
     if word.len() > 24 {
         return false;
     }

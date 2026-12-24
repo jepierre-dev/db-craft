@@ -5,6 +5,7 @@
 //! - `clients` registers the server in the configuration of AI applications. The desktop app is
 //!   its user, and it does not depend on the rest.
 pub mod clients;
+mod desk;
 mod engines;
 mod gate;
 mod limits;

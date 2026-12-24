@@ -1,9 +1,10 @@
 use std::sync::{mpsc as std_mpsc, Arc};
 
 use dbcraft_core::domain::schema::SchemaModel;
+use dbcraft_core::services::apply_row_edits_unless;
 use dbcraft_core::{
-    apply_row_edits, leading_keywords, ConnectionConfig, DbError, DriverRegistry, EngineKind,
-    ExecutionOutcome, ObjectPath, QueryOptions, RowPool, RowSpace, TxState,
+    leading_keywords, ConnectionConfig, DbError, DriverRegistry, EngineKind, ExecutionOutcome,
+    ObjectPath, QueryOptions, RowPool, RowSpace, TxState,
 };
 use tokio::sync::mpsc as tokio_mpsc;
 use uuid::Uuid;
@@ -19,7 +20,7 @@ pub struct BackendWorker {
     cmd_tx: tokio_mpsc::UnboundedSender<UiCommand>,
     event_rx: std_mpsc::Receiver<AppEvent>,
     completions: JobSender,
-    _runtime: tokio::runtime::Runtime,
+    runtime: tokio::runtime::Runtime,
 }
 
 impl BackendWorker {
@@ -59,8 +60,13 @@ impl BackendWorker {
             cmd_tx,
             event_rx,
             completions,
-            _runtime: runtime,
+            runtime,
         }
+    }
+
+    /// Where everything that uses the shared SSH tunnels has to run.
+    pub fn runtime(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
     }
 
     pub fn send(&self, cmd: UiCommand) {
@@ -221,18 +227,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             statements,
         } => {
             let turn = sessions.start(tab_id).await;
-            let (result, tx_state) = match sessions.for_tab(epoch, tab_id).await {
-                Ok(session) => match turn.take(&session).await {
-                    Ok(mut session) => {
-                        let result = apply_row_edits(session.as_mut(), &statements).await;
-                        let result = sessions.check_lost(epoch, tab_id, result).await;
-                        let _ = turn.leave().await;
-                        (result, Some(session.tx_state()))
-                    }
-                    Err(err) => (Err(err), None),
-                },
-                Err(err) => (Err(err), Some(TxState::Idle)),
-            };
+            let (result, tx_state) = save_edits(epoch, tab_id, &statements, &sessions, &turn).await;
             sessions.finish(tab_id, &turn).await;
             out.reached(epoch, &result);
             out.emit(AppEvent::RowEditsApplied {
@@ -438,6 +433,29 @@ async fn execute(
     }
 }
 
+/// `None` as the state if it was cancelled before getting to the session.
+async fn save_edits(
+    epoch: Epoch,
+    tab_id: Uuid,
+    statements: &[String],
+    sessions: &Sessions,
+    turn: &Turn,
+) -> (Result<usize, DbError>, Option<TxState>) {
+    let session = match sessions.for_tab(epoch, tab_id).await {
+        Ok(session) => session,
+        Err(err) => return (Err(err), Some(TxState::Idle)),
+    };
+    let mut session = match turn.take(&session).await {
+        Ok(session) => session,
+        Err(err) => return (Err(err), None),
+    };
+    let is_cancelled = || turn.is_cancelled();
+    let result = apply_row_edits_unless(session.as_mut(), statements, &is_cancelled).await;
+    let result = sessions.check_lost(epoch, tab_id, result).await;
+    let _ = turn.leave().await;
+    (result, Some(session.tx_state()))
+}
+
 /// Only PostgreSQL has one. Ending a transaction takes back what it had set.
 fn may_change_search_path(sql: &str) -> bool {
     let first = leading_keywords(sql, EngineKind::Postgres)
@@ -448,3 +466,7 @@ fn may_change_search_path(sql: &str) -> bool {
         Some("SET" | "RESET" | "DISCARD" | "ROLLBACK" | "ABORT" | "COMMIT" | "END")
     )
 }
+
+#[cfg(test)]
+#[path = "worker_tests.rs"]
+mod tests;

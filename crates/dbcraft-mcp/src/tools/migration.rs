@@ -184,6 +184,7 @@ impl Draft {
             data: Some(self.data),
             rows: None,
             truncated: self.truncated,
+            ..Reply::default()
         }
     }
 }

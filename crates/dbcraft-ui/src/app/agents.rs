@@ -4,7 +4,9 @@ use uuid::Uuid;
 
 use crate::app::DbCraftApp;
 use crate::runtime::agents::{AgentEvent, AgentRequest, AgentsWorker, FindApps};
-use crate::state::agents::{app_hint, AccessFilter, AgentsTab, AppChange, AppNote, AppProposal};
+use crate::state::agents::{
+    app_hint, AccessFilter, AgentConnection, AgentsTab, AppChange, AppNote, AppProposal,
+};
 use crate::state::{Confirmation, ConfirmedAction, Level};
 
 impl DbCraftApp {
@@ -19,6 +21,7 @@ impl DbCraftApp {
         self.agents.open = !self.agents.open;
         // A filter left from another time would look like missing connections.
         self.agents.filter = AccessFilter::default();
+        self.agents.explained = None;
         if self.agents.open && self.agents_worker.is_none() {
             self.start_agents_worker();
         }
@@ -62,7 +65,13 @@ impl DbCraftApp {
         let events = self.agents_worker.as_ref().map(AgentsWorker::drain_events);
         for event in events.into_iter().flatten() {
             match event {
-                AgentEvent::Access(access) => self.agents.access = Some(access),
+                AgentEvent::Access(access) => {
+                    self.agents.access = Some(access);
+                    // An agent may propose something right after getting the permission.
+                    if let Some(desk) = &self.write_desk {
+                        desk.look_now();
+                    }
+                }
                 AgentEvent::Activity(activity) => self.agents.activity = Some(activity),
                 AgentEvent::Apps(apps) => self.agents.apps = Some(apps),
                 AgentEvent::Proposed(kind, result) => self.show_proposal(kind, result),
@@ -76,10 +85,7 @@ impl DbCraftApp {
                     let done = "Deshecho: el archivo está como antes.".to_string();
                     self.note_app(kind, result.map(|()| done));
                 }
-                AgentEvent::NotConfirmed => self.messages.notify(
-                    Level::Warning,
-                    "La conexión ha cambiado. Revisa su permiso.",
-                ),
+                AgentEvent::NotConfirmed(why) => self.messages.notify(Level::Warning, why),
                 AgentEvent::Failed(err) => self.messages.notify(
                     Level::Error,
                     format!("No se pudo guardar el cambio de los agentes de IA: {err}"),
@@ -121,7 +127,8 @@ impl DbCraftApp {
         self.agents.notes.insert(kind, AppNote { is_error, text });
     }
 
-    /// Changes a permission. Reading rows of production has its own question.
+    /// Changes a permission. Reading rows of production has its own question, and so does
+    /// proposing changes anywhere.
     pub(crate) fn request_agent_access(&mut self, id: Uuid, level: AgentAccess) {
         let Some(Ok(access)) = &self.agents.access else {
             return;
@@ -129,8 +136,23 @@ impl DbCraftApp {
         let Some(connection) = access.connections.iter().find(|c| c.id == id) else {
             return;
         };
+        self.agents.explained = None;
+        if level == AgentAccess::Write {
+            if connection.refuses_writes.is_some() {
+                self.agents.explained = Some(id);
+            } else if connection.effective() != level {
+                self.confirmation = Some(ask_about_writes(connection));
+            }
+            return;
+        }
+        let shown = Box::new(connection.target.clone());
+        let level_shown = connection.grant.level;
         if level != AgentAccess::Read || !connection.is_production {
-            self.ask_agents(AgentRequest::SetAccess { id, level });
+            self.ask_agents(AgentRequest::SetAccess {
+                shown,
+                level_shown,
+                level,
+            });
             return;
         }
         let current = connection.effective();
@@ -149,7 +171,11 @@ impl DbCraftApp {
             ],
             sql: None,
             accept_label: "Permitir la lectura",
-            action: ConfirmedAction::AllowAgentRead { id, current },
+            action: ConfirmedAction::AllowAgentRead {
+                shown,
+                level_shown,
+                current,
+            },
         });
     }
 
@@ -208,6 +234,35 @@ impl DbCraftApp {
             self.agents.busy = None;
             self.ask_agents(AgentRequest::ForgetProposal);
         }
+    }
+}
+
+fn ask_about_writes(connection: &AgentConnection) -> Confirmation {
+    let mut reasons = vec![
+        "Un agente solo puede proponer. DB Craft te enseña cada cambio, y no se ejecuta nada sin \
+         que lo apruebes."
+            .to_string(),
+        "Esto evita errores del agente, no programas maliciosos: muchos agentes también pueden \
+         ejecutar otros programas en tu equipo."
+            .to_string(),
+    ];
+    if connection.effective() < AgentAccess::Read {
+        let text = "También podrán consultar sus filas, y lo que lean se enviará al proveedor de \
+                    su modelo.";
+        reasons.insert(1, text.to_string());
+    }
+    Confirmation {
+        title: format!(
+            "¿Permitir que los agentes propongan cambios en «{}»?",
+            connection.name
+        ),
+        reasons,
+        sql: None,
+        accept_label: "Permitir proponer cambios",
+        action: ConfirmedAction::AllowAgentWrite {
+            shown: Box::new(connection.target.clone()),
+            level_shown: connection.grant.level,
+        },
     }
 }
 

@@ -160,3 +160,64 @@ fn the_background_gives_way_to_applying_and_reads_what_it_left() {
         assert_eq!(engine.cancels(), 1);
     });
 }
+
+/// With the real engine, and a first request to cancel that takes its time to get there.
+/// `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-ui -- --ignored late_request`
+#[test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+fn counting_goes_on_after_a_late_request_to_cancel() {
+    use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    const CANCEL_REQUEST: [u8; 4] = 80_877_102_u32.to_be_bytes();
+
+    async fn relay(mut near: TcpStream, server: String) -> std::io::Result<()> {
+        let mut far = TcpStream::connect(server).await?;
+        let mut start = [0; 8];
+        near.read_exact(&mut start).await?;
+        if start[4..] == CANCEL_REQUEST {
+            sleep(Duration::from_millis(1_500)).await;
+        }
+        far.write_all(&start).await?;
+        copy_bidirectional(&mut near, &mut far).await.map(|_| ())
+    }
+
+    run(async {
+        let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL is not set");
+        let server = url.split('@').nth(1).unwrap().split('/').next().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let near = listener.local_addr().unwrap().to_string();
+        let mut config = dbcraft_core::ConnectionConfig::postgres("x", "", 0, "", "", None);
+        config.url = Some(url.replacen(server, &near, 1));
+        let server = server.to_string();
+        tokio::spawn(async move {
+            while let Ok((near, _)) = listener.accept().await {
+                tokio::spawn(relay(near, server.clone()));
+            }
+        });
+
+        let mut registry = dbcraft_core::DriverRegistry::new();
+        registry.register(dbcraft_postgres::PostgresDriver::new());
+        let sessions = Arc::new(Sessions::new(registry));
+        let session = sessions.registry().open_session(&config).await.unwrap();
+        let epoch = sessions.activate(config, session).await;
+        let slow = "SELECT count(*) FROM (SELECT pg_sleep(0.4)) x".to_string();
+        let questions = (0..3).map(|i| (ObjectId::from_name(&i.to_string()), Some(slow.clone())));
+        let (questions, answers) = (questions.collect(), Answers::default());
+        let (counting, given) = (Arc::clone(&sessions), Arc::clone(&answers));
+        let task = tokio::spawn(async move {
+            let answer = |object, count| given.lock().unwrap().push((object, count));
+            let limits = Limits {
+                one: Duration::from_millis(600),
+                total: Duration::from_secs(3),
+            };
+            let _ = counting.count(epoch, 1, questions, limits, &answer).await;
+        });
+        sleep(Duration::from_millis(250)).await;
+        // It cancels what is running, and nobody waits for the request.
+        sessions.disconnect().await;
+        let ended = tokio::time::timeout(Duration::from_secs(20), task).await;
+        ended.expect("they wait for each other").unwrap();
+        assert_eq!(counts(&answers).len(), 3);
+    });
+}

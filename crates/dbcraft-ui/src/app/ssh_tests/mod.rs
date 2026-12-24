@@ -9,6 +9,7 @@ mod form;
 #[path = "../../../../dbcraft-ssh/tests/tunnel/support/mod.rs"]
 #[allow(dead_code)]
 mod support;
+mod writes;
 
 use std::sync::Arc;
 
