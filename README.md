@@ -27,7 +27,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - SQL completion that knows your tables, columns and foreign keys, in consoles and in table filters.
   - Large results read by pages as you scroll, sorted and filtered by the server.
   - Diagrams of your real tables and relations, one click away in the explorer ("Diagrama") and exportable to SVG and Mermaid. Edit them and review the SQL, the risks and the data that would be lost before applying anything.
-  - AI agents (optional, off by default): choose which connections your agent can read and review what it does. It can also propose changes, which run only after you see the SQL and approve them. The app connects Claude Code, Claude Desktop, Codex, Cursor, VS Code, Antigravity and Gemini CLI for you. What it reads is sent to the provider of its model. See [docs/MCP.md](./docs/MCP.md).
+  - AI agents (optional, off by default): choose which connections your agent can read and review what it does. Where you allow it, it can also propose changes: nothing runs until you see all the SQL and approve it in the app, and never in a connection marked as production. The app connects Claude Code, Claude Desktop, Codex, Cursor, VS Code, Antigravity and Gemini CLI for you. What it reads is sent to the provider of its model. See [how to turn it on and what it cannot protect from](./docs/MCP.md) (in Spanish).
   - Consoles come back the next time, encrypted, even after a crash.
   - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
@@ -36,23 +36,24 @@ An open-source, lightweight, native database client written **100% in Rust** —
 
 ## Status
 
-DB Craft is in early development. Every version so far is a pre-release. Update from any earlier version: in all of them a read-only connection could still write, and 0.1.0 does not encrypt PostgreSQL connections. The interface is only in Spanish for now.
+DB Craft is in early development. Every version so far is a pre-release. Always use the latest one: up to 0.3.0 a read-only connection could still write, up to 0.3.2 agents could call PostgreSQL functions that are not meant for them, and 0.1.0 does not encrypt PostgreSQL connections. The interface is only in Spanish for now.
 
-| Feature | v0.2.0 | v0.3.3 | Limits today |
+| Feature | v0.3.3 | v0.4.0 | Limits today |
 |---|:---:|:---:|---|
 | PostgreSQL and SQLite connections | ✅ | ✅ | No other engine is planned |
 | Encrypted PostgreSQL connections | ✅ | ✅ | No client certificates or `sslrootcert` |
-| SSH tunnels for PostgreSQL | ❌ | ✅ | No second factor. Earlier versions cannot open these connections |
+| SSH tunnels for PostgreSQL | ✅ | ✅ | No second factor. Versions before 0.3.0 cannot open these connections |
 | Passwords in the OS credential store | ✅ | ✅ | |
 | SQL consoles with their own transaction, and cancellation in the server | ✅ | ✅ | |
 | Consoles that come back after closing, `.sql` files and `:name` parameters | ✅ | ✅ | Encrypted if the OS credential store works. The app warns if it does not |
-| SQL completion | ❌ | ✅ | In consoles and in the filter of a table. Not in the fields of a diagram |
+| SQL completion | ✅ | ✅ | In consoles and in the filter of a table. Not in the fields of a diagram |
 | Large results by pages, with sorting and filtering | ✅ | ✅ | Sorting and filtering only when the result comes from a table or view |
 | Database diagrams | ✅ | ✅ | Tables and relations; views and other objects are listed but not drawn |
-| Editing the schema on the diagram | ❌ | ✅ | Production and read-only connections only get the script |
-| Access for AI agents (MCP) | ❌ | ✅ | Reads, and proposes changes that you approve one by one, never in production. It cannot see what the functions and triggers of a database do inside: use a database user with only the permissions needed |
+| Editing the schema on the diagram | ✅ | ✅ | Production and read-only connections only get the script |
+| Reading by AI agents (MCP) | ✅ | ✅ | Off by default. In production, rows need their own confirmation. It cannot see what the functions of a database do inside: use a database user with only the permissions needed |
+| Changes proposed by AI agents (MCP) | ❌ | ✅ | Off by default, only with the app open, and never in connections marked as production, read-only or without an environment. You approve each one after seeing all its SQL. It prevents mistakes of the agent, not attacks from other programs |
 | Confirmation before statements that can destroy data | ✅ | ✅ | It prevents mistakes, not attacks |
-| Read-only connections | ⚠️ | ✅ | Before 0.3.1 some statements could turn it off. It prevents mistakes, not attacks |
+| Read-only connections | ✅ | ✅ | Before 0.3.1 some statements could turn it off. It prevents mistakes, not attacks |
 | Table explorer and structure | ✅ | ✅ | DDL only for SQLite. Indexes on expressions (PostgreSQL) and generated columns (SQLite) are missing |
 | PostgreSQL types | Partial | Partial | Intervals, network addresses and several arrays are not readable. Infinite dates look like `NULL`, and long numbers inside JSON lose digits |
 | Editing cells with SQL preview | ✅ | ✅ | Rows cannot be added or deleted from the grid |
@@ -61,7 +62,7 @@ DB Craft is in early development. Every version so far is a pre-release. Update 
 | Query history | ✅ | ✅ | Stored unencrypted, with the passwords it recognizes redacted |
 | Search everywhere (`Ctrl+K`) | ✅ | ✅ | |
 
-Tests run on Windows, Linux and macOS. Performance has only been measured on Windows.
+Tests run on Windows, Linux and macOS. Performance has only been measured on Windows, and changes proposed by agents have not been tried by hand on Linux or macOS.
 
 ## Quick Start
 
@@ -89,7 +90,7 @@ shasum -a 256 --check --ignore-missing SHA256SUMS.txt
 
 Both must answer `OK` next to the file name. On Windows, in PowerShell, it must print `True`:
 ```powershell
-$file = "dbcraft-v0.3.3-windows-x86_64.zip"
+$file = "dbcraft-v0.4.0-windows-x86_64.zip"
 $expected = (Select-String -Path SHA256SUMS.txt -SimpleMatch $file).Line.Split(" ")[0]
 (Get-FileHash $file -Algorithm SHA256).Hash -eq $expected
 ```

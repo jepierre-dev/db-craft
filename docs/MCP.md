@@ -206,6 +206,12 @@ herramienta aprueba.
 Un usuario de base de datos con los permisos justos sigue siendo la única barrera que no depende de que
 alguien lea bien.
 
+### Qué no se ha probado
+
+Los cambios propuestos tienen pruebas automáticas con SQLite y con PostgreSQL 17 y 19, también a través de
+SSH. En la 0.4.0 no se ha probado la pregunta con lectores de pantalla, ni con varios monitores de escalas
+distintas, ni a mano en Linux o macOS.
+
 ## Conexiones con túnel SSH
 
 Funcionan si la conexión también funciona en la aplicación sin preguntar nada: el servidor SSH ya es
