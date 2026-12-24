@@ -102,6 +102,17 @@ impl fmt::Debug for ConnectionConfig {
 }
 
 impl ConnectionConfig {
+    /// Whether a password of one is for the other: same server, same user and same protection.
+    pub fn connects_like(&self, other: &Self) -> bool {
+        self.engine == other.engine
+            && self.host == other.host
+            && self.port == other.port
+            && self.database == other.database
+            && self.username == other.username
+            && self.url == other.url
+            && self.tls == other.tls
+    }
+
     /// Moves a password embedded in `url` to the `password` field, so that persisting the
     /// configuration can never write it to disk. Returns whether anything changed.
     pub fn move_url_password_to_secret(&mut self) -> bool {

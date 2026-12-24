@@ -1,4 +1,5 @@
 use dbcraft_core::{ConnectionConfig, ObjectKind, ObjectPath};
+use dbcraft_storage::{ConnectionVersion, StorageError};
 use uuid::Uuid;
 
 use crate::app::DbCraftApp;
@@ -19,11 +20,28 @@ impl DbCraftApp {
 
     /// Saves a connection and updates every place that shows it.
     pub(crate) fn save_connection_entry(&mut self, cfg: &ConnectionConfig) {
-        if let Some(Err(err)) = self.store.as_ref().map(|s| s.save_connection(cfg)) {
-            self.messages.notify(
+        let read = self.versions.get(&cfg.id).cloned();
+        self.save_connection_over(cfg, read.as_ref());
+    }
+
+    /// Nothing changes, and it returns `false`, if another window has saved the connection after
+    /// `read`, which is what `cfg` was made from.
+    pub(super) fn save_connection_over(
+        &mut self,
+        cfg: &ConnectionConfig,
+        read: Option<&ConnectionVersion>,
+    ) -> bool {
+        let store = self.store.as_ref();
+        match store.map(|s| s.save_connection_over(cfg, read)) {
+            Some(Err(StorageError::ConnectionChanged)) => {
+                self.refresh_connections();
+                return false;
+            }
+            Some(Err(err)) => self.messages.notify(
                 Level::Error,
                 format!("No se pudo guardar «{}»: {err}", cfg.name),
-            );
+            ),
+            _ => {}
         }
         let mut public = cfg.clone();
         public.password = None;
@@ -59,25 +77,45 @@ impl DbCraftApp {
             Some(existing) => *existing = public,
             None => self.saved_connections.push(public),
         }
+        // To know the version that has just been saved.
+        self.refresh_connections();
+        true
     }
 
     pub(crate) fn duplicate_connection(&mut self, cfg: &ConnectionConfig) {
+        let Some(cfg) = self.latest(cfg) else {
+            return;
+        };
         let mut copy = cfg.clone();
         copy.id = Uuid::new_v4();
         copy.name = format!("{} (copia)", cfg.name);
         copy.password = None;
         self.save_connection_entry(&copy);
-        self.conn_form.open_edit(&copy);
+        self.edit_connection(&copy);
     }
 
+    /// The rest of the connection may have changed in another window, so it is left alone.
     pub(crate) fn move_connection_to_group(&mut self, id: Uuid, group: Option<String>) {
-        if let Some(mut cfg) = self.saved_connections.iter().find(|c| c.id == id).cloned() {
-            cfg.group = group;
-            self.save_connection_entry(&cfg);
+        let is_saved = self.versions.contains_key(&id);
+        if let (Some(store), true) = (&self.store, is_saved) {
+            if let Err(err) = store.move_connection_to_group(id, group.as_deref()) {
+                let text = format!("No se pudo mover la conexión de grupo: {err}");
+                self.messages.notify(Level::Error, text);
+                return;
+            }
+            self.refresh_connections();
+        }
+        if let Some(cfg) = self.saved_connections.iter_mut().find(|c| c.id == id) {
+            cfg.group.clone_from(&group);
+        }
+        let active = self.active_connection.as_mut();
+        if let Some(active) = active.filter(|a| a.config.id == id) {
+            active.config.group = group;
         }
     }
 
     pub(crate) fn request_delete_connection(&mut self, id: Uuid) {
+        self.refresh_connections();
         let Some(cfg) = self.saved_connections.iter().find(|c| c.id == id) else {
             return;
         };
@@ -99,13 +137,28 @@ impl DbCraftApp {
     }
 
     pub(super) fn delete_connection_now(&mut self, id: Uuid) {
-        if let Some(Err(err)) = self.store.as_ref().map(|s| s.delete_connection(id)) {
-            self.messages.notify(
-                Level::Error,
-                format!("No se pudo eliminar la conexión: {err}"),
-            );
-            return;
+        let read = self.versions.get(&id);
+        let store = self.store.as_ref();
+        match store.map(|s| s.delete_connection_over(id, read)) {
+            Some(Err(StorageError::ConnectionChanged)) => {
+                self.refresh_connections();
+                self.messages.notify(
+                    Level::Warning,
+                    "Otra ventana de DB Craft ha cambiado la conexión, y no se ha eliminado. \
+                     Revísala y vuelve a intentarlo.",
+                );
+                return;
+            }
+            Some(Err(err)) => {
+                self.messages.notify(
+                    Level::Error,
+                    format!("No se pudo eliminar la conexión: {err}"),
+                );
+                return;
+            }
+            _ => {}
         }
+        self.versions.remove(&id);
         if self.is_active(id) {
             self.disconnect_now();
         }
@@ -133,10 +186,24 @@ impl DbCraftApp {
     }
 
     pub(super) fn connect_now(&mut self, cfg: ConnectionConfig) {
-        self.connecting = Some(cfg.name.clone());
         self.failed_connection = None;
-        let config = self.with_stored_password(cfg);
-        self.worker.send(UiCommand::Connect { config });
+        let Some(mut latest) = self.latest(&cfg) else {
+            return;
+        };
+        if latest.connects_like(&cfg) {
+            latest.password = cfg.password;
+        } else {
+            let text = format!(
+                "Otra ventana de DB Craft ha cambiado «{}»: se conecta con los datos de ahora.",
+                latest.name
+            );
+            self.messages.notify(Level::Warning, text);
+        }
+        let read = self.versions.get(&latest.id).cloned();
+        if let Some(config) = self.with_stored_password(latest, read.as_ref()) {
+            self.connecting = Some(config.name.clone());
+            self.worker.send(UiCommand::Connect { config });
+        }
     }
 
     pub(crate) fn request_disconnect(&mut self) {
@@ -158,18 +225,32 @@ impl DbCraftApp {
         self.worker.send(UiCommand::Disconnect);
     }
 
-    /// Adds the password kept in the OS vault, unless a new one was typed.
-    pub(crate) fn with_stored_password(&mut self, cfg: ConnectionConfig) -> ConnectionConfig {
-        match self.store.as_ref().map(|s| s.resolve_with_secret(&cfg)) {
-            Some(Ok(resolved)) => resolved,
-            Some(Err(err)) => {
+    /// Adds the password kept in the OS vault, unless a new one was typed. `None` if it may belong
+    /// to another server, because another window has just changed the connection.
+    pub(crate) fn with_stored_password(
+        &mut self,
+        cfg: ConnectionConfig,
+        read: Option<&ConnectionVersion>,
+    ) -> Option<ConnectionConfig> {
+        let store = self.store.as_ref();
+        match store.map(|s| s.resolve_version(&cfg, read)) {
+            Some(Ok(resolved)) => Some(resolved),
+            Some(Err(err @ StorageError::Secret(_))) => {
                 self.messages.notify(
                     Level::Warning,
                     format!("No se pudo leer la contraseña del llavero: {err}"),
                 );
-                cfg
+                Some(cfg)
             }
-            None => cfg,
+            Some(Err(err)) => {
+                let text = format!(
+                    "No se conectó a «{}»: {err}. Vuelve a intentarlo.",
+                    cfg.name
+                );
+                self.messages.notify(Level::Error, text);
+                None
+            }
+            None => Some(cfg),
         }
     }
 

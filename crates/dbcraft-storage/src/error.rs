@@ -20,6 +20,9 @@ pub enum StorageError {
     )]
     ConsolesChanged,
 
+    #[error("otra ventana de DB Craft ha cambiado esta conexión, y no se ha tocado nada")]
+    ConnectionChanged,
+
     #[error("Datos corruptos en almacenamiento local: {0}")]
     CorruptData(String),
 }

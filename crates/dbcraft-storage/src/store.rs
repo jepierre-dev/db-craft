@@ -1,4 +1,5 @@
 mod diagram_positions;
+mod versions;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use crate::models::QueryHistoryEntry;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 
 pub use diagram_positions::DiagramPosition;
+pub use versions::ConnectionVersion;
 
 /// Older entries are pruned: history is a convenience, not an ever-growing log on disk.
 const MAX_HISTORY_ENTRIES: i64 = 5_000;
@@ -215,6 +217,10 @@ impl AppStore {
     pub fn save_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
         // First, so that sessions already open obey a new restriction even if saving fails.
         MigrationGuard::connection_saved(config);
+        self.write_connection(config)
+    }
+
+    fn write_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
         let mut config = config.clone();
         config.move_url_password_to_secret();
         let now = Utc::now().to_rfc3339();
@@ -275,10 +281,18 @@ impl AppStore {
 
     /// Lists all saved connections (without loading passwords from the OS keyring).
     pub fn list_connections(&self) -> Result<Vec<ConnectionConfig>, StorageError> {
+        let saved = self.saved_connections()?.into_iter();
+        Ok(saved.map(|(config, _)| config).collect())
+    }
+
+    /// The same, with what identifies what was read of each one.
+    pub fn saved_connections(
+        &self,
+    ) -> Result<Vec<(ConnectionConfig, ConnectionVersion)>, StorageError> {
         let mut stmt = self.conn.prepare(
             r#"
             SELECT id, name, engine, host, port, database_name, username, url,
-                   read_only, group_name, color_tag, tls_mode
+                   read_only, group_name, color_tag, tls_mode, updated_at
             FROM connections
             ORDER BY COALESCE(group_name, ''), created_at ASC, name ASC
             "#,
@@ -297,6 +311,7 @@ impl AppStore {
             group: Option<String>,
             color_tag: Option<String>,
             tls: Option<String>,
+            saved_at: String,
         }
 
         let rows = stmt.query_map([], |row| {
@@ -313,6 +328,7 @@ impl AppStore {
                 group: row.get(9)?,
                 color_tag: row.get(10)?,
                 tls: row.get(11)?,
+                saved_at: row.get(12)?,
             })
         })?;
 
@@ -323,7 +339,7 @@ impl AppStore {
                 StorageError::CorruptData(format!("UUID inválido '{}': {e}", r.id_str))
             })?;
             let engine = str_to_engine(&r.engine_str)?;
-            list.push(ConnectionConfig {
+            let config = ConnectionConfig {
                 id,
                 name: r.name,
                 engine,
@@ -338,7 +354,8 @@ impl AppStore {
                 color_tag: r.color_tag,
                 // Unknown values fall back to the default, which is the strictest one.
                 tls: r.tls.as_deref().and_then(TlsMode::parse),
-            });
+            };
+            list.push((config, ConnectionVersion(r.saved_at)));
         }
         Ok(list)
     }

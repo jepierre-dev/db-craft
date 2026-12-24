@@ -59,7 +59,7 @@ pub fn render_explorer_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
             ExplorerAction::Connect(cfg) => app.connect_to_saved(cfg),
             ExplorerAction::Disconnect => app.request_disconnect(),
             ExplorerAction::NewConnection(engine) => app.conn_form.open_new(engine),
-            ExplorerAction::EditConnection(cfg) => app.conn_form.open_edit(&cfg),
+            ExplorerAction::EditConnection(cfg) => app.edit_connection(&cfg),
             ExplorerAction::DuplicateConnection(cfg) => app.duplicate_connection(&cfg),
             ExplorerAction::MoveToGroup(id, group) => app.move_connection_to_group(id, group),
             ExplorerAction::DeleteConnection(id) => app.request_delete_connection(id),

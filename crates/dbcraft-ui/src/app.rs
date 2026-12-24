@@ -15,10 +15,13 @@ mod held_input_tests;
 mod parameters;
 mod queries;
 pub(crate) mod results;
+mod saved_connections;
 mod shortcuts;
 mod tabs;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_windows_tests;
 pub(crate) mod undo_memory;
 mod window;
 
@@ -27,7 +30,8 @@ use std::sync::Arc;
 
 use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, MetadataNode, ObjectPath};
 use dbcraft_core::{RowPool, ServerInfo, TableDetails};
-use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
+use dbcraft_storage::{AppStore, ConnectionVersion, QueryHistoryEntry, SavedConsole, StorageError};
+use uuid::Uuid;
 
 use crate::app::consoles::Autosave;
 use crate::app::held_input::HeldInput;
@@ -52,6 +56,8 @@ pub struct DbCraftApp {
     pub(crate) worker: BackendWorker,
     pub(crate) store: Option<AppStore>,
     pub(crate) saved_connections: Vec<ConnectionConfig>,
+    /// What this window has read of each connection. Another one may have changed it since.
+    versions: HashMap<Uuid, ConnectionVersion>,
     pub(crate) active_connection: Option<ActiveConnection>,
     pub(crate) connecting: Option<String>,
     pub(crate) failed_connection: Option<(ConnectionConfig, String)>,
@@ -111,6 +117,10 @@ pub struct DbCraftApp {
     pub(crate) editor_ratio: f32,
 }
 
+fn demo() -> ConnectionConfig {
+    ConnectionConfig::sqlite_memory("SQLite Demo (:memory:)")
+}
+
 impl DbCraftApp {
     /// `store` is built in the composition root; if it failed the app still works, without
     /// remembering anything.
@@ -146,23 +156,28 @@ impl DbCraftApp {
             }
         };
 
-        let mut saved_connections = match store.as_ref().map(AppStore::list_connections) {
-            Some(Ok(connections)) => connections,
-            Some(Err(err)) => {
-                messages.notify(
-                    Level::Error,
-                    format!("No se pudieron leer las conexiones guardadas: {err}"),
-                );
-                Vec::new()
+        if let Some(store) = &store {
+            if matches!(store.list_connections(), Ok(saved) if saved.is_empty()) {
+                let _ = store.save_connection(&demo());
             }
-            None => Vec::new(),
-        };
+        }
+        let (mut saved_connections, versions) =
+            match store.as_ref().map(AppStore::saved_connections) {
+                Some(Ok(rows)) => {
+                    let versions = rows.iter().map(|(c, v)| (c.id, v.clone())).collect();
+                    (rows.into_iter().map(|(c, _)| c).collect(), versions)
+                }
+                Some(Err(err)) => {
+                    messages.notify(
+                        Level::Error,
+                        format!("No se pudieron leer las conexiones guardadas: {err}"),
+                    );
+                    (Vec::new(), HashMap::new())
+                }
+                None => (Vec::new(), HashMap::new()),
+            };
         if saved_connections.is_empty() {
-            let demo = ConnectionConfig::sqlite_memory("SQLite Demo (:memory:)");
-            if let Some(store) = &store {
-                let _ = store.save_connection(&demo);
-            }
-            saved_connections.push(demo);
+            saved_connections.push(demo());
         }
         let history = store
             .as_ref()
@@ -196,6 +211,7 @@ impl DbCraftApp {
             registry,
             store,
             saved_connections,
+            versions,
             active_connection: None,
             connecting: None,
             failed_connection: None,

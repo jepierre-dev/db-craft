@@ -87,18 +87,26 @@ fn run(app: &mut DbCraftApp, action: Action) {
     if !app.conn_form.validate() {
         return;
     }
+    if !app.form_is_up_to_date() {
+        return;
+    }
     let config = app.conn_form.to_config();
     match action {
         Action::Test => {
+            // While editing, an empty password field means "the one already stored".
+            let read = app.conn_form.read_version().cloned();
+            let Some(config) = app.with_stored_password(config, read.as_ref()) else {
+                return;
+            };
             let test_id = Uuid::new_v4();
             app.conn_form.test_id = Some(test_id);
-            // While editing, an empty password field means "the one already stored".
-            let config = app.with_stored_password(config);
             app.worker
                 .send(UiCommand::TestConnection { test_id, config });
         }
         Action::Save | Action::SaveAndConnect => {
-            app.save_connection_entry(&config);
+            if !app.save_form(&config) {
+                return;
+            }
             app.conn_form.close();
             if matches!(action, Action::SaveAndConnect) {
                 app.connect_to_saved(config);

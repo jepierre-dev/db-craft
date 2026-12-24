@@ -1,4 +1,5 @@
 use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
+use dbcraft_storage::ConnectionVersion;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +13,8 @@ pub enum FormField {
 pub struct ConnectionForm {
     pub open: bool,
     pub editing_id: Option<Uuid>,
+    /// The saved connection that the fields were filled with.
+    pub read: Option<(ConnectionConfig, ConnectionVersion)>,
     pub name: String,
     pub engine: EngineKind,
     /// PostgreSQL only: connect with `url` instead of the individual fields.
@@ -40,6 +43,7 @@ impl Default for ConnectionForm {
         Self {
             open: false,
             editing_id: None,
+            read: None,
             name: "Local Postgres".to_string(),
             engine: EngineKind::Postgres,
             use_url: false,
@@ -94,6 +98,35 @@ impl ConnectionForm {
             tls: cfg.tls,
             ..Self::default()
         };
+    }
+
+    pub fn read_version(&self) -> Option<&ConnectionVersion> {
+        self.read.as_ref().map(|(_, version)| version)
+    }
+
+    /// Another window has saved the connection. What was typed here stays, and the rest becomes
+    /// what is saved now. If it was deleted, this is a new one.
+    pub fn catch_up(&mut self, now: Option<(ConnectionConfig, ConnectionVersion)>) {
+        let before = std::mem::replace(&mut self.read, now);
+        let Some((now, _)) = &self.read else {
+            self.editing_id = None;
+            return;
+        };
+        let fields = |config: &ConnectionConfig| {
+            let mut form = Self::default();
+            form.open_edit(config);
+            form
+        };
+        let now = fields(now);
+        let before = before.map(|(config, _)| fields(&config));
+        macro_rules! catch_up {
+            ($($field:ident)*) => {$(
+                if before.as_ref().is_some_and(|b| b.$field == self.$field) {
+                    self.$field = now.$field;
+                }
+            )*};
+        }
+        catch_up!(name engine use_url host port database username url read_only group color_tag tls);
     }
 
     /// Closes the form and forgets what was typed, password included.

@@ -182,7 +182,7 @@ fn render_connection_failure(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palett
     if retry {
         app.connect_to_saved(config);
     } else if edit {
-        app.conn_form.open_edit(&config);
+        app.edit_connection(&config);
         app.failed_connection = None;
     } else if dismiss {
         app.failed_connection = None;

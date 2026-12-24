@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - SQLite databases are opened with `trusted_schema` off, and testing a connection never creates the file.
 - Warning when a PostgreSQL connection to another computer is not encrypted or not verified.
 - Updated the bundled SQLite, which was affected by CVE-2026-119375.
+- With two windows open, saving, moving or opening a connection from the one with old data no longer brings back the old server, nor sends it the new password. The app says that the connection has changed, keeps what you typed and shows the rest as it is now.
 - Release workflow with least privilege, actions pinned by commit and `--locked` builds.
 - Saved consoles are encrypted with AES-256-GCM and a key kept in the OS credential store. Without one, they are saved unencrypted, the app says so, and text with a detected secret is not saved.
 
