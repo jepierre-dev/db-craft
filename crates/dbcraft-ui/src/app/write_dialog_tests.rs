@@ -439,7 +439,7 @@ fn what_is_hidden_is_shown_and_the_copy_is_the_original() {
     });
     for text in [
         "'x⟦U+202E⟧y'",
-        "por⟦U+200B⟧qué",
+        "«por⟦U+200B⟧qué»",
         "Hay 2 caracteres invisibles",
         "un agente que no dice su nombre",
         "Si cambia más de 20 filas",

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use egui::{vec2, Align, Key, Label, Layout, RichText, ScrollArea, Ui};
+use egui::{vec2, Align, Key, Label, Layout, RichText, ScrollArea, Sense, Ui};
 
 use super::text::{countdown, font, lines, numbered, wrapped};
 use super::{paragraph, pressed, safe_button, title, Choice, Moment};
@@ -93,7 +93,10 @@ fn target(ui: &mut Ui, p: &Palette, proposal: &WriteProposal, shown: &ShownPropo
     fact(ui, p, "Base", |ui| wrapped(ui, p, &shown.database));
     fact(ui, p, "Entorno", |ui| {
         if let Some(color) = Palette::env_tag_color(target.environment.as_deref()) {
-            theme::status_dot(ui, color, true);
+            // As tall as the name, or it would be above its middle.
+            let size = vec2(8.0, ui.fonts(|f| f.row_height(&font())));
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().circle_filled(rect.center(), 3.4, color);
         }
         wrapped(ui, p, &shown.environment);
     });

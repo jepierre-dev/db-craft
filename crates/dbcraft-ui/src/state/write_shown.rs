@@ -47,6 +47,19 @@ impl ShownText {
         }
     }
 
+    fn quoted(self) -> Self {
+        let mut out = Self {
+            counts: self.counts,
+            ..Self::default()
+        };
+        out.push("«", Style::Plain);
+        for (range, style) in self.spans {
+            out.push(&self.text[range], style);
+        }
+        out.push("»", Style::Plain);
+        out
+    }
+
     /// `styled` receives each piece without marks, with its place in the original.
     fn of(shown: VisibleText<'_>, mut styled: impl FnMut(&mut Self, &str, Range<usize>)) -> Self {
         let mut out = Self {
@@ -153,7 +166,7 @@ impl ShownProposal {
         let database = line(&place(target));
         let environment = line(target.environment.as_deref().unwrap_or("sin marcar"));
         let client = proposal.client().map(&mut line);
-        let reason = proposal.reason().map(line);
+        let reason = proposal.reason().map(line).map(ShownText::quoted);
         let sql = shown_sql(proposal.sql(), target.engine, can_draw);
 
         let mut counts = MarkCounts::default();
