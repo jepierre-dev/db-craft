@@ -370,7 +370,7 @@ fn postgres() -> (Program, Folder, ObjectPath) {
     let folder = Folder::new();
     let mut program = Program::new(usize::MAX, &folder.0.join("spill"));
     program.connect(config);
-    let name = format!("flow_{}", Uuid::new_v4().simple());
+    let name = format!("dbc_test_{}", Uuid::new_v4().simple());
     program.run(&format!(
         "CREATE TABLE {name} (id int PRIMARY KEY, name text)"
     ));
@@ -387,6 +387,7 @@ fn postgres() -> (Program, Folder, ObjectPath) {
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 fn postgres_tables_are_read_edited_and_never_left_locked() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     let (mut program, _folder, table) = postgres();
     assert_eq!(program.tab().tx_state, TxState::Idle);
     // Reading goes first: PostgreSQL moves an updated row to the end of the table.
@@ -413,16 +414,16 @@ fn postgres_tables_are_read_edited_and_never_left_locked() {
     assert_eq!(program.rows().columns.len(), 3);
     assert_eq!(program.tab().tx_state, TxState::InTransaction);
     program.run("ROLLBACK");
-    program.run(&format!("DROP TABLE {name}"));
 }
 
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 fn postgres_forgets_the_reads_of_closed_consoles_and_programs() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     // Two programs at once: an open read would hold the table for a minute, and the other one
     // gives up much earlier.
     let (mut program, _folder, table) = postgres();
-    let (mut other, _other_folder, spare) = postgres();
+    let (mut other, _other_folder, _) = postgres();
     let table = table.quoted('"');
     other.run("SET lock_timeout = '5s'");
 
@@ -450,8 +451,6 @@ fn postgres_forgets_the_reads_of_closed_consoles_and_programs() {
     program.settle();
     assert_eq!(program.rows().rows.len(), 200);
     drop(program);
-    other.run(&format!("DROP TABLE {table}"));
-    other.run(&format!("DROP TABLE {}", spare.quoted('"')));
 }
 
 #[test]

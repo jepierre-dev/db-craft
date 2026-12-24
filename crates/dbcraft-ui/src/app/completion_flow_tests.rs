@@ -392,6 +392,7 @@ fn it_goes_on_with_the_last_schema_after_disconnecting() {
 #[test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 fn postgres_proposes_from_the_search_path_of_each_console() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     let mut h = Harness::in_memory();
     let mut config = ConnectionConfig::postgres("live", "", 0, "", "", None);
     config.url = Some(std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL"));
@@ -413,28 +414,26 @@ fn postgres_proposes_from_the_search_path_of_each_console() {
         let items = &h.app.completion.list.as_ref().unwrap().found.items;
         items[0].insert.clone()
     };
-    run(&mut h, "DROP SCHEMA IF EXISTS dbcraft_test_ui CASCADE");
-    run(&mut h, "CREATE SCHEMA dbcraft_test_ui");
+    run(&mut h, "CREATE SCHEMA dbc_test_ui");
     run(
         &mut h,
-        "CREATE TABLE dbcraft_test_ui.dbcraft_ui_things (id int)",
+        "CREATE TABLE dbc_test_ui.dbcraft_ui_things (id int)",
     );
     h.wait_for("esquema", |app| {
         let index = app.schema_watch.as_ref().unwrap().index.get();
         let mut tables = index.model().tables.iter();
         tables.any(|t| t.name.name == "dbcraft_ui_things")
     });
-    let qualified = "dbcraft_test_ui.dbcraft_ui_things";
+    let qualified = "dbc_test_ui.dbcraft_ui_things";
     assert_eq!(what_it_inserts(&mut h), qualified);
     run(&mut h, "BEGIN");
-    run(&mut h, "SET LOCAL search_path = dbcraft_test_ui");
+    run(&mut h, "SET LOCAL search_path = dbc_test_ui");
     assert_eq!(what_it_inserts(&mut h), "dbcraft_ui_things");
     h.app.open_new_tab();
     assert_eq!(what_it_inserts(&mut h), qualified, "another session");
     h.app.activate_tab(0);
     run(&mut h, "ROLLBACK");
     assert_eq!(what_it_inserts(&mut h), qualified);
-    run(&mut h, "DROP SCHEMA dbcraft_test_ui CASCADE");
 }
 
 /// Time that writing takes from the interface with the suggestions off and on, for decisions and

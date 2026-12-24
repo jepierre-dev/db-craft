@@ -329,6 +329,7 @@ fn a_cut_is_explained_and_nothing_runs_twice() {
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 fn postgres_works_the_same_through_the_tunnel() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     let mut w = World::with_driver(Setup::default(), PostgresDriver::new());
     w.trust();
     let mut config = w.config();
@@ -336,7 +337,7 @@ fn postgres_works_the_same_through_the_tunnel() {
     config.move_url_password_to_secret();
     w.connect(config);
     assert!(connected(&w), "{:?}", w.h.app.failed_connection);
-    let schema = format!("ssh_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("dbc_test_{}", uuid::Uuid::new_v4().simple());
     let table = format!("{schema}.items");
     run(&mut w.h, &format!("CREATE SCHEMA {schema}"));
     let columns = "(id int PRIMARY KEY, name text)";
@@ -358,5 +359,4 @@ fn postgres_works_the_same_through_the_tunnel() {
 
     run(&mut w.h, &format!("SELECT * FROM {table} ORDER BY id"));
     check_open_read(&mut w.h, &table);
-    run(&mut w.h, &format!("DROP SCHEMA {schema} CASCADE"));
 }

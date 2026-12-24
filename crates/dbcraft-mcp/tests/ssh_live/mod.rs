@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::common::{allow, Client, Folder, SSH_PASSWORD};
 use crate::support::server::{Setup, TestServer};
 use crate::support::{self, keys};
+use crate::turn::Turn;
 
 /// Through the server, and with the password of the database apart.
 fn config(server: &TestServer) -> (ConnectionConfig, String) {
@@ -90,26 +91,29 @@ async fn an_allowed_connection_works_through_the_tunnel() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a PostgreSQL server"]
 async fn a_cut_in_the_middle_of_a_query_is_told_and_repeats_nothing() {
+    let _turn = Turn::take();
     let server = TestServer::start(Setup::default()).await;
     let (config, password) = config(&server);
     let mut direct = config.clone();
     (direct.ssh, direct.password) = (None, Some(password.clone()));
     let mut session = PostgresDriver::new().open_session(&direct).await.unwrap();
-    for sql in ["DROP TABLE IF EXISTS mcp_cut", "CREATE TABLE mcp_cut ()"] {
-        session.execute(sql, QueryOptions::default()).await.unwrap();
-    }
+    let create = "CREATE TABLE dbc_test_cut ()";
+    session
+        .execute(create, QueryOptions::default())
+        .await
+        .unwrap();
     let folder = Folder::new();
     let store = folder.store();
     allow_everything(&store, &server, &config);
     let mut client = start(&folder, &password);
 
-    let sql = "SELECT count(*), (SELECT count(*) FROM mcp_cut)
+    let sql = "SELECT count(*), (SELECT count(*) FROM dbc_test_cut)
         FROM generate_series(1, 1000000000000)";
     // PostgreSQL does not notice the cut: the query goes on, with its lock, until this time.
     let endless = json!({ "connection": "pg", "sql": sql, "timeout_seconds": 10 });
     client.start_call("run_read_query", endless);
     // A division by zero until the query has a lock on what it reads.
-    let running = "SELECT 1 / count(*) FROM pg_locks WHERE relation = 'mcp_cut'::regclass
+    let running = "SELECT 1 / count(*) FROM pg_locks WHERE relation = 'dbc_test_cut'::regclass
         AND pid <> pg_backend_pid()";
     let deadline = Instant::now() + Duration::from_secs(10);
     let options = QueryOptions::default;
@@ -134,6 +138,4 @@ async fn a_cut_in_the_middle_of_a_query_is_told_and_repeats_nothing() {
     let errors = client.finish();
     let record = format!("{:?}", store.list_agent_activity(10).unwrap());
     assert_no_trace(&folder, &[&client.output, &errors, &record], &password);
-    let sql = "DROP TABLE mcp_cut";
-    session.execute(sql, options()).await.unwrap();
 }

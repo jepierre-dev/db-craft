@@ -6,6 +6,8 @@ mod ssh_live;
 #[path = "../../dbcraft-ssh/tests/tunnel/support/mod.rs"]
 #[allow(dead_code)]
 mod support;
+#[path = "../../dbcraft-postgres/tests/turn/mod.rs"]
+mod turn;
 
 use std::io::{pipe, BufReader};
 use std::path::PathBuf;

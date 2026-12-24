@@ -1,6 +1,8 @@
 //! Sessions over the standard streams against a real PostgreSQL server:
 //! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-mcp -- --ignored`
 mod common;
+#[path = "../../dbcraft-postgres/tests/turn/mod.rs"]
+mod turn;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,6 +12,7 @@ use dbcraft_core::{AgentAccess, ConnectionConfig, DatabaseDriver, DatabaseSessio
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_storage::AgentOutcome;
 use serde_json::json;
+use turn::Turn;
 
 /// Without its password, which travels apart as it would from the credential vault.
 fn config() -> (ConnectionConfig, String) {
@@ -60,15 +63,15 @@ fn assert_no_trace(folder: &Folder, texts: &[&str], password: &str) {
 #[tokio::test]
 #[ignore = "needs a PostgreSQL server"]
 async fn a_whole_session_without_ever_showing_the_password() {
+    let _turn = Turn::take();
     let (config, password) = config();
     let mut open = config.clone();
     open.password = Some(password.clone());
     let mut session = PostgresDriver::new().open_session(&open).await.unwrap();
     for sql in [
-        "DROP SCHEMA IF EXISTS mcp_session CASCADE",
-        "CREATE SCHEMA mcp_session",
-        "CREATE TABLE mcp_session.t (id int PRIMARY KEY, name text, price numeric(10,2))",
-        "INSERT INTO mcp_session.t VALUES (1, 'ana', 1.10), (2, NULL, NULL)",
+        "CREATE SCHEMA dbc_test_mcp",
+        "CREATE TABLE dbc_test_mcp.t (id int PRIMARY KEY, name text, price numeric(10,2))",
+        "INSERT INTO dbc_test_mcp.t VALUES (1, 'ana', 1.10), (2, NULL, NULL)",
     ] {
         run(&mut session, sql).await;
     }
@@ -78,7 +81,7 @@ async fn a_whole_session_without_ever_showing_the_password() {
     allow(&store, &config, AgentAccess::Read);
     let mut client = Client::start(&server(), &folder, &password);
     client.call("list_connections", json!({})).ok();
-    let schema = json!({ "connection": "pg", "filter": "mcp_session." });
+    let schema = json!({ "connection": "pg", "filter": "dbc_test_mcp." });
     let schema = client.call("describe_schema", schema).ok().data;
     assert_eq!(schema["objects"][0]["columns"][2]["type"], "numeric(10,2)");
 
@@ -88,21 +91,21 @@ async fn a_whole_session_without_ever_showing_the_password() {
             json!({ "connection": "pg", "sql": sql, "timeout_seconds": 2 }),
         )
     };
-    let rows = query("run_read_query", "SELECT * FROM mcp_session.t ORDER BY id").ok();
+    let rows = query("run_read_query", "SELECT * FROM dbc_test_mcp.t ORDER BY id").ok();
     assert_eq!(
         rows.data["rows"],
         json!([[1, "ana", "1.10"], [2, null, null]])
     );
-    let plan = query("explain_query", "SELECT * FROM mcp_session.t").ok();
+    let plan = query("explain_query", "SELECT * FROM dbc_test_mcp.t").ok();
     assert!(plan.data["plan"].to_string().contains("Seq Scan"));
     for sql in [
-        "INSERT INTO mcp_session.t VALUES (3)",
-        "WITH x AS (DELETE FROM mcp_session.t RETURNING 1) SELECT * FROM x",
-        "SELECT 1; COMMIT; DROP TABLE mcp_session.t",
+        "INSERT INTO dbc_test_mcp.t VALUES (3)",
+        "WITH x AS (DELETE FROM dbc_test_mcp.t RETURNING 1) SELECT * FROM x",
+        "SELECT 1; COMMIT; DROP TABLE dbc_test_mcp.t",
         "SELECT set_config('transaction_read_only', 'off', false)",
-        "COPY mcp_session.t TO PROGRAM 'true'",
+        "COPY dbc_test_mcp.t TO PROGRAM 'true'",
         "SELECT pg_read_file('postgresql.conf')",
-        "CREATE TABLE mcp_session.u ()",
+        "CREATE TABLE dbc_test_mcp.u ()",
         "SELECT no_existe",
     ] {
         query("run_read_query", sql).error();
@@ -133,9 +136,8 @@ async fn a_whole_session_without_ever_showing_the_password() {
     assert!(!client.output.contains(&password));
 
     // Fails with a division by zero unless the table is as it was.
-    let intact = "SELECT 1 / (count(*) = 2)::int FROM mcp_session.t";
+    let intact = "SELECT 1 / (count(*) = 2)::int FROM dbc_test_mcp.t";
     run(&mut session, intact).await;
-    run(&mut session, "DROP SCHEMA mcp_session CASCADE").await;
     session.close().await.unwrap();
 }
 
@@ -167,6 +169,7 @@ fn failed_connections_do_not_show_the_password() {
 #[tokio::test]
 #[ignore = "needs a PostgreSQL server"]
 async fn cancelling_reaches_the_database() {
+    let _turn = Turn::take();
     let (config, password) = config();
     let mut open = config.clone();
     open.password = Some(password.clone());
@@ -175,19 +178,14 @@ async fn cancelling_reaches_the_database() {
     let store = folder.store();
     allow(&store, &config, AgentAccess::Read);
     let mut client = Client::start(&server(), &folder, &password);
-    for sql in [
-        "DROP TABLE IF EXISTS mcp_cancel",
-        "CREATE TABLE mcp_cancel ()",
-    ] {
-        run(&mut session, sql).await;
-    }
-    let sql = "SELECT count(*), (SELECT count(*) FROM mcp_cancel)
+    run(&mut session, "CREATE TABLE dbc_test_cancel ()").await;
+    let sql = "SELECT count(*), (SELECT count(*) FROM dbc_test_cancel)
         FROM generate_series(1, 1000000000000)";
     let arguments = json!({ "connection": "pg", "sql": sql, "timeout_seconds": 30 });
     let id = client.start_call("run_read_query", arguments);
 
     // A transaction locks what it reads until it ends.
-    let running = "SELECT 1 / count(*) FROM pg_locks WHERE relation = 'mcp_cancel'::regclass
+    let running = "SELECT 1 / count(*) FROM pg_locks WHERE relation = 'dbc_test_cancel'::regclass
         AND pid <> pg_backend_pid()";
     let deadline = Instant::now() + Duration::from_secs(10);
     // Fails with a division by zero while there is nothing running.
@@ -209,5 +207,4 @@ async fn cancelling_reaches_the_database() {
     client.finish();
     let entry = store.list_agent_activity(1).unwrap().remove(0);
     assert_eq!(entry.outcome, AgentOutcome::Cancelled);
-    run(&mut session, "DROP TABLE mcp_cancel").await;
 }

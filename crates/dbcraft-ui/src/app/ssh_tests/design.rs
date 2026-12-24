@@ -237,6 +237,7 @@ impl Direct {
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL, as a superuser"]
 fn postgres_designs_through_the_tunnel_and_the_cuts_of_a_real_server() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     let mut w = World::with_driver(Setup::default(), PostgresDriver::new());
     w.trust();
     let mut config = w.config();
@@ -245,7 +246,7 @@ fn postgres_designs_through_the_tunnel_and_the_cuts_of_a_real_server() {
     let mut direct_config = config.clone();
     direct_config.ssh = None;
     let direct = std::cell::RefCell::new(Direct::open(&direct_config));
-    let schema = format!("ssh_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("dbc_test_{}", uuid::Uuid::new_v4().simple());
     let sql = |text: &str| direct.borrow_mut().run(&text.replace('@', &schema));
     sql("CREATE SCHEMA @");
     sql("CREATE TABLE @.items (id int PRIMARY KEY, name text)");
@@ -293,5 +294,4 @@ fn postgres_designs_through_the_tunnel_and_the_cuts_of_a_real_server() {
 
     assert_eq!(apply(&mut w.h), None);
     assert!(!has_name());
-    sql("DROP SCHEMA @ CASCADE");
 }

@@ -27,6 +27,9 @@ mod held_input;
 #[cfg(test)]
 mod held_input_tests;
 mod parameters;
+#[cfg(test)]
+#[path = "../../dbcraft-postgres/tests/turn/mod.rs"]
+mod postgres_turn;
 mod queries;
 pub(crate) mod results;
 mod shortcuts;

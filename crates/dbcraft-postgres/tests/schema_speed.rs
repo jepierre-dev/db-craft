@@ -37,7 +37,7 @@ async fn drop_schema(session: &mut dyn DatabaseSession, schema: &str) {
 #[tokio::test]
 #[ignore = "only measures, and needs DBCRAFT_TEST_PG_URL"]
 async fn reads_five_thousand_tables() {
-    let schema = "dbcraft_test_many";
+    let schema = "dbcraft_speed_many";
     let mut session = open().await;
     let s = session.as_mut();
     drop_many(s, schema).await;

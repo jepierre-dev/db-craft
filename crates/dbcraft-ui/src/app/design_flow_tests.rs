@@ -358,13 +358,14 @@ fn a_diagram_opened_again_shows_what_was_known_and_then_what_has_changed() {
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 fn postgres_names_the_console_in_the_way_whether_it_reads_or_has_a_transaction() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     let mut h = Harness::in_memory();
     let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL");
     let mut config = ConnectionConfig::postgres("pg", "", 5432, "", "", None);
     config.url = Some(url);
     h.app.save_connection_entry(&config);
     connect(&mut h, config.clone());
-    let schema = format!("design_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("dbc_test_{}", uuid::Uuid::new_v4().simple());
     run(&mut h, &format!("CREATE SCHEMA {schema}"));
     let table = format!("{schema}.items");
     let create = format!("CREATE TABLE {table} (id int PRIMARY KEY, name text)");
@@ -390,7 +391,6 @@ fn postgres_names_the_console_in_the_way_whether_it_reads_or_has_a_transaction()
 
     assert_eq!(apply(&mut h), None);
     assert!(editing(&h).outcome.is_some());
-    run(&mut h, &format!("DROP SCHEMA {schema} CASCADE"));
 }
 
 /// `cargo test --release -p dbcraft-ui measure_opening -- --ignored --nocapture`
