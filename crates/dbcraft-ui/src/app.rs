@@ -53,6 +53,9 @@ mod turning_buttons_tests;
 #[cfg(test)]
 mod two_windows_tests;
 pub(crate) mod undo_memory;
+mod updates;
+#[cfg(test)]
+mod updates_tests;
 mod vault;
 mod vault_changes;
 #[cfg(test)]
@@ -75,12 +78,14 @@ use uuid::Uuid;
 use crate::app::consoles::Autosave;
 use crate::app::held_input::HeldInput;
 use crate::app::protection::Protection;
+use crate::app::updates::Updates;
 use crate::app::vault_changes::VaultChange;
 use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
 use crate::runtime::vault::Vault;
 use crate::runtime::vault_chain::Chain;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::agents::AgentsState;
+use crate::state::updates::UpdatesState;
 use crate::state::{
     BottomTab, CompletionState, Confirmation, Connecting, ConnectionForm, DiagramState,
     DiscardPrompt, FindBar, Level, MessageLog, ParameterEntry, ParameterPrompt, QueryTab,
@@ -162,6 +167,10 @@ pub struct DbCraftApp {
     pub(crate) agents: AgentsState,
     agents_worker: Option<AgentsWorker>,
     find_agent_apps: FindApps,
+
+    // New versions of the app: the dialog, and what works behind it
+    pub(crate) updates: UpdatesState,
+    updating: Option<Updates>,
 
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
@@ -276,6 +285,11 @@ impl DbCraftApp {
             .filter(|v| views::console_toolbar::ROW_LIMITS.contains(v))
             .unwrap_or(1_000);
         let completes_as_typed = setting(completion::AUTOMATIC).as_deref() != Some("false");
+        let updates = UpdatesState {
+            automatic: setting(updates::AUTOMATIC).as_deref() != Some("false"),
+            skipped: setting(updates::SKIPPED),
+            ..UpdatesState::default()
+        };
         theme::apply_theme(&cc.egui_ctx, theme_mode);
         let autosave = Autosave::start(store.as_ref(), &cc.egui_ctx, &mut messages);
 
@@ -327,6 +341,9 @@ impl DbCraftApp {
                 paths: None,
                 entry: None,
             }),
+            updates,
+            // Only `main` looks for new versions.
+            updating: None,
             conn_form: ConnectionForm::default(),
             confirmation: None,
             answered: 0,
@@ -390,6 +407,7 @@ impl DbCraftApp {
         self.confirmation.is_some()
             || self.ssh_prompt.is_some()
             || self.agents.detail.is_some()
+            || self.updates.open
             || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
@@ -432,6 +450,7 @@ impl eframe::App for DbCraftApp {
         self.process_events(ctx);
         self.process_console_events();
         self.process_agent_events();
+        self.attend_updates();
         self.close_when_saved();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);
@@ -456,6 +475,7 @@ impl eframe::App for DbCraftApp {
             views::parameter_dialog::render_parameter_dialog(self, ctx);
             views::diagram::render_refresh_dialog(self, ctx);
             views::discard_dialog::render_discard_dialog(self, ctx);
+            views::updates::render_updates_dialog(self, ctx);
         }
         if self.confirmation.is_none() {
             views::ssh_dialog::render_ssh_dialog(self, ctx);
@@ -467,10 +487,12 @@ impl eframe::App for DbCraftApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.finish_update();
         if let Some(worker) = self.agents_worker.take() {
             worker.finish();
         }
         self.finish_vault_changes();
         self.save_consoles_and_finish();
+        self.start_again();
     }
 }

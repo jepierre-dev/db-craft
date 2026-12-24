@@ -1,0 +1,339 @@
+//! «Actualizaciones», clicked through without a window, against a local server and with programs
+//! that are not the real ones.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dbcraft_storage::{AppStore, MemorySecretStore};
+use dbcraft_update::{Obstacle, Source, Updater, Version, Way, RELEASE_KEYS};
+use egui::{Key, Modifiers, OutputCommand, ViewportCommand, ViewportId};
+
+use super::tests::{Harness, TempDir};
+use super::updates::Updates;
+use crate::state::updates::UpdateStep;
+use crate::state::ConfirmedAction;
+
+#[path = "../../../dbcraft-update/tests/common/mod.rs"]
+mod common;
+
+use common::server::Answer;
+use common::{World, LIST};
+
+const TITLE: &str = "Actualizaciones";
+
+struct Desk {
+    h: Harness,
+    world: World,
+    data: TempDir,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let (world, data) = (World::new(), TempDir::new());
+        let h = Self::window(&data, world.updater());
+        Self { h, world, data }
+    }
+
+    fn window(data: &TempDir, updater: Updater) -> Harness {
+        let secrets = Arc::new(MemorySecretStore::new());
+        let store = AppStore::open_at_path(&data.0.join("db.sqlite"), secrets).unwrap();
+        let mut h = Harness::new(store);
+        h.app.updating = Some(Updates::new(updater));
+        h
+    }
+
+    /// As if the time to look for versions had come.
+    fn let_startup_pass(&mut self) {
+        let updating = self.h.app.updating.as_mut().unwrap();
+        updating.next_check = Instant::now();
+        updating.tidy_at = Some(Instant::now());
+        self.h.frame(Vec::new(), Modifiers::NONE);
+    }
+
+    fn wait_until(&mut self, step: UpdateStep) {
+        let what = format!("{step:?}");
+        self.h.wait_for(&what, |app| app.updates.step == step);
+    }
+
+    fn wait_for_failure(&mut self) -> String {
+        let failed = |step: &UpdateStep| matches!(step, UpdateStep::Failed(_));
+        self.h.wait_for("fallo", |app| failed(&app.updates.step));
+        let UpdateStep::Failed(text) = &self.h.app.updates.step else {
+            unreachable!();
+        };
+        text.clone()
+    }
+
+    fn open(&mut self) {
+        self.h.app.open_updates();
+        self.h.frame(Vec::new(), Modifiers::NONE);
+    }
+
+    fn checks(&self) -> usize {
+        let requests = self.world.server.requests();
+        requests
+            .iter()
+            .filter(|r| r.contains("api.github.com"))
+            .count()
+    }
+
+    fn setting(&self, key: &str) -> Option<String> {
+        self.h.app.store.as_ref().unwrap().get_setting(key).unwrap()
+    }
+}
+
+fn asked_to_close(output: &egui::FullOutput) -> bool {
+    let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+    commands.contains(&ViewportCommand::Close)
+}
+
+fn asked_to_stay(output: &egui::FullOutput) -> bool {
+    let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+    commands.contains(&ViewportCommand::CancelClose)
+}
+
+#[test]
+fn the_daily_check_tells_only_the_news_and_only_once() {
+    let mut desk = Desk::new();
+    assert_eq!(desk.checks(), 0, "startup is not the moment");
+    desk.let_startup_pass();
+    desk.wait_until(UpdateStep::Offer);
+    assert!(desk.h.app.updates.has_news());
+    assert!(!desk.h.app.updates.open, "nothing gets in the way");
+    assert!(desk.h.sees("DB Craft 0.5.0 está disponible"));
+
+    // Another window, or this one opened again the same day.
+    desk.h = Desk::window(&desk.data, desk.world.updater());
+    desk.let_startup_pass();
+    desk.h.pause(0.1);
+    assert_eq!(desk.h.app.updates.step, UpdateStep::Idle);
+    assert_eq!(desk.checks(), 1);
+
+    // The day after, or with a clock that was wrong.
+    for last in [0, i64::MAX] {
+        desk.h.app.remember("update_last_check", &last.to_string());
+        desk.h.app.updates.step = UpdateStep::Idle;
+        desk.let_startup_pass();
+        desk.wait_until(UpdateStep::Offer);
+    }
+    assert_eq!(desk.checks(), 3);
+}
+
+#[test]
+fn without_network_it_only_complains_to_who_asked() {
+    let desk = Desk::new();
+    let mut source = desk.world.source();
+    if let Some((_, address)) = &mut source.local {
+        address.set_port(1);
+    }
+    let updater = Updater::new(Version::new(0, 4, 0), None, source);
+    let mut h = Desk::window(&desk.data, updater);
+    h.app.updating.as_mut().unwrap().next_check = Instant::now();
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert_eq!(h.app.updates.step, UpdateStep::Checking);
+    h.wait_for("respuesta", |app| app.updates.step == UpdateStep::Idle);
+    let next = h.app.updating.as_ref().unwrap().next_check;
+    assert!(next > Instant::now() + Duration::from_secs(3_000));
+    assert!(!h.sees("GitHub"));
+    let store = h.app.store.as_ref().unwrap();
+    assert_eq!(store.get_setting("update_last_check").unwrap(), None);
+
+    h.app.open_updates();
+    h.wait_for("fallo", |app| !app.updates.is_busy());
+    assert!(h.sees("No se pudo conectar con GitHub"));
+    assert!(h.sees("Abrir página de descarga"));
+}
+
+#[test]
+fn it_can_be_turned_off_and_a_version_skipped() {
+    let mut desk = Desk::new();
+    desk.open();
+    desk.wait_until(UpdateStep::Offer);
+    assert!(desk.h.sees("Novedades") && desk.h.sees("• Algo nuevo"));
+    desk.h.click("Saltar esta versión");
+    assert!(!desk.h.app.updates.open && !desk.h.app.updates.has_news());
+    assert_eq!(desk.setting("update_skipped").as_deref(), Some("0.5.0"));
+
+    desk.h = Desk::window(&desk.data, desk.world.updater());
+    desk.h.app.remember("update_last_check", "0");
+    desk.let_startup_pass();
+    desk.h
+        .wait_for("comprobación", |app| !app.updates.is_busy());
+    assert!(!desk.h.app.updates.has_news());
+    assert!(!desk.h.sees("0.5.0"));
+    // It is still there for whoever asks.
+    desk.open();
+    desk.wait_until(UpdateStep::Offer);
+    assert!(desk.h.sees("Actualizar"));
+
+    desk.h.click("Buscar una vez al día");
+    assert_eq!(desk.setting("update_check").as_deref(), Some("false"));
+    let checks = desk.checks();
+    desk.h = Desk::window(&desk.data, desk.world.updater());
+    assert!(!desk.h.app.updates.automatic);
+    desk.h.app.remember("update_last_check", "0");
+    desk.let_startup_pass();
+    desk.h.pause(0.1);
+    assert_eq!(desk.checks(), checks);
+}
+
+#[test]
+fn updates_and_restarts_only_after_the_usual_questions() {
+    let mut desk = Desk::new();
+    desk.h.connect();
+    desk.open();
+    desk.wait_until(UpdateStep::Offer);
+    // A reflex Enter does nothing: the keyboard starts in «Cerrar».
+    desk.h.texts();
+    desk.h.key(Modifiers::NONE, Key::Enter);
+    assert!(!desk.h.app.updates.open);
+    assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
+
+    desk.open();
+    desk.h.click("Actualizar");
+    desk.wait_until(UpdateStep::Ready);
+    assert_eq!(desk.world.installed_versions(), ["0.5.0", "0.5.0"]);
+    assert!(desk.h.sees("DB Craft 0.5.0 está instalada."));
+
+    // An open transaction would be lost.
+    desk.h.app.updates.open = false;
+    desk.h.write("BEGIN");
+    desk.h.key(Modifiers::COMMAND, Key::Enter);
+    desk.h.wait_for("transacción", |app| {
+        !app.tabs[0].unsaved_work().is_empty() && !app.tabs[0].is_running()
+    });
+    desk.open();
+    desk.h.pause(1.0);
+    let button = desk.h.place("Reiniciar ahora");
+    desk.h.click_at(button);
+    assert!(desk.h.app.is_restarting());
+    desk.h
+        .wait_for("guardado", |app| app.text_lost_on_exit().is_empty());
+    let mut output = desk.h.close_window();
+    // It may first wait for the consoles to be saved.
+    let started = Instant::now();
+    while desk.h.app.confirmation.is_none() {
+        assert!(asked_to_stay(&output) && started.elapsed().as_secs() < 20);
+        std::thread::sleep(Duration::from_millis(20));
+        output = desk.h.close_window();
+    }
+    assert!(asked_to_stay(&output));
+    assert!(desk.h.sees("¿Reiniciar DB Craft?"));
+    assert!(desk.h.sees("tiene una transacción abierta"));
+    desk.h.click("Cancelar");
+    assert!(!desk.h.app.is_restarting(), "closing later is only closing");
+    assert_eq!(desk.h.app.updates.step, UpdateStep::Ready);
+
+    desk.h.app.restart_to_update();
+    desk.h.close_window();
+    let question = desk.h.app.confirmation.as_ref().unwrap();
+    assert!(matches!(question.action, ConfirmedAction::CloseApp));
+    desk.h.click("Reiniciar de todos modos");
+    assert!(desk.h.app.close_confirmed && desk.h.app.is_restarting());
+    assert!(!asked_to_stay(&desk.h.close_window()));
+}
+
+#[test]
+fn a_bad_signature_is_told_and_nothing_changes() {
+    let mut desk = Desk::new();
+    let signature = desk.world.asset("SHA256SUMS.txt.sig");
+    let other = common::sign(b"something else");
+    desk.world.answer(&signature, Answer::ok(other));
+    desk.open();
+    desk.wait_until(UpdateStep::Offer);
+    desk.h.click("Actualizar");
+    let text = desk.wait_for_failure();
+    assert!(text.contains("La firma de esta versión no es válida."));
+    assert!(text.ends_with("La versión instalada no ha cambiado."));
+    assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
+    let commands = desk.h.click("Abrir página de descarga");
+    let page = "https://github.com/jepierre-dev/db-craft/releases/tag/v0.5.0";
+    let opens = |c: &OutputCommand| matches!(c, OutputCommand::OpenUrl(open) if open.url == page);
+    assert!(commands.iter().any(opens));
+}
+
+#[test]
+fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
+    let mut desk = Desk::new();
+    desk.world.publish_package(Answer {
+        stop_at: Some(1_000),
+        ..Answer::ok(desk.world.good_package("0.5.0"))
+    });
+    desk.open();
+    desk.wait_until(UpdateStep::Offer);
+    desk.h.click("Actualizar");
+    let advances = |step: &UpdateStep| matches!(step, UpdateStep::Downloading { total, .. } if total.is_some());
+    desk.h
+        .wait_for("descarga", |app| advances(&app.updates.step));
+    assert!(desk.h.sees("Descargando DB Craft 0.5.0"));
+    desk.h.click("Seguir trabajando");
+    assert!(!desk.h.app.dialog_open());
+    desk.h.write("SELECT 1");
+    desk.open();
+    assert_eq!(desk.checks(), 1, "it does not start again");
+    desk.h.click("Cancelar");
+    desk.wait_until(UpdateStep::Offer);
+    assert_eq!(desk.world.files().len(), 2);
+
+    // Closing the app also cancels it, and waits until it has tidied up.
+    desk.h.click("Actualizar");
+    desk.h
+        .wait_for("descarga", |app| advances(&app.updates.step));
+    desk.h.app.finish_update();
+    assert_eq!(desk.world.files().len(), 2);
+    assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
+}
+
+/// As long as `RELEASE_KEYS` is empty, this is what users have.
+#[test]
+fn without_a_release_key_it_only_opens_the_page() {
+    let desk = Desk::new();
+    let source = Source {
+        keys: Vec::new(),
+        ..desk.world.source()
+    };
+    let app = desk.world.installed("dbcraft");
+    let updater = Updater::new(Version::new(0, 4, 0), Some(app), source);
+    let mut h = Desk::window(&desk.data, updater);
+    h.app.open_updates();
+    h.wait_for("oferta", |app| app.updates.step == UpdateStep::Offer);
+    let found = h.app.updates.found.as_ref().unwrap();
+    assert_eq!(found.way, Way::Page(Obstacle::NoKey));
+    assert!(h.sees("todavía no van firmadas"));
+    assert!(!h.texts().iter().any(|(text, _)| text == "Actualizar"));
+    let commands = h.click("Abrir página de descarga");
+    assert!(commands
+        .iter()
+        .any(|c| matches!(c, OutputCommand::OpenUrl(_))));
+    assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
+    assert_eq!(Source::github().keys.len(), RELEASE_KEYS.len());
+}
+
+#[test]
+fn it_is_in_the_palette_and_in_the_side_bar() {
+    let mut desk = Desk::new();
+    desk.h.key(Modifiers::COMMAND, Key::K);
+    desk.h.type_text("actualiz");
+    desk.h.key(Modifiers::NONE, Key::Enter);
+    assert!(desk.h.app.updates.open);
+    desk.world.answer(LIST, Answer::ok("[]"));
+    desk.h.wait_for("respuesta", |app| !app.updates.is_busy());
+    assert!(desk.h.sees(TITLE) && desk.h.sees("Tienes DB Craft 0.4.0."));
+    let output = desk.h.frame(Vec::new(), Modifiers::NONE);
+    assert!(!asked_to_close(&output));
+    desk.h.key(Modifiers::NONE, Key::Escape);
+    assert!(!desk.h.app.updates.open);
+    // The last button of the left bar but one.
+    let height = desk.h.screen.y;
+    let mut place = desk.h.place("Ctrl+K para buscar");
+    place.x = 19.0;
+    for y in (0..height as i32).rev().step_by(4) {
+        place.y = y as f32;
+        desk.h.pause(1.0);
+        desk.h.click_at(place);
+        if desk.h.app.updates.open {
+            return;
+        }
+    }
+    panic!("no button opens it");
+}

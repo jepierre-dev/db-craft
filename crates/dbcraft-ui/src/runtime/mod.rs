@@ -9,6 +9,7 @@ pub mod host_keys;
 mod results;
 mod sessions;
 pub mod sql_files;
+pub mod updates;
 pub mod vault;
 pub mod vault_chain;
 pub mod worker;

@@ -33,6 +33,7 @@ pub mod structure;
 pub mod toasts;
 pub mod tool_stripe;
 pub mod toolbar;
+pub mod updates;
 pub mod welcome;
 pub mod workspace;
 

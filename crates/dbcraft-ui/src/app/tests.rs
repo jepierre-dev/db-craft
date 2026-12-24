@@ -11,7 +11,10 @@ use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
 use dbcraft_storage::{AppStore, MemorySecretStore};
 use eframe::App;
-use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2};
+use egui::{
+    Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, Shape, Vec2, ViewportEvent,
+    ViewportId,
+};
 use uuid::Uuid;
 
 use super::DbCraftApp;
@@ -76,6 +79,71 @@ impl Harness {
         let app = &mut self.app;
         app.raw_input_hook(&self.ctx, &mut input);
         self.ctx.run(input, |ctx| app.update(ctx, &mut frame))
+    }
+
+    /// Texts of a new frame, with the center of each one.
+    pub fn texts(&mut self) -> Vec<(String, Pos2)> {
+        fn collect(shape: &Shape, found: &mut Vec<(String, Pos2)>) {
+            match shape {
+                Shape::Text(text) => {
+                    let center = text.visual_bounding_rect().center();
+                    found.push((text.galley.text().to_string(), center));
+                }
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, found)),
+                _ => {}
+            }
+        }
+        // The first one lays out what is new and the second one paints it.
+        self.frame(Vec::new(), Modifiers::NONE);
+        let output = self.frame(Vec::new(), Modifiers::NONE);
+        let mut found = Vec::new();
+        let shapes = output.shapes.iter();
+        shapes.for_each(|s| collect(&s.shape, &mut found));
+        found
+    }
+
+    pub fn sees(&mut self, text: &str) -> bool {
+        self.texts().iter().any(|(t, _)| t.contains(text))
+    }
+
+    /// Where the last control with exactly this text is: a dialog is painted after the rest.
+    pub fn place(&mut self, text: &str) -> Pos2 {
+        let texts = self.texts();
+        let found = texts.iter().rfind(|(t, _)| t == text);
+        found
+            .unwrap_or_else(|| panic!("no «{text}» in {texts:?}"))
+            .1
+    }
+
+    pub fn click_at(&mut self, pos: Pos2) -> Vec<OutputCommand> {
+        self.frame(vec![Event::PointerMoved(pos)], Modifiers::NONE);
+        let mut commands = Vec::new();
+        for pressed in [true, false] {
+            let event = Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let output = self.frame(vec![event], Modifiers::NONE);
+            commands.extend(output.platform_output.commands);
+        }
+        commands
+    }
+
+    pub fn click(&mut self, text: &str) -> Vec<OutputCommand> {
+        // Two different clicks, not a double one.
+        self.pause(1.0);
+        let pos = self.place(text);
+        self.click_at(pos)
+    }
+
+    /// As when the user closes the window. The answer is in the commands of the output.
+    pub fn close_window(&mut self) -> egui::FullOutput {
+        let mut input = egui::RawInput::default();
+        let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
+        viewport.events.push(ViewportEvent::Close);
+        self.frame_with(input)
     }
 
     /// Whether the dialog with that name was drawn in the last frame.

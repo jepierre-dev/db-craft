@@ -87,6 +87,22 @@ pub fn render_tool_stripe(app: &mut DbCraftApp, ctx: &egui::Context) {
                 if theme::icon_switch(ui, &p, "tema", (icon, color), tip).clicked() {
                     app.toggle_theme(ctx);
                 }
+
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let has_news = app.updates.has_news();
+                let tip = if has_news {
+                    "Actualizaciones: hay una versión nueva"
+                } else {
+                    "Buscar actualizaciones"
+                };
+                let button = stripe_button(ui, &p, Icon::Update, false, tip);
+                if has_news {
+                    let center = button.rect.right_top() + Vec2::new(-6.0, 6.0);
+                    ui.painter().circle_filled(center, 3.5, p.accent_fg);
+                }
+                if button.clicked() {
+                    app.open_updates();
+                }
             });
         });
 }

@@ -21,6 +21,7 @@ pub mod ssh_form;
 pub mod ssh_prompt;
 pub mod tab;
 pub mod text_edit;
+pub mod updates;
 
 pub use completion::{CompletedField, CompletionState, ListKey};
 pub use confirm::{Confirmation, ConfirmedAction};

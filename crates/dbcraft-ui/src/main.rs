@@ -18,6 +18,7 @@ use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
 use dbcraft_ssh::{default_known_hosts, HostTrust, SshTunnels, TunnelOptions};
 use dbcraft_storage::{AppStore, SpillDir};
+use dbcraft_update::Updater;
 
 use crate::app::DbCraftApp;
 use crate::runtime::agents::AgentApps;
@@ -26,6 +27,12 @@ use crate::runtime::agents::AgentApps;
 const RESULTS_MEMORY: usize = 256 * 1024 * 1024;
 
 fn main() -> eframe::Result<()> {
+    // An older version asks this before letting this one take its place: nothing else, and
+    // without touching any data.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("dbcraft {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -62,6 +69,9 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_icon(Arc::new(icon));
     }
 
+    // Before anything can replace the program.
+    let updater = Updater::for_this_program(env!("CARGO_PKG_VERSION"));
+
     let native_options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -72,6 +82,7 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(move |cc| {
             let app = DbCraftApp::new(cc, registry, store, pool);
+            let app = app.with_updates(updater);
             Ok(Box::new(app.with_agent_apps(std::sync::Arc::new(|| {
                 AgentApps {
                     paths: ClientPaths::from_system(),

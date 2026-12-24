@@ -94,11 +94,16 @@ impl DbCraftApp {
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         // This question replaces the one on screen, which stays without an answer.
         self.cancel_confirmation();
+        let (title, accept_label) = if self.is_restarting() {
+            ("¿Reiniciar DB Craft?", "Reiniciar de todos modos")
+        } else {
+            ("¿Cerrar DB Craft?", "Cerrar de todos modos")
+        };
         self.confirmation = Some(Confirmation {
-            title: "¿Cerrar DB Craft?".to_string(),
+            title: title.to_string(),
             reasons,
             sql: None,
-            accept_label: "Cerrar de todos modos",
+            accept_label,
             action: ConfirmedAction::CloseApp,
         });
     }

@@ -1,0 +1,117 @@
+use dbcraft_update::{Release, Way};
+
+/// The «Actualizaciones» dialog, and what is known about newer versions.
+#[derive(Default)]
+pub struct UpdatesState {
+    pub open: bool,
+    /// Look for them once a day without being asked.
+    pub automatic: bool,
+    /// A version that the user does not want to hear about.
+    pub skipped: Option<String>,
+    pub found: Option<Found>,
+    pub step: UpdateStep,
+}
+
+pub struct Found {
+    pub release: Release,
+    pub way: Way,
+    /// The notes of the release, as they are shown.
+    pub notes: String,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub enum UpdateStep {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    /// There is a newer version, in `found`.
+    Offer,
+    Downloading {
+        done: u64,
+        total: Option<u64>,
+    },
+    /// Replacing the programs: it can no longer be cancelled.
+    Installing,
+    /// The new version is in its place and will be the one that opens next time.
+    Ready,
+    Failed(String),
+}
+
+impl UpdatesState {
+    /// Whether there is something that the user may want to see.
+    pub fn has_news(&self) -> bool {
+        match self.step {
+            UpdateStep::Ready => true,
+            _ => self
+                .found
+                .as_ref()
+                .is_some_and(|found| !self.is_skipped(&found.release)),
+        }
+    }
+
+    pub fn is_skipped(&self, release: &Release) -> bool {
+        self.skipped.as_deref() == Some(release.version.to_string().as_str())
+    }
+
+    /// Whether something is going on, and so nothing else can start.
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self.step,
+            UpdateStep::Checking | UpdateStep::Downloading { .. } | UpdateStep::Installing
+        )
+    }
+}
+
+/// Markdown of a release as plain text. Links lose their address: the notes are not signed.
+pub fn plain_notes(markdown: &str) -> String {
+    let mut text = String::new();
+    for line in markdown.lines() {
+        let line = line.trim_start_matches(['>', ' ']).trim_end();
+        // «[!IMPORTANT]» only gives a color to what follows.
+        if line.starts_with("[!") && line.ends_with(']') {
+            continue;
+        }
+        let line = match line.strip_prefix(['-', '*']) {
+            Some(item) if item.starts_with(' ') => format!("•{item}"),
+            _ => line.trim_start_matches('#').trim_start().to_string(),
+        };
+        text += &without_links(&line.replace("**", "").replace('`', ""));
+        text.push('\n');
+    }
+    text.trim().to_string()
+}
+
+fn without_links(line: &str) -> String {
+    let (mut text, mut rest) = (String::new(), line);
+    while let Some((before, link)) = rest.split_once('[') {
+        let parts = link.split_once("](").and_then(|(label, after)| {
+            let (_, after) = after.split_once(')')?;
+            Some((label, after))
+        });
+        let Some((label, after)) = parts else {
+            break;
+        };
+        text += before;
+        text += label;
+        rest = after;
+    }
+    text + rest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_are_read_without_their_marks() {
+        let notes = "> [!IMPORTANT]\n> **Update** from [0.3.0](https://x.y/z).\n\n## Added\n\n\
+                     - One `thing`\n* Two [a](b) and [c](d)\n- 2 * 3 [no link] -x\n";
+        assert_eq!(
+            plain_notes(notes),
+            "Update from 0.3.0.\n\nAdded\n\n• One thing\n• Two a and c\n• 2 * 3 [no link] -x"
+        );
+        assert_eq!(plain_notes(""), "");
+        assert_eq!(plain_notes("[a](b"), "[a](b");
+    }
+}

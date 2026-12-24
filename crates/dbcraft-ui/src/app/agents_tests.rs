@@ -7,9 +7,7 @@ use std::time::Duration;
 use dbcraft_core::{AgentAccess, AgentGrant, ConnectionConfig, DbValue};
 use dbcraft_mcp::clients::{ClientKind, ClientPaths, ClientStatus, ServerEntry};
 use dbcraft_storage::{AgentCall, AgentOutcome, AppStore, MemorySecretStore};
-use egui::{
-    Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Shape, ViewportEvent, ViewportId,
-};
+use egui::{Key, Modifiers, OutputCommand, Pos2};
 use uuid::Uuid;
 
 use super::tests::{Harness, TempDir};
@@ -59,22 +57,7 @@ impl Panel {
 
     /// Texts of a new frame, with the center of each one.
     fn texts(&mut self) -> Vec<(String, Pos2)> {
-        fn collect(shape: &Shape, found: &mut Vec<(String, Pos2)>) {
-            match shape {
-                Shape::Text(text) => {
-                    let center = text.visual_bounding_rect().center();
-                    found.push((text.galley.text().to_string(), center));
-                }
-                Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, found)),
-                _ => {}
-            }
-        }
-        // The first one lays out what is new and the second one paints it.
-        self.h.frame(Vec::new(), Modifiers::NONE);
-        let output = self.h.frame(Vec::new(), Modifiers::NONE);
-        let mut found = Vec::new();
-        let shapes = output.shapes.iter();
-        shapes.for_each(|s| collect(&s.shape, &mut found));
+        let found = self.h.texts();
         assert!(found.iter().all(|(text, _)| !text.contains(SECRET)));
         found
     }
@@ -105,31 +88,15 @@ impl Panel {
     }
 
     fn click_at(&mut self, pos: Pos2) -> Option<String> {
-        self.h
-            .frame(vec![Event::PointerMoved(pos)], Modifiers::NONE);
-        let mut copied = None;
-        for pressed in [true, false] {
-            let event = Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            let output = self.h.frame(vec![event], Modifiers::NONE);
-            for command in output.platform_output.commands {
-                if let OutputCommand::CopyText(text) = command {
-                    copied = Some(text);
-                }
-            }
-        }
-        copied
+        let commands = self.h.click_at(pos).into_iter();
+        commands.rev().find_map(|command| match command {
+            OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        })
     }
 
     fn close_window(&mut self) {
-        let mut input = egui::RawInput::default();
-        let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
-        viewport.events.push(ViewportEvent::Close);
-        self.h.frame_with(input);
+        self.h.close_window();
     }
 
     fn grant(&self, id: Uuid) -> AgentGrant {

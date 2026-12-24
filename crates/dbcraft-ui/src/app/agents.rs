@@ -204,9 +204,13 @@ impl DbCraftApp {
     pub(crate) fn cancel_confirmation(&mut self) {
         self.forget_script();
         let declined = self.take_confirmation().map(|c| c.action);
-        if let Some(ConfirmedAction::ChangeAgentApp { .. }) = declined {
-            self.agents.busy = None;
-            self.ask_agents(AgentRequest::ForgetProposal);
+        match declined {
+            Some(ConfirmedAction::ChangeAgentApp { .. }) => {
+                self.agents.busy = None;
+                self.ask_agents(AgentRequest::ForgetProposal);
+            }
+            Some(ConfirmedAction::CloseApp) => self.forget_restart(),
+            _ => {}
         }
     }
 }
