@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dbcraft_core::{tokenize, OpenRead, QueryOptions, RowPage, RowSpace, RowStoreBuilder};
+use futures_util::future::join;
 use futures_util::{pin_mut, StreamExt};
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
@@ -26,6 +27,9 @@ const CHECK_OWN: &str = "SELECT (txid_current_if_assigned() IS NOT NULL)::int, \
      coalesce(max(setting::bigint) FILTER (WHERE name LIKE 'idle%'), 0), \
      coalesce(max(setting::bigint) FILTER (WHERE name LIKE 'tran%'), 0) \
      FROM pg_settings WHERE name IN ('idle_in_transaction_session_timeout', 'transaction_timeout')";
+
+/// The first of those questions alone.
+const WROTE: &str = "SELECT (txid_current_if_assigned() IS NOT NULL)::int";
 
 /// Every subtransaction that writes takes one of these, so two counts tell if a query did,
 /// even when the transaction of the user had written before.
@@ -74,6 +78,13 @@ impl ReadError {
         match may_be_done(&err) {
             true => ReadError::Unconfirmed(err),
             false => ReadError::Server(err),
+        }
+    }
+
+    pub(crate) fn after_a_done_write(self) -> Self {
+        match self {
+            ReadError::Local(err) => ReadError::Local(err.after_a_done_write()),
+            other => other,
         }
     }
 }
@@ -139,7 +150,7 @@ async fn open_in_own_transaction(
     let started = Instant::now();
     let name = declare(client, "BEGIN", sql).await?;
     let limit = options.max_rows.max(1);
-    let (page, pending) = fetch(
+    let (page, pending, wrote) = fetch(
         client,
         &name,
         stmt.columns().len(),
@@ -149,7 +160,7 @@ async fn open_in_own_transaction(
     )
     .await?;
     let (Some(pending), Some(idle)) = (pending, options.keep_open) else {
-        finish_own(client, &name, page.truncated).await?;
+        finish_own(client, &name, page.truncated, wrote).await?;
         return Ok(page);
     };
 
@@ -163,7 +174,7 @@ async fn open_in_own_transaction(
     let idle = allowed(idle_ms).map_or(idle, |max| idle.min(max));
     let idle = longest.map_or(idle, |max| idle.min(max.saturating_sub(started.elapsed())));
     if wrote != 0 || idle < SHORTEST_IDLE {
-        finish_own(client, &name, true).await?;
+        finish_own(client, &name, true, wrote != 0).await?;
         return Ok(page);
     }
 
@@ -191,7 +202,7 @@ async fn open_in_user_transaction(
     let [before] = ask_numbers(client, COUNT_WRITES).await?;
     let name = declare(client, "SAVEPOINT dbcraft_read", sql).await?;
     let limit = options.max_rows.max(1);
-    let (page, pending) = fetch(
+    let (page, pending, _) = fetch(
         client,
         &name,
         stmt.columns().len(),
@@ -240,11 +251,13 @@ pub(crate) async fn fetch_more(
         timer.abort();
     }
     let own = cursor.own_transaction;
+    let mut writes_before = 0;
     if !own {
+        [writes_before] = ask_numbers(client, COUNT_WRITES).await?;
         // Scrolling must never spoil the work of the user.
         client.batch_execute("SAVEPOINT dbcraft_read").await?;
     }
-    match next_page(client, &mut cursor, max_rows).await {
+    match next_page(client, &mut cursor, max_rows, writes_before).await {
         Ok((page, more)) => {
             if !own {
                 client
@@ -270,20 +283,29 @@ pub(crate) async fn fetch_more(
 }
 
 /// Reads the page and tells if the cursor can stay open. Its own transaction may end here.
+/// A query that has started to write runs to its end, whoever the transaction belongs to.
 async fn next_page(
     client: &Client,
     cursor: &mut Cursor,
     max_rows: usize,
+    writes_before: i64,
 ) -> Result<(RowPage, bool), ReadError> {
     let first = Some(&cursor.pending);
     let width = cursor.pending.len();
-    let (page, pending) =
+    let (page, pending, wrote) =
         fetch(client, &cursor.name, width, first, max_rows, &cursor.space).await?;
     let mut more = pending.is_some();
     if let Some(pending) = pending {
         cursor.pending = pending;
     }
     if !cursor.own_transaction {
+        if more {
+            let [after] = ask_numbers(client, COUNT_WRITES).await?;
+            if after != writes_before {
+                run_to_the_end(client, &cursor.name).await?;
+                more = false;
+            }
+        }
         return Ok((page, more));
     }
     if more {
@@ -297,7 +319,7 @@ async fn next_page(
         cursor.read.idle_limit = Some(idle.min(max.saturating_sub(cursor.started.elapsed())));
     }
     if !more {
-        finish_own(client, &cursor.name, page.truncated).await?;
+        finish_own(client, &cursor.name, page.truncated, wrote).await?;
     }
     Ok((page, more))
 }
@@ -341,7 +363,8 @@ async fn ask_numbers<const N: usize>(client: &Client, sql: &str) -> PgResult<[i6
     Ok(numbers)
 }
 
-/// Fetches one row more than asked for, to know whether there is another page.
+/// Fetches one row more than asked for, to know whether there is another page. Also tells whether
+/// the transaction had written something by then.
 async fn fetch(
     client: &Client,
     name: &str,
@@ -349,7 +372,7 @@ async fn fetch(
     first: Option<&Row>,
     max_rows: usize,
     space: &Arc<RowSpace>,
-) -> Result<(RowPage, Option<Row>), ReadError> {
+) -> Result<(RowPage, Option<Row>, bool), ReadError> {
     let mut builder = RowStoreBuilder::new(width, Arc::clone(space));
     if let Some(row) = first {
         push_pg_row(&mut builder, row)?;
@@ -357,36 +380,49 @@ async fn fetch(
     let wanted = max_rows + 1 - builder.len();
     let no_params: [&(dyn ToSql + Sync); 0] = [];
     let sql = format!("FETCH FORWARD {wanted} FROM {name}");
-    let stream = client.query_raw(&sql, no_params).await?;
-    pin_mut!(stream);
+    let stmt = client.prepare(&sql).await?;
     let mut pending = None;
-    while let Some(row) = stream.next().await {
-        let row = row?;
-        if builder.len() == max_rows {
-            pending = Some(row);
-        } else {
-            push_pg_row(&mut builder, &row)?;
+    let read = async {
+        let stream = client.query_raw(&stmt, no_params).await?;
+        pin_mut!(stream);
+        while let Some(row) = stream.next().await {
+            let row = row?;
+            if builder.len() == max_rows {
+                pending = Some(row);
+            } else {
+                push_pg_row(&mut builder, &row)?;
+            }
         }
-    }
+        Ok::<(), ReadError>(())
+    };
+    // Sent right behind, in this order, so asking does not take another round trip.
+    let (read, wrote) = join(read, ask_numbers(client, WROTE)).await;
+    read?;
+    let [wrote] = wrote?;
     let page = RowPage {
         rows: builder.finish()?,
         truncated: pending.is_some(),
         more: None,
     };
-    Ok((page, pending))
+    Ok((page, pending, wrote != 0))
 }
 
 /// Ends the transaction of a read. If it wrote something, the query first runs to its end: with
 /// autocommit all its effects would have been saved, not only those of the rows on screen.
-async fn finish_own(client: &Client, name: &str, truncated: bool) -> Result<(), ReadError> {
-    if truncated {
-        let [wrote, ..]: [i64; 3] = ask_numbers(client, CHECK_OWN).await?;
-        if wrote != 0 {
-            run_to_the_end(client, name).await?;
-        }
+async fn finish_own(
+    client: &Client,
+    name: &str,
+    truncated: bool,
+    wrote: bool,
+) -> Result<(), ReadError> {
+    if truncated && wrote {
+        run_to_the_end(client, name).await?;
     }
-    let saved = client.batch_execute("COMMIT").await;
-    saved.map_err(ReadError::when_saving)
+    let ended = client.batch_execute("COMMIT").await;
+    ended.map_err(match wrote {
+        true => ReadError::when_saving,
+        false => ReadError::Server,
+    })
 }
 
 async fn run_to_the_end(client: &Client, name: &str) -> PgResult<()> {

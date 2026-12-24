@@ -1,4 +1,6 @@
-use dbcraft_core::{apply_row_edits, DatabaseDriver, DbValue, EngineKind, ObjectKind, ResultSet};
+use dbcraft_core::{
+    apply_row_edits, DatabaseDriver, DbValue, EngineKind, ObjectKind, ResultSet, RowPool, RowSpace,
+};
 
 use super::*;
 use crate::SqliteDriver;
@@ -328,6 +330,58 @@ async fn writes_that_return_rows_are_saved_before_answering() {
     let rs = open_rows(s, &sql, 10).await;
     assert!(rs.truncated && rs.more.is_none());
     assert_eq!(count(s, "SELECT count(*) FROM t").await, DbValue::Int(25));
+}
+
+#[tokio::test]
+async fn a_write_with_more_rows_than_fit_tells_if_it_fails_at_the_end() {
+    let mut session = session_with(&[
+        "PRAGMA foreign_keys = ON",
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+        "CREATE TABLE t (id INTEGER REFERENCES parent DEFERRABLE INITIALLY DEFERRED, v TEXT)",
+    ])
+    .await;
+    let s = session.as_mut();
+    let sql = format!("{} RETURNING id", numbers(25));
+    let err = s.execute(&sql, paged(10)).await.unwrap_err();
+    assert!(err.to_string().contains("FOREIGN KEY"), "{err}");
+    assert_eq!(count(s, "SELECT count(*) FROM t").await, DbValue::Int(0));
+}
+
+#[tokio::test]
+async fn rows_that_cannot_be_kept_do_not_hide_that_the_write_was_done() {
+    let mut session = session_with(&["CREATE TABLE t (id INTEGER, v TEXT)"]).await;
+    let s = session.as_mut();
+    let no_room = || QueryOptions {
+        space: RowSpace::new(RowPool::new(0, None)),
+        ..QueryOptions::default()
+    };
+    let sql = format!("{} RETURNING id", numbers(25));
+    let err = s.execute(&sql, no_room()).await.unwrap_err();
+    assert!(matches!(err, DbError::Storage(_)), "{err}");
+    let told = err.to_string();
+    assert!(told.contains("sus cambios sí se hicieron"), "{told}");
+    assert_eq!(count(s, "SELECT count(*) FROM t").await, DbValue::Int(25));
+    let err = s.execute("SELECT * FROM t", no_room()).await.unwrap_err();
+    assert!(!err.to_string().contains("sus cambios"), "{err}");
+}
+
+#[tokio::test]
+async fn a_rejected_commit_leaves_the_transaction_open() {
+    let mut session = session_with(&[
+        "PRAGMA foreign_keys = ON",
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+        "CREATE TABLE t (id INTEGER REFERENCES parent DEFERRABLE INITIALLY DEFERRED)",
+        "BEGIN",
+        "INSERT INTO t VALUES (1)",
+    ])
+    .await;
+    let commit = session.execute("COMMIT", QueryOptions::default()).await;
+    assert!(commit.is_err());
+    assert_eq!(session.tx_state(), TxState::InTransaction);
+    for sql in ["INSERT INTO parent VALUES (1)", "COMMIT"] {
+        session.execute(sql, QueryOptions::default()).await.unwrap();
+    }
+    assert_eq!(session.tx_state(), TxState::Idle);
 }
 
 #[tokio::test(flavor = "multi_thread")]

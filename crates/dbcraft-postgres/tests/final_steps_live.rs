@@ -302,6 +302,85 @@ async fn what_the_server_undoes_is_still_told_as_such() {
     assert_eq!(text(&mut session, COUNT).await, "0");
 }
 
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn there_is_no_doubt_about_what_only_reads() {
+    let _turn = Turn::take();
+    let mut session = open(&config()).await;
+    for sql in TABLE {
+        run(&mut session, sql).await;
+    }
+    run(
+        &mut session,
+        "INSERT INTO dbc_test_final.t SELECT g FROM generate_series(1, 20) g",
+    )
+    .await;
+    let (pooler, far) = through_a_pooler().await;
+    let mut read_only = far.clone();
+    read_only.read_only = true;
+    for (sql, lost) in [
+        ("EXPLAIN DELETE FROM dbc_test_final.t", "EXPLAIN"),
+        ("PREPARE p AS SELECT 1", "PREPARE"),
+        ("SELECT id FROM dbc_test_final.t", "COMMIT"),
+        ("TABLE dbc_test_final.t", "COMMIT"),
+        ("VALUES (1)", "COMMIT"),
+    ] {
+        for config in [&far, &read_only] {
+            // With all the rows, and with some left.
+            for max_rows in [5, 100] {
+                let mut console = open(config).await;
+                pooler.lose_the_answer_to(lost);
+                let options = QueryOptions {
+                    max_rows,
+                    ..QueryOptions::default()
+                };
+                let error = console.execute(sql, options).await.unwrap_err();
+                assert!(!matches!(error, DbError::Unconfirmed(_)), "{sql}: {error}");
+            }
+        }
+    }
+    // This one does run what it explains.
+    let mut console = open(&far).await;
+    pooler.lose_the_answer_to("EXPLAIN");
+    let sql = "EXPLAIN ANALYZE DELETE FROM dbc_test_final.t";
+    let error = console.execute(sql, QueryOptions::default()).await;
+    let error = error.unwrap_err();
+    assert!(matches!(error, DbError::Unconfirmed(_)), "{error}");
+    wait_for_rows(&mut session, "0").await;
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn after_a_rejected_commit_there_is_doubt_again() {
+    let _turn = Turn::take();
+    let mut session = open(&config()).await;
+    for sql in TABLE {
+        run(&mut session, sql).await;
+    }
+    run(
+        &mut session,
+        "CREATE TABLE dbc_test_final.child (id int REFERENCES dbc_test_final.t \
+         DEFERRABLE INITIALLY DEFERRED)",
+    )
+    .await;
+    let (pooler, far) = through_a_pooler().await;
+    let mut console = open(&far).await;
+    run(&mut console, "BEGIN").await;
+    run(&mut console, "INSERT INTO dbc_test_final.child VALUES (9)").await;
+    let result = console.execute("COMMIT", QueryOptions::default()).await;
+    assert!(matches!(result, Err(DbError::Query(_))), "{result:?}");
+
+    pooler.lose_the_answer_to("INSERT");
+    let sql = "INSERT INTO dbc_test_final.t SELECT g FROM generate_series(1, 3) g RETURNING id";
+    let one = QueryOptions {
+        max_rows: 1,
+        ..QueryOptions::default()
+    };
+    let error = console.execute(sql, one).await.unwrap_err();
+    assert!(matches!(error, DbError::Unconfirmed(_)), "{error}");
+    wait_for_rows(&mut session, "3").await;
+}
+
 /// Applies the plan while another session makes it wait, and marks the connection as production
 /// in the meantime.
 async fn mark_while_it_waits(

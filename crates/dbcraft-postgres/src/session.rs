@@ -7,12 +7,13 @@ use dbcraft_core::domain::schema::{
 };
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
-    escapes_read_only, leading_keywords, CancelHandle, ColumnMeta, DatabaseSession, DbError,
-    ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage, RowStoreBuilder,
-    ServerInfo, TableDetails, TxState,
+    escapes_read_only, leading_keywords, tokenize, CancelHandle, ColumnMeta, DatabaseSession,
+    DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage,
+    RowStoreBuilder, ServerInfo, TableDetails, TxState,
 };
 use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{CancelToken, Client, Statement};
 
@@ -97,7 +98,11 @@ impl PostgresSession {
             let slot = &self.cursor;
             cursor::open(&self.client, slot, &stmt, sql, options, in_transaction).await?
         } else {
-            self.run_as_written(&stmt, options, failed).await?
+            let page = self.run_as_written(&stmt, options, failed).await;
+            match saves_when_it_ends(TxState::Idle, sql) {
+                true => page.map_err(ReadError::after_a_done_write)?,
+                false => page?,
+            }
         };
         Ok(Output::Rows {
             columns: column_metadata(&stmt),
@@ -105,8 +110,8 @@ impl PostgresSession {
         })
     }
 
-    /// For statements that write and return rows: they run to completion, and only the rows
-    /// that fit are kept.
+    /// For statements that may write and return rows: only the rows that fit are kept, but all
+    /// are read, because the server can still reject the whole statement after the last one.
     async fn run_as_written(
         &self,
         stmt: &Statement,
@@ -116,6 +121,7 @@ impl PostgresSession {
         let limit = options.max_rows.max(1);
         let mut builder = RowStoreBuilder::new(stmt.columns().len(), Arc::clone(&options.space));
         let mut truncated = false;
+        let mut stored = Ok(());
         let no_params: [&(dyn ToSql + Sync); 0] = [];
         let stream = self.client.query_raw(stmt, no_params).await;
         let stream = stream.map_err(failed)?;
@@ -124,15 +130,28 @@ impl PostgresSession {
             let row = row.map_err(failed)?;
             if builder.len() == limit {
                 truncated = true;
-                break;
+            } else if stored.is_ok() {
+                stored = push_pg_row(&mut builder, &row);
             }
-            push_pg_row(&mut builder, &row)?;
         }
+        stored?;
         Ok(RowPage {
             rows: builder.finish()?,
             truncated,
             more: None,
         })
+    }
+
+    /// For when the server rejects a statement that ends the transaction. If it was while saving,
+    /// there is no transaction left; if it was before trying, as with a syntax error, it goes on
+    /// and is failed. Only the server knows, and it refuses any query in the second case.
+    async fn state_after_rejecting_the_end(&self) -> TxState {
+        match self.client.batch_execute("SELECT 1").await {
+            Err(err) if err.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) => {
+                TxState::FailedTransaction
+            }
+            _ => TxState::Idle,
+        }
     }
 
     /// Ends the open read, if any, so what comes next runs exactly as without it.
@@ -198,6 +217,13 @@ fn column_metadata(stmt: &Statement) -> Vec<ColumnMeta> {
         .collect()
 }
 
+/// Whether `sql` is one of those that close the transaction, even if they are rejected.
+fn ends_transaction(sql: &str) -> bool {
+    let words = leading_keywords(sql);
+    let first = words.first().map(String::as_str);
+    matches!(first, Some("COMMIT" | "END" | "PREPARE"))
+}
+
 /// The protocol status byte is not exposed by `tokio-postgres`, so the transaction state is
 /// derived from the statements that change it.
 fn next_tx_state(current: TxState, sql: &str, succeeded: bool) -> TxState {
@@ -230,8 +256,15 @@ fn saves_when_it_ends(current: TxState, sql: &str) -> bool {
         }
         (
             TxState::Idle,
-            Some("BEGIN" | "START" | "SHOW" | "SET" | "RESET" | "DISCARD" | "LISTEN"),
+            Some(
+                "BEGIN" | "START" | "SHOW" | "SET" | "RESET" | "DISCARD" | "LISTEN" | "PREPARE"
+                | "DEALLOCATE" | "FETCH" | "MOVE" | "CLOSE",
+            ),
         ) => false,
+        // With `ANALYZE` it runs what it explains, unless told otherwise.
+        (TxState::Idle, Some("EXPLAIN")) => tokenize(sql)
+            .iter()
+            .any(|t| t.is_word(sql, "ANALYZE") || t.is_word(sql, "ANALYSE")),
         (TxState::Idle, _) => true,
         (TxState::InTransaction, Some("COMMIT" | "END")) => true,
         (TxState::InTransaction, Some("PREPARE")) => second == Some("TRANSACTION"),
@@ -323,6 +356,9 @@ impl DatabaseSession for PostgresSession {
             Err(ReadError::Server(_) | ReadError::Unconfirmed(_))
         );
         self.tx_state = next_tx_state(self.tx_state, sql, accepted);
+        if !accepted && self.tx_state != TxState::Idle && ends_transaction(sql) {
+            self.tx_state = self.state_after_rejecting_the_end().await;
+        }
 
         match result {
             Ok(Output::Affected(rows_affected)) => Ok(ExecutionOutcome::Affected {
@@ -382,6 +418,12 @@ mod tests {
             (Idle, "COMMIT", false),
             (Idle, "BEGIN", false),
             (Idle, "SHOW search_path", false),
+            (Idle, "PREPARE p AS INSERT INTO t VALUES (1)", false),
+            (Idle, "EXECUTE p", true),
+            (Idle, "EXPLAIN (COSTS off) DELETE FROM t", false),
+            (Idle, "EXPLAIN ANALYZE DELETE FROM t", true),
+            (Idle, "explain (verbose, analyse) DELETE FROM t", true),
+            (Idle, "WITH d AS (DELETE FROM t RETURNING *) TABLE d", true),
             (InTransaction, "INSERT INTO t VALUES (1)", false),
             (InTransaction, "-- fin\nCOMMIT", true),
             (InTransaction, "END", true),

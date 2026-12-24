@@ -90,6 +90,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Ctrl+K` and `Ctrl+W` no longer delete text from the editor.
 - Line numbers stay aligned when a long line wraps, and long file paths no longer break the layout.
 - A truncated PostgreSQL result no longer delays the next statement.
+- An `INSERT`, `UPDATE` or `DELETE` with `RETURNING` and more rows than fit no longer looks saved when the database rejects it at the end. In PostgreSQL the same goes for anything else that writes and returns rows.
+- After PostgreSQL rejects a `COMMIT`, the app no longer says that the transaction is still open.
 - The Windows executable no longer needs the Microsoft Visual C++ Redistributable.
 
 ## [0.1.0] - 2026-12-23
