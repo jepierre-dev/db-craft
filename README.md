@@ -18,6 +18,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
 - **Multi-Engine Architecture**: Clean/Hexagonal workspace where `dbcraft-ui` is completely decoupled from engine drivers via `DatabaseDriver`, `DatabaseSession`, and `EngineCapabilities`.
 - **PostgreSQL + SQLite out of the box**:
   - **PostgreSQL (`tokio-postgres` + `rustls`)**: connections to other computers encrypted and verified by default, type mapping by OID, lossless `NUMERIC`, native `CancelToken`, `pg_catalog` lazy introspection, and column metadata even on 0-row queries.
+  - **SSH tunnels for PostgreSQL**, with a password, a private key or the SSH agent, and without opening a local port.
   - **SQLite (`rusqlite` bundled)**: dedicated thread per session, `InterruptHandle` cancellation, and zero-setup `:memory:` mode.
 - **Safe & Productive Daily Workflow**:
   - Bounded streaming (`max_rows + 1`) so accidental unbounded `SELECT` queries never blow up RAM.
@@ -116,6 +117,7 @@ crates/
 ├── dbcraft-sqlite/     # SQLite adapter (rusqlite bundled)
 ├── dbcraft-postgres/   # PostgreSQL adapter (tokio-postgres)
 ├── dbcraft-storage/    # Local SQLite persistence + OS keyring SecretStore
+├── dbcraft-ssh/        # SSH tunnels
 ├── dbcraft-mcp/        # Local MCP server for AI agents, and its registration in other apps
 └── dbcraft-ui/         # Native desktop presentation (eframe/egui)
 ```

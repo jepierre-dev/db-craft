@@ -55,6 +55,8 @@ Reglas que no se pueden perder:
   escribe en `known_hosts`: si la huella antigua está ahí, la borra el usuario.
 - Tras un corte no se repite ninguna consulta. La conexión figura como perdida hasta que otra
   acción llegue a la base; esa acción abre un túnel nuevo.
+- Leer el esquema para las sugerencias nunca abre un túnel: solo usa uno que ya esté abierto. Si se
+  guarda la conexión con otro servidor o puerto SSH, lo que se sabía de ella se olvida.
 - Si el corte llega al aplicar un diseño, se dice qué quedó aplicado o que no se sabe, y se pide
   volver a leer la base. Nunca se afirma sin saberlo que se aplicó o que se descartó.
 - Para comparar destinos se usa `ConnectionConfig::same_destination`: el mismo `localhost` a
