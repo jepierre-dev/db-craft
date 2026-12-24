@@ -1,0 +1,4 @@
+# DB Craft 0.5.0
+abababababababababababababababababababababababababababababababab  dbcraft-v0.5.0-linux-x86_64.tar.gz
+abababababababababababababababababababababababababababababababab  dbcraft-v0.5.0-macos-aarch64.tar.gz
+abababababababababababababababababababababababababababababababab  dbcraft-v0.5.0-windows-x86_64.zip

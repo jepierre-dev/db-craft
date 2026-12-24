@@ -1216,17 +1216,39 @@ dependencies = [
  "dbcraft-sqlite",
  "dbcraft-ssh",
  "dbcraft-storage",
+ "dbcraft-update",
  "eframe",
  "egui",
  "egui_extras",
+ "flate2",
  "futures-util",
  "rfd",
  "rusqlite",
  "russh",
+ "rustls",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "dbcraft-update"
+version = "0.3.2"
+dependencies = [
+ "aws-lc-rs",
+ "flate2",
+ "rustls",
+ "rustls-native-certs",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots",
 ]
 
 [[package]]

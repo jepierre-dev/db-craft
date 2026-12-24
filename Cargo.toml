@@ -12,6 +12,7 @@ members = [
     "crates/dbcraft-postgres",
     "crates/dbcraft-ssh",
     "crates/dbcraft-mcp",
+    "crates/dbcraft-update",
     "crates/dbcraft-ui",
 ]
 
@@ -29,12 +30,15 @@ directories = "5"
 eframe = "0.31"
 egui = "0.31"
 egui_extras = { version = "0.31", default-features = false }
+# Same version and features as the one that egui brings in for its icons.
+flate2 = "1"
 futures-util = "0.3"
 rfd = "0.15"
 rusqlite = { version = "0.41", features = ["backup", "bundled", "chrono", "column_decltype", "serde_json"] }
 russh = { version = "0.67", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
+semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ssh-key = { version = "0.7", default-features = false, features = ["encryption"] }
@@ -42,6 +46,8 @@ thiserror = "2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net"] }
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["aws-lc-rs"] }
+# What tokio-postgres-rustls brings in.
+tokio-rustls = { version = "0.26", default-features = false }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -59,6 +65,7 @@ dbcraft-storage = { path = "crates/dbcraft-storage" }
 dbcraft-sqlite = { path = "crates/dbcraft-sqlite" }
 dbcraft-postgres = { path = "crates/dbcraft-postgres" }
 dbcraft-ssh = { path = "crates/dbcraft-ssh" }
+dbcraft-update = { path = "crates/dbcraft-update" }
 
 # Less than half the size of the default release build, in exchange for a slower compilation.
 [profile.release]
