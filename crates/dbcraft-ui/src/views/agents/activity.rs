@@ -4,7 +4,7 @@ use egui::{Color32, CornerRadius, FontId, Pos2, RichText, ScrollArea, Sense, Vec
 
 use super::wrapped;
 use crate::app::DbCraftApp;
-use crate::state::agents::call_label;
+use crate::state::agents::{call_label, client_label};
 use crate::theme::{self, Palette};
 use crate::views::history::local_time;
 
@@ -115,17 +115,9 @@ pub(super) fn title(entry: &AgentActivityEntry) -> String {
 }
 
 pub(super) fn detail(entry: &AgentActivityEntry) -> String {
-    let mut parts = vec![who(entry)];
+    let mut parts = vec![client_label(entry.client.as_deref())];
     parts.extend(entry.connection_name.clone());
     parts.join(" · ")
-}
-
-/// Nobody checks the name an agent gives itself.
-fn who(entry: &AgentActivityEntry) -> String {
-    match &entry.client {
-        Some(client) => format!("Dice ser {client}"),
-        None => "No se identificó".to_string(),
-    }
 }
 
 pub(super) fn outcome_color(outcome: AgentOutcome, p: &Palette) -> Color32 {

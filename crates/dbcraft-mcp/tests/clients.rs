@@ -93,6 +93,14 @@ fn each_application_gets_its_own_format() {
             json!({ "command": command, "args": [] }),
         ),
         (ClientKind::VsCode, vs_code),
+        (
+            ClientKind::Antigravity,
+            json!({ "command": command, "args": [] }),
+        ),
+        (
+            ClientKind::GeminiCli,
+            json!({ "command": command, "args": [] }),
+        ),
     ] {
         assert_eq!(
             parsed(kind),

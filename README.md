@@ -27,7 +27,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - SQL completion that knows your tables, columns and foreign keys, in consoles and in table filters.
   - Large results read by pages as you scroll, sorted and filtered by the server.
   - Diagrams of your real tables and relations, one click away in the explorer ("Diagrama") and exportable to SVG and Mermaid. Edit them and review the SQL, the risks and the data that would be lost before applying anything.
-  - AI agents (optional, off by default): choose which connections your agent can read and review what it does. What it reads is sent to the provider of its model. See [docs/MCP.md](./docs/MCP.md).
+  - AI agents (optional, off by default): choose which connections your agent can read and review what it does. The app connects Claude Code, Claude Desktop, Codex, Cursor, VS Code, Antigravity and Gemini CLI for you. What it reads is sent to the provider of its model. See [docs/MCP.md](./docs/MCP.md).
   - Consoles come back the next time, encrypted, even after a crash.
   - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).

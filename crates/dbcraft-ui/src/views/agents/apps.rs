@@ -3,7 +3,7 @@ use egui::{FontId, RichText};
 
 use super::wrapped;
 use crate::app::DbCraftApp;
-use crate::state::agents::{AppChange, AppNote, AppView};
+use crate::state::agents::{app_hint, AppChange, AppNote, AppView};
 use crate::theme::{self, Palette};
 
 enum Action {
@@ -118,6 +118,9 @@ fn app_row(
         let path = app.path.display().to_string();
         let width = ui.available_width();
         theme::elided_label(ui, &path, font, p.text_muted, width);
+        if let Some(hint) = app_hint(app.kind) {
+            wrapped(ui, hint, p.text_muted);
+        }
     }
     if let Some(note) = note {
         let color = if note.is_error { p.danger } else { p.success };

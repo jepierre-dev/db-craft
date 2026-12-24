@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- The "Agentes de IA" panel also connects Antigravity and Gemini CLI. Antigravity, Antigravity IDE and their terminal program share one file, so they are one entry. An old Antigravity that uses another file is not changed: the app asks you to update it. Gemini CLI has only been checked against its documentation and source code.
+- The activity of the agents shows the name of the application for Antigravity and Gemini CLI, which introduce themselves with a technical one.
+
 ### Fixed
 - The warnings before deleting or changing all the rows of a table no longer miss statements that the engine runs but the app took for part of a comment, a text or a name: after a lone carriage return or a text continued on another line in PostgreSQL, and after nested comments, names in brackets or backticks, or odd characters in SQLite.
 
