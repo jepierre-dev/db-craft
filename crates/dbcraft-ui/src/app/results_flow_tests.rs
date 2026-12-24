@@ -422,6 +422,50 @@ fn postgres_tables_are_read_edited_and_never_left_locked() {
 
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
+fn postgres_a_commit_that_saves_nothing_is_not_shown_as_a_success() {
+    let _turn = crate::app::postgres_turn::Turn::take();
+    let (mut program, _folder, table) = postgres();
+    let table = table.quoted('"');
+    let console = program.tab().id;
+    let start = |program: &mut Program, statements: &[&str]| {
+        let statements = statements.iter().map(|s| s.to_string()).collect();
+        program.app.start_statements(console, statements, None);
+        program.settle();
+    };
+    let fail = |program: &mut Program| {
+        program.run("BEGIN");
+        program.run(&format!("DELETE FROM {table}"));
+        start(program, &["SELECT 1 / 0"]);
+        assert_eq!(program.tab().tx_state, TxState::FailedTransaction);
+    };
+
+    fail(&mut program);
+    program.app.run_quick_sql("COMMIT");
+    program.settle();
+    let told = program.tab().last_error.clone().expect("not a success");
+    assert!(told.contains("no se guardó nada"), "{told}");
+    assert_eq!(program.tab().tx_state, TxState::Idle);
+    let entry = &program.app.history[0];
+    assert_eq!((entry.sql.as_str(), entry.row_count), ("COMMIT", None));
+    assert_eq!(entry.error_message.as_deref(), Some(told.as_str()));
+
+    // What comes next counted on those changes, and without a transaction it would be saved.
+    fail(&mut program);
+    let next = format!("DELETE FROM {table} WHERE id = 1");
+    start(&mut program, &["COMMIT", &next]);
+    let told = program.tab().last_error.clone().expect("not a success");
+    assert!(told.contains("no se guardó nada"), "{told}");
+    assert!(told.contains("La siguiente no se ejecutó"), "{told}");
+    program.run(&format!("SELECT count(*) FROM {table}"));
+    assert_eq!(program.rows().rows.value(0, 0), Some(DbValue::Int(25_000)));
+
+    // Asked for, it is what the user wanted.
+    fail(&mut program);
+    program.run("ROLLBACK");
+}
+
+#[test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
 fn postgres_forgets_the_reads_of_closed_consoles_and_programs() {
     let _turn = crate::app::postgres_turn::Turn::take();
     // Two programs at once: an open read would hold the table for a minute, and the other one

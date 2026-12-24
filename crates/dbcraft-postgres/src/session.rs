@@ -217,7 +217,7 @@ fn column_metadata(stmt: &Statement) -> Vec<ColumnMeta> {
         .collect()
 }
 
-/// Whether `sql` is one of those that close the transaction, even if they are rejected.
+/// Whether `sql` asks to save the transaction and close it, even if it is rejected.
 fn ends_transaction(sql: &str) -> bool {
     let words = leading_keywords(sql);
     let first = words.first().map(String::as_str);
@@ -355,12 +355,16 @@ impl DatabaseSession for PostgresSession {
             result,
             Err(ReadError::Server(_) | ReadError::Unconfirmed(_))
         );
+        // The answer of the server says `ROLLBACK`, but `tokio-postgres` does not hand it over.
+        let undone =
+            result.is_ok() && self.tx_state == TxState::FailedTransaction && ends_transaction(sql);
         self.tx_state = next_tx_state(self.tx_state, sql, accepted);
         if !accepted && self.tx_state != TxState::Idle && ends_transaction(sql) {
             self.tx_state = self.state_after_rejecting_the_end().await;
         }
 
         match result {
+            Ok(_) if undone => Err(DbError::Undone),
             Ok(Output::Affected(rows_affected)) => Ok(ExecutionOutcome::Affected {
                 rows_affected,
                 elapsed_ms,

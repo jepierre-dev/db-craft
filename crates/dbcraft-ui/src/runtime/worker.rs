@@ -97,7 +97,7 @@ impl Emitter {
     /// the connection works, and that includes the errors of the server.
     pub(super) fn reached<T>(&self, epoch: Epoch, result: &Result<T, DbError>) {
         let reached = match result {
-            Ok(_) | Err(DbError::Query(_)) => true,
+            Ok(_) | Err(DbError::Query(_) | DbError::Undone) => true,
             Err(
                 DbError::Connection(_)
                 | DbError::Certificate { .. }
@@ -397,8 +397,11 @@ async fn execute(
             let result = session.execute(sql, options).await;
             let tx_state = session.tx_state();
             // Asking ends the read left open by a query, and fails in a failed transaction.
-            let can_ask = matches!(result, Ok(ExecutionOutcome::Affected { .. }))
-                && tx_state != TxState::FailedTransaction;
+            let ended = matches!(
+                result,
+                Ok(ExecutionOutcome::Affected { .. }) | Err(DbError::Undone)
+            );
+            let can_ask = ended && tx_state != TxState::FailedTransaction;
             if can_ask && may_change_search_path(sql) {
                 search_path = Some(session.search_path().await.ok());
             }
