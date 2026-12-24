@@ -18,6 +18,7 @@ pub mod sql_safety;
 pub mod sql_splitter;
 pub mod summary;
 pub mod table_query;
+pub mod visible_text;
 
 pub use batch::apply_row_edits;
 pub use connection_url::{split_url_param, split_url_password};
@@ -39,3 +40,6 @@ pub use sql_safety::{assess_risk, escapes_read_only, tries_to_write, StatementRi
 pub use sql_splitter::{split_statements, statement_at_offset, SqlStatement};
 pub use summary::{summarize, SelectionSummary};
 pub use table_query::{build_table_query, SortDirection, TableQuery};
+pub use visible_text::{
+    forbidden_control, visible_line, visible_sql, Mark, MarkCounts, VisibleSegment, VisibleText,
+};
