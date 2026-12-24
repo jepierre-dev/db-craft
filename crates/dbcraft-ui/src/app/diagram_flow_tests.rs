@@ -3,10 +3,13 @@
 use std::path::Path;
 use std::time::Instant;
 
-use dbcraft_core::{ConnectionConfig, ExecutionOutcome, ObjectKind, ObjectPath, TxState};
+use dbcraft_core::{
+    ConnectionConfig, DriverRegistry, ExecutionOutcome, ObjectKind, ObjectPath, TxState,
+};
 use dbcraft_storage::{AppStore, MemorySecretStore};
 use egui::{Key, Modifiers, ViewportEvent, ViewportId, ViewportInfo};
 
+use super::endless_read_tests::EndlessRead;
 use super::tests::{Harness, TempDir};
 use super::DbCraftApp;
 use crate::state::DiagramView;
@@ -300,25 +303,40 @@ fn reading(app: &DbCraftApp) -> bool {
     app.diagram.as_ref().is_some_and(|d| d.reading.is_some())
 }
 
+/// The app shows it, and the database is at it.
+fn wait_until_reading(h: &mut Harness, engine: &EndlessRead) {
+    h.wait_for("la lectura", |app| reading(app) && engine.is_reading());
+}
+
 #[test]
 fn leaving_with_a_diagram_reading_asks_once_and_only_about_the_console() {
-    let mut h = Harness::in_memory();
-    connect(&mut h, ConnectionConfig::sqlite_memory("uno"));
+    let engine = EndlessRead::default();
+    let mut registry = DriverRegistry::new();
+    registry.register(engine.clone());
+    let mut h = Harness::with_drivers(AppStore::open_in_memory().unwrap(), registry);
+    // Files, so that consoles do not share the session that reads.
+    let folder = TempDir::new();
+    let file = |name: &str| {
+        let path = folder.0.join(format!("{name}.db"));
+        std::fs::write(&path, "").unwrap();
+        ConnectionConfig::sqlite_file(name, path.to_string_lossy())
+    };
+    connect(&mut h, file("uno"));
     let ctx = h.ctx.clone();
 
     // Only a diagram: nothing is lost, so nothing is asked.
     h.app.show_diagram(&ctx, DiagramView::All);
-    assert!(reading(&h.app));
+    wait_until_reading(&mut h, &engine);
     h.app.request_disconnect();
     assert!(h.app.confirmation.is_none());
     h.wait_for("desconectar", |app| app.active_connection.is_none());
     assert!(h.app.diagram.is_none());
 
-    connect(&mut h, ConnectionConfig::sqlite_memory("uno"));
+    connect(&mut h, file("uno"));
     run(&mut h, "BEGIN");
     h.app.show_diagram(&ctx, DiagramView::All);
-    h.app
-        .connect_to_saved(ConnectionConfig::sqlite_memory("dos"));
+    wait_until_reading(&mut h, &engine);
+    h.app.connect_to_saved(file("dos"));
     let question = h.app.confirmation.as_ref().expect("a question");
     assert_eq!(question.reasons.len(), 1, "{:?}", question.reasons);
     assert!(question.reasons[0].contains("transacción"));
@@ -331,6 +349,7 @@ fn leaving_with_a_diagram_reading_asks_once_and_only_about_the_console() {
 
     run(&mut h, "BEGIN");
     h.app.show_diagram(&ctx, DiagramView::All);
+    wait_until_reading(&mut h, &engine);
     assert!(ask_to_close(&mut h));
     let question = h.app.confirmation.as_ref().expect("a question");
     assert_eq!(question.reasons.len(), 1, "{:?}", question.reasons);

@@ -21,6 +21,8 @@ mod diagram_flow_tests;
 mod diagrams;
 mod discard;
 pub(crate) mod editing;
+#[cfg(test)]
+mod endless_read_tests;
 mod events;
 mod files;
 mod held_input;
