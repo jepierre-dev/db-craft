@@ -1,5 +1,6 @@
 mod catalog_race;
 mod cursor;
+mod doubt;
 mod driver;
 mod guarded;
 mod guarded_functions;

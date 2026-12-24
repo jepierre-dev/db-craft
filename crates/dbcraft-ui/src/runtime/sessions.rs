@@ -151,8 +151,17 @@ impl Sessions {
         tab_id: Uuid,
         result: Result<T, DbError>,
     ) -> Result<T, DbError> {
-        let Err(DbError::Connection(reason)) = result else {
-            return result;
+        let reason = match result {
+            Err(DbError::Connection(reason)) => reason,
+            // Its text already says all that is known.
+            Err(DbError::Unconfirmed(_)) => {
+                let mut state = self.state.lock().await;
+                if state.epoch == epoch {
+                    state.tabs.remove(&tab_id);
+                }
+                return result;
+            }
+            _ => return result,
         };
         let mut state = self.state.lock().await;
         if state.epoch != epoch {

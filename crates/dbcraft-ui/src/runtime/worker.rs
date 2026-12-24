@@ -98,7 +98,7 @@ impl Emitter {
     pub(super) fn reached<T>(&self, epoch: Epoch, result: &Result<T, DbError>) {
         let reached = match result {
             Ok(_) | Err(DbError::Query(_)) => true,
-            Err(DbError::Connection(_) | DbError::Ssh(_)) => false,
+            Err(DbError::Connection(_) | DbError::Ssh(_) | DbError::Unconfirmed(_)) => false,
             Err(_) => return,
         };
         self.emit(AppEvent::Reached { epoch, reached });
@@ -410,7 +410,10 @@ async fn execute(
             }
         }
     }
-    if matches!(result, Err(DbError::Connection(_))) {
+    if matches!(
+        result,
+        Err(DbError::Connection(_) | DbError::Unconfirmed(_))
+    ) {
         search_path = Some(None);
     }
     Executed {

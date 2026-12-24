@@ -14,6 +14,7 @@ use tokio::task::AbortHandle;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Row, SimpleQueryMessage, Statement};
 
+use crate::doubt::may_be_done;
 use crate::type_mapper::push_pg_row;
 
 /// Below this it is not worth keeping a read open.
@@ -62,7 +63,19 @@ type PgResult<T> = Result<T, tokio_postgres::Error>;
 /// A failure of the server, or of storing the rows here.
 pub(crate) enum ReadError {
     Server(tokio_postgres::Error),
+    /// The same, but what it was doing may be saved.
+    Unconfirmed(tokio_postgres::Error),
     Local(dbcraft_core::DbError),
+}
+
+impl ReadError {
+    /// For what the server saves by itself when it ends well.
+    pub(crate) fn when_saving(err: tokio_postgres::Error) -> Self {
+        match may_be_done(&err) {
+            true => ReadError::Unconfirmed(err),
+            false => ReadError::Server(err),
+        }
+    }
 }
 
 impl From<tokio_postgres::Error> for ReadError {
@@ -365,14 +378,15 @@ async fn fetch(
 
 /// Ends the transaction of a read. If it wrote something, the query first runs to its end: with
 /// autocommit all its effects would have been saved, not only those of the rows on screen.
-async fn finish_own(client: &Client, name: &str, truncated: bool) -> PgResult<()> {
+async fn finish_own(client: &Client, name: &str, truncated: bool) -> Result<(), ReadError> {
     if truncated {
         let [wrote, ..]: [i64; 3] = ask_numbers(client, CHECK_OWN).await?;
         if wrote != 0 {
             run_to_the_end(client, name).await?;
         }
     }
-    client.batch_execute("COMMIT").await
+    let saved = client.batch_execute("COMMIT").await;
+    saved.map_err(ReadError::when_saving)
 }
 
 async fn run_to_the_end(client: &Client, name: &str) -> PgResult<()> {

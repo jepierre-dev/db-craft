@@ -928,6 +928,9 @@ async fn without_an_answer_about_what_cannot_be_undone_nobody_says_how_it_ended(
     .await;
     assert_eq!(migration.plan.steps[0].phase, StepPhase::BeforeTransaction);
 
+    // From version 12 on, the step has a transaction of its own that is not confirmed yet.
+    let version = "SELECT (current_setting('server_version_num')::int >= 120000)::text";
+    let in_transaction = text(&mut session, version).await == "true";
     let sleeping = "SELECT count(*)::text FROM pg_stat_activity \
                     WHERE wait_event = 'PgSleep' AND datname = current_database()";
     let applying = tokio::spawn(async move { apply(&mut cut, &migration).await });
@@ -937,12 +940,15 @@ async fn without_an_answer_about_what_cannot_be_undone_nobody_says_how_it_ended(
     }
     relay.cut();
     let error = applying.await.unwrap().unwrap_err();
-    assert!(error.is_uncertain(), "{error}");
+    assert_eq!(error.is_uncertain(), !in_transaction, "{error}");
     let told = error.to_string();
-    assert!(told.contains("puede estar aplicado o no"), "{told}");
-    assert!(!told.contains("No se cambió nada"), "{told}");
+    let expected = match in_transaction {
+        true => "No se cambió nada",
+        false => "puede estar aplicado o no",
+    };
+    assert!(told.contains(expected), "{told}");
 
-    // The server did not notice and went on, as it might have not.
+    // The server does not notice until it finishes the statement.
     // It is not sleeping anymore a bit before it has finished.
     let working = format!(
         "SELECT count(*)::text FROM pg_stat_activity WHERE pid <> pg_backend_pid() \
@@ -953,5 +959,6 @@ async fn without_an_answer_about_what_cannot_be_undone_nobody_says_how_it_ended(
     }
     let model = session.read_schema().await.unwrap();
     let mut states = model.enums.iter().filter(|e| e.name.schema == schema);
-    assert!(states.next().unwrap().values.contains(&"back".to_string()));
+    let is_there = states.next().unwrap().values.contains(&"back".to_string());
+    assert_eq!(is_there, !in_transaction);
 }

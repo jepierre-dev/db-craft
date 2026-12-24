@@ -16,6 +16,13 @@ pub enum DbError {
     #[error("Error ejecutando consulta: {0}")]
     Query(String),
 
+    /// The answer about something that could already be saved never came.
+    #[error(
+        "No se sabe si los cambios quedaron guardados, porque el servidor no lo confirmó ({0}).\n\
+         No se ha repetido nada: comprueba los datos antes de volver a intentarlo"
+    )]
+    Unconfirmed(String),
+
     #[error("Consulta cancelada por el usuario")]
     Cancelled,
 

@@ -30,19 +30,23 @@ pub async fn apply_row_edits(
     let failure = match run_all(session, statements).await {
         Ok(()) => match session.execute(commit, QueryOptions::default()).await {
             Ok(_) => return Ok(statements.len()),
+            // There is nothing left to undo, and it may be saved.
+            Err(err @ DbError::Unconfirmed(_)) => return Err(err),
             Err(err) => err,
         },
         Err(err) => err,
     };
     for sql in rollback {
-        session
-            .execute(sql, QueryOptions::default())
-            .await
-            .map_err(|undo| {
-                DbError::Query(format!(
+        match session.execute(sql, QueryOptions::default()).await {
+            Ok(_) => {}
+            // The server undoes what the lost session had not saved.
+            Err(DbError::Connection(_)) => break,
+            Err(undo) => {
+                return Err(DbError::Query(format!(
                     "{failure}\nAdemás no se pudieron revertir los cambios: {undo}"
-                ))
-            })?;
+                )))
+            }
+        }
     }
     Err(failure)
 }
