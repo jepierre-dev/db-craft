@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 - **Going back to 0.2.0 or earlier:** those versions cannot open the connections that use an SSH tunnel. They show a server name ending in `.invalid` that says so, and never connect directly. A server or password typed there for such a connection is discarded; its other changes are kept. A copy made there has no tunnel and does not work.
 - The downloads have a second program, `dbcraft-mcp`, for AI agents. Keep it in the same folder as the app.
+- The app takes 20.0 MB on Windows, instead of 14.5 MB. Startup and memory in use are about the same.
 - A connection that is cut is shown as lost, and the next action opens it again. No statement is ever repeated.
 - SQLite connections are saved with the full path of their file, and the form shows it before saving. A connection saved without it still works in the app, but agents have to wait until you save it again.
 - The lines of a diagram go around the tables in their way. A table that has grown moves the one it would cover, only as far as needed; the place you gave to that table is still the one saved.

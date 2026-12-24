@@ -4,15 +4,17 @@ Being light is what sets DB Craft apart, so it is measured instead of assumed.
 
 ## Baseline
 
-Release build of 2026-12-23, on Windows 11 with an Intel Core Ultra 7 255H and 64 GB of RAM:
+Version 0.3.0, built on 2026-12-23, on Windows 11 with an Intel Core Ultra 7 255H and 64 GB of RAM:
 
 | Metric | Median | Range | Samples |
 |---|---|---|---|
-| Binary size | 14.5 MB | | 1 |
-| Startup to first frame | 160 ms | 135–170 ms | 15 launches |
-| Private memory, idle | 64 MB | 64–65 MB | 3 launches |
-| Working set, idle | 97 MB | 97–98 MB | 3 launches |
-| CPU, idle | 0.0% of one core | 0.0–0.0% | 17 seconds |
+| Binary size, without `dbcraft-mcp` | 20.0 MB | | 1 |
+| Startup to first frame | 147 ms | 140–161 ms | 15 launches |
+| Private memory, idle | 67 MB | 67–68 MB | 3 launches |
+| Working set, idle | 109 MB | 109–110 MB | 3 launches |
+| CPU, idle | 0.0% of one core | 0.0–1.6% | 30 seconds |
+
+Version 0.2.0 took 14.5 MB, 160 ms, 64 MB, 97 MB and 0.0%.
 
 ## Measuring
 
@@ -121,6 +123,5 @@ cargo test --release --locked -p dbcraft-ui frame_times -- --ignored --nocapture
 ## Not measured yet
 
 - Long sessions and many open consoles.
-- Startup, idle memory and idle CPU again after the changes in large results.
 - Linux and macOS.
 - Other database clients. Do not publish comparisons until they are measured on the same computer and with the same steps.
