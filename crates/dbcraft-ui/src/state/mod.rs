@@ -21,6 +21,9 @@ pub mod ssh_form;
 pub mod ssh_prompt;
 pub mod tab;
 pub mod text_edit;
+pub mod write_place;
+pub mod write_reading;
+pub mod write_repeats;
 pub mod write_review;
 pub mod write_shown;
 

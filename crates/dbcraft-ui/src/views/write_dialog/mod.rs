@@ -2,6 +2,7 @@
 //! `docs/design/MCP_WRITE.md`.
 
 mod asking;
+mod code;
 mod ended;
 mod text;
 
@@ -29,6 +30,8 @@ struct Moment {
     is_new: bool,
     /// Enough time has passed for the user to have seen what is asked.
     settled: bool,
+    /// The last press of the mouse began when that was already so.
+    pressed_in_time: bool,
 }
 
 pub fn render_write_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
@@ -38,18 +41,29 @@ pub fn render_write_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let Some(dialog) = &mut app.agent_writes.dialog else {
         return;
     };
-    let now = ctx.input(|i| i.time);
+    let (now, is_focused, is_pressed) =
+        ctx.input(|i| (i.time, i.focused, i.pointer.primary_pressed()));
     // Another question, or this one after something hid it, starts over.
     let is_new = question::is_new(
         ctx,
         Id::new("write_dialog").with((dialog.number, dialog.step)),
     );
-    if is_new {
+    // So does the way back from another program: the click that brings the window to the front is
+    // not an answer.
+    let had_focus = std::mem::replace(&mut dialog.had_focus, is_focused);
+    let is_back = is_focused && !had_focus;
+    if is_new || is_back {
         dialog.shown_at = now;
+        dialog.reading.look_away();
     }
+    if is_pressed {
+        dialog.pressed_at = now;
+    }
+    let settled_at = dialog.shown_at + question::SETTLE_SECONDS;
     let moment = Moment {
         is_new,
-        settled: now - dialog.shown_at >= question::SETTLE_SECONDS,
+        settled: is_focused && now >= settled_at,
+        pressed_in_time: dialog.pressed_at >= settled_at,
     };
 
     let mut choice = None;

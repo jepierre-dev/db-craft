@@ -1,5 +1,5 @@
 //! The question about a change proposed by an agent, with invented proposals: only a deliberate
-//! press, over SQL that has been read to the end, approves it.
+//! press, over SQL whose lines have all been on screen, approves it.
 
 use std::time::Duration;
 
@@ -16,7 +16,8 @@ use crate::views::write_notice::render_write_notice;
 const NONE: Modifiers = Modifiers::NONE;
 const APPROVE: &str = "Aprobar y ejecutar";
 const REJECT: &str = "Rechazar";
-const DOWN: &str = "Baja hasta el final para poder aprobar";
+/// While something is missing.
+pub(super) const UNSEEN: &str = " por ver.";
 
 fn long_sql() -> &'static str {
     let lines =
@@ -31,14 +32,14 @@ fn long_sql() -> &'static str {
     .leak()
 }
 
-fn receive(h: &mut Harness, sample: Sample) {
+pub(super) fn receive(h: &mut Harness, sample: Sample) {
     h.app.agent_writes.receive(proposal(sample));
     h.frame(Vec::new(), NONE);
     h.frame(Vec::new(), NONE);
 }
 
 /// With the dialog open for long enough.
-fn open(sample: Sample) -> Harness {
+pub(super) fn open(sample: Sample) -> Harness {
     let mut h = Harness::in_memory();
     receive(&mut h, sample);
     review(&mut h);
@@ -46,14 +47,17 @@ fn open(sample: Sample) -> Harness {
     h
 }
 
-fn review(h: &mut Harness) {
+pub(super) fn review(h: &mut Harness) {
     let button = place(h, "Revisar");
     click(h, button);
     assert!(h.app.agent_writes.dialog.is_some());
-    h.frame(Vec::new(), NONE);
+    // The first ones measure and settle the window. Nothing can be read in them.
+    for _ in 0..4 {
+        h.frame(Vec::new(), NONE);
+    }
 }
 
-fn is_painted(h: &mut Harness, text: &str) -> bool {
+pub(super) fn is_painted(h: &mut Harness, text: &str) -> bool {
     fn find(shape: &Shape, text: &str) -> bool {
         match shape {
             Shape::Text(t) => t.galley.text().contains(text),
@@ -83,7 +87,7 @@ fn focus(h: &mut Harness, label: &str) {
     panic!("Tab never gets to «{label}»");
 }
 
-fn approvals(h: &mut Harness) -> usize {
+pub(super) fn approvals(h: &mut Harness) -> usize {
     let decisions = h.app.agent_writes.take_decisions();
     let approvals = decisions.iter();
     let approvals = approvals.filter(|d| matches!(d, WriteDecision::Approve(_)));
@@ -92,7 +96,7 @@ fn approvals(h: &mut Harness) -> usize {
     count
 }
 
-fn stage(h: &Harness) -> &Stage {
+pub(super) fn stage(h: &Harness) -> &Stage {
     &h.app.agent_writes.dialog.as_ref().unwrap().stage
 }
 
@@ -171,6 +175,8 @@ fn a_held_space_neither_approves_nor_stops() {
     let mut h = Harness::in_memory();
     receive(&mut h, Sample::default());
     review(&mut h);
+    // It has been read, and the question is not settled yet.
+    h.pause(0.4);
     focus(&mut h, APPROVE);
     for _ in 0..3 {
         h.press(NONE, Key::Space);
@@ -245,7 +251,7 @@ fn the_permission_is_withdrawn_with_its_own_button() {
     ));
 }
 
-fn try_to_approve(h: &mut Harness) -> usize {
+pub(super) fn try_to_approve(h: &mut Harness) -> usize {
     let approve = place(h, APPROVE);
     click(h, approve);
     h.pause(1.0);
@@ -264,7 +270,7 @@ fn a_long_change_is_read_to_the_end_before_approving_it() {
         receive(&mut h, long());
         review(&mut h);
         h.pause(1.0);
-        assert!(is_painted(&mut h, DOWN));
+        assert!(is_painted(&mut h, UNSEEN));
         // The warning comes before the statement that it is about.
         assert!(is_painted(
             &mut h,
@@ -274,7 +280,14 @@ fn a_long_change_is_read_to_the_end_before_approving_it() {
 
         let middle: Pos2 = (screen * 0.5).to_pos2();
         for turn in 0..2_000 {
-            if h.app.agent_writes.dialog.as_ref().unwrap().read_to_end {
+            if h.app
+                .agent_writes
+                .dialog
+                .as_ref()
+                .unwrap()
+                .reading
+                .is_complete()
+            {
                 assert!(turn > 20, "{turn}");
                 break;
             }
@@ -284,19 +297,18 @@ fn a_long_change_is_read_to_the_end_before_approving_it() {
                 modifiers: NONE,
             };
             h.frame(vec![Event::PointerMoved(middle), wheel], NONE);
+            // Reading takes time.
+            h.pause(0.2);
         }
-        assert!(!is_painted(&mut h, DOWN));
+        assert!(!is_painted(&mut h, UNSEEN));
 
         // Put off and opened again, or another one, it has to be read again.
         h.key(NONE, Key::Escape);
         review(&mut h);
         h.pause(1.0);
-        assert!(is_painted(&mut h, DOWN));
+        assert!(is_painted(&mut h, UNSEEN));
         assert_eq!(try_to_approve(&mut h), 0);
-        h.key(NONE, Key::End);
-        for _ in 0..60 {
-            h.frame(Vec::new(), NONE);
-        }
+        super::write_reading_tests::read_all(&mut h);
         assert_eq!(try_to_approve(&mut h), 1, "{screen}");
     }
 }
@@ -308,22 +320,13 @@ fn a_long_line_goes_on_below() {
         "x".repeat(400)
     );
     let mut h = open(Sample {
-        sql: sql.leak(),
+        sql: sql.clone().leak(),
         ..Sample::default()
     });
     let output = h.frame(Vec::new(), NONE);
-    let galley = output
-        .shapes
-        .iter()
-        .find_map(|clipped| match &clipped.shape {
-            Shape::Text(t) if t.galley.text().contains("oculta") => {
-                Some((t.clone(), clipped.clip_rect))
-            }
-            _ => None,
-        });
-    let (text, clip) = galley.unwrap();
-    assert!(text.galley.rows.len() > 2 && !text.galley.elided);
-    assert!(clip.contains_rect(text.visual_bounding_rect()));
+    let shown = super::write_reading_tests::sql_on_screen(&output, h.screen);
+    assert_eq!(shown.concat(), sql, "whole, in several rows");
+    assert!(shown.len() > 3);
 }
 
 #[test]
@@ -363,7 +366,7 @@ fn two_proposals_in_a_row_share_nothing() {
     review(&mut h);
     h.key(NONE, Key::Space);
     h.pause(1.0);
-    assert!(is_painted(&mut h, DOWN));
+    assert!(is_painted(&mut h, UNSEEN));
     assert_eq!(try_to_approve(&mut h), 0);
     h.key(NONE, Key::Enter);
     let decisions = h.app.agent_writes.take_decisions();
@@ -441,7 +444,7 @@ fn what_is_hidden_is_shown_and_the_copy_is_the_original() {
         "'x⟦U+202E⟧y'",
         "«por⟦U+200B⟧qué»",
         "Hay 2 caracteres invisibles",
-        "un agente que no dice su nombre",
+        "El agente no dice su nombre.",
         "Si cambia más de 20 filas",
     ] {
         assert!(is_painted(&mut h, text), "{text}");

@@ -1,11 +1,15 @@
 use std::time::Duration;
 
-use egui::{vec2, Align, Key, Label, Layout, RichText, ScrollArea, Sense, Ui};
+use egui::{
+    vec2, Align, CornerRadius, Key, Layout, Margin, PointerButton, RichText, ScrollArea, Sense, Ui,
+};
 
-use super::text::{countdown, font, lines, numbered, wrapped};
+use super::code::{self, Memory};
+use super::text::{countdown, font, wrapped};
 use super::{paragraph, pressed, safe_button, title, Choice, Moment};
+use crate::state::write_reading::Reading;
 use crate::state::write_review::{Stage, WriteDialog, WriteProposal};
-use crate::state::write_shown::{row_notes, ShownProposal, ShownText};
+use crate::state::write_shown::{row_notes, ShownProposal};
 use crate::theme::{self, Palette};
 use crate::views::count;
 use crate::views::question::{deliberate, show_focus};
@@ -13,6 +17,8 @@ use crate::views::question::{deliberate, show_focus};
 const LABEL_WIDTH: f32 = 78.0;
 /// Around the dialog, its frame included.
 const MARGIN: f32 = 70.0;
+/// With less than this for the SQL, the dialog does not fit and its edges are out of the window.
+const MIN_ROOM: f32 = 60.0;
 
 /// The question, or the same without anything to approve when it is too late.
 pub fn render(
@@ -21,12 +27,22 @@ pub fn render(
     p: &Palette,
     moment: Moment,
 ) -> Option<Choice> {
-    let (proposal, stale) = match &dialog.stage {
-        Stage::Asking(proposal) => (proposal, None),
-        Stage::Stale(proposal, why) => (proposal, Some(why)),
+    let WriteDialog {
+        stage,
+        reading,
+        page,
+        rows,
+        goes_to_unseen,
+        repeats,
+        shown,
+        ..
+    } = dialog;
+    let (proposal, stale) = match stage {
+        Stage::Asking(proposal) => (&*proposal, None),
+        Stage::Stale(proposal, why) => (&*proposal, Some(&*why)),
         _ => return None,
     };
-    let shown = dialog.shown.get_or_insert_with(|| {
+    let shown = shown.get_or_insert_with(|| {
         Box::new(ui.fonts(|f| ShownProposal::new(proposal, |c| f.has_glyph(&font(), c))))
     });
 
@@ -38,28 +54,36 @@ pub fn render(
             ui.label(RichText::new(countdown(proposal.time_left())).color(p.text_primary));
         });
         ui.ctx().request_repaint_after(Duration::from_millis(250));
+        for note in repeats.notes() {
+            ui.add_space(4.0);
+            theme::status_banner(ui, &note, p.warning, p.warning_bg, p.warning);
+        }
     }
     ui.add_space(8.0);
 
     let footer = ui.id().with("footer");
     let footer_height: f32 = ui.data(|d| d.get_temp(footer)).unwrap_or(130.0);
     let room = ui.ctx().screen_rect().height() - MARGIN - ui.min_rect().height() - footer_height;
-    let end_in_view = ui
-        .scope(|ui| {
-            // A bar that is always there: it tells that there is more to read.
-            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-            ScrollArea::vertical()
-                .id_salt("write_proposal")
-                .max_height(room.max(60.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    scroll_with_keys(ui);
-                    written_by_agent(ui, p, proposal, shown)
-                })
-                .inner
-        })
-        .inner;
-    dialog.read_to_end |= end_in_view;
+    // The connection could be what is out of sight.
+    let fits = room >= MIN_ROOM;
+    let memory = Memory {
+        reading,
+        page,
+        rows,
+        goes_to_unseen,
+    };
+    ui.scope(|ui| {
+        // A bar that is always there: it tells that there is more to read.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        ScrollArea::vertical()
+            .id_salt("write_proposal")
+            .max_height(room.max(MIN_ROOM))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                scroll_with_keys(ui);
+                written_by_agent(ui, p, proposal, shown, memory);
+            });
+    });
 
     let below = ui.scope(|ui| {
         ui.add_space(8.0);
@@ -71,12 +95,14 @@ pub fn render(
             let text = format!("Ya no se puede aprobar. {why}");
             theme::status_banner(ui, &text, p.warning, p.warning_bg, p.warning);
         }
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         if stale.is_some() {
             let close = theme::button_row(ui, |ui| safe_button(ui, p, "Cerrar", moment));
             close.then_some(Choice::Close)
         } else {
-            buttons(ui, p, dialog.read_to_end, moment)
+            *goes_to_unseen |= what_is_left(ui, p, reading, fits);
+            ui.add_space(8.0);
+            buttons(ui, p, fits && reading.is_complete(), moment)
         }
     });
     ui.data_mut(|d| d.insert_temp(footer, below.response.rect.height() + 5.0));
@@ -90,7 +116,9 @@ fn target(ui: &mut Ui, p: &Palette, proposal: &WriteProposal, shown: &ShownPropo
         let engine = format!("· {}", target.engine);
         ui.label(RichText::new(engine).color(p.text_secondary));
     });
-    fact(ui, p, "Base", |ui| wrapped(ui, p, &shown.database));
+    for (name, value) in &shown.place {
+        fact(ui, p, name, |ui| wrapped(ui, p, value));
+    }
     fact(ui, p, "Entorno", |ui| {
         if let Some(color) = Palette::env_tag_color(target.environment.as_deref()) {
             // As tall as the name, or it would be above its middle.
@@ -102,51 +130,95 @@ fn target(ui: &mut Ui, p: &Palette, proposal: &WriteProposal, shown: &ShownPropo
     });
 }
 
-/// Returns whether the end of the SQL is on screen.
 fn written_by_agent(
     ui: &mut Ui,
     p: &Palette,
     proposal: &WriteProposal,
     shown: &ShownProposal,
-) -> bool {
-    let quoted = |ui: &mut Ui, text: Option<&ShownText>, note: &str, missing: &str| match text {
-        Some(text) => {
-            wrapped(ui, p, text);
-            ui.label(RichText::new(note).color(p.text_secondary));
-        }
-        None => {
-            ui.label(RichText::new(missing).color(p.text_secondary));
-        }
-    };
-    fact(ui, p, "Pide", |ui| {
-        let missing = "un agente que no dice su nombre";
-        quoted(ui, shown.client.as_ref(), "(nombre sin verificar)", missing);
-    });
-    fact(ui, p, "Motivo", |ui| {
-        let missing = "el agente no ha dado ninguno";
-        quoted(ui, shown.reason.as_ref(), "(lo dice el agente)", missing);
-    });
-
+    memory: Memory,
+) {
+    said_by_agent(ui, p, shown);
     if !shown.warnings.is_empty() {
         ui.add_space(6.0);
     }
-    for warning in &shown.warnings {
-        let text = RichText::new(format!("⚠ {warning}")).color(p.warning);
-        ui.add(Label::new(text).wrap());
-    }
+    let header = |ui: &mut Ui| {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let statements = count(proposal.statements().len(), "sentencia");
+            let text = format!("{statements} · {}", count(shown.sql_lines, "línea"));
+            ui.label(RichText::new(text).color(p.text_secondary));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::ghost_button(ui, p, "Copiar SQL", None, true).clicked() {
+                    ui.ctx().copy_text(proposal.sql().to_string());
+                }
+            });
+        });
+    };
+    let (sql, lines) = (&shown.sql, shown.sql_lines);
+    code::render(ui, p, &shown.warnings, header, sql, lines, memory);
+}
 
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        let statements = count(proposal.statements().len(), "sentencia");
-        let text = format!("{statements} · {}", count(lines(&shown.sql), "línea"));
-        ui.label(RichText::new(text).color(p.text_secondary));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::ghost_button(ui, p, "Copiar SQL", None, true).clicked() {
-                ui.ctx().copy_text(proposal.sql().to_string());
+/// In a block of its own, with a bar at its side as tall as itself: whatever the agent writes, and
+/// wherever its lines break, it does not look like the facts of the dialog.
+fn said_by_agent(ui: &mut Ui, p: &Palette, shown: &ShownProposal) {
+    let block = egui::Frame::new()
+        .fill(p.bg_input)
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin {
+            left: 16,
+            right: 10,
+            top: 8,
+            bottom: 8,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let title = "Lo que dice el agente, sin comprobar";
+            ui.label(RichText::new(title).color(p.text_secondary).small());
+            let texts = [
+                (&shown.client, "El agente no dice su nombre."),
+                (&shown.reason, "El agente no da ningún motivo."),
+            ];
+            for (text, missing) in texts {
+                match text {
+                    Some(text) => wrapped(ui, p, text),
+                    None => {
+                        ui.label(RichText::new(missing).color(p.text_secondary));
+                    }
+                }
             }
         });
-    });
-    numbered(ui, p, &shown.sql)
+    let mut bar = block.response.rect;
+    bar.max.x = bar.min.x + 3.0;
+    ui.painter()
+        .rect_filled(bar, CornerRadius::same(2), p.text_muted);
+}
+
+/// What is missing to be able to approve. Always as tall, so that nothing moves under the pointer.
+/// Returns whether the user wants to see it.
+fn what_is_left(ui: &mut Ui, p: &Palette, reading: &Reading, fits: bool) -> bool {
+    ui.horizontal(|ui| {
+        ui.set_min_height(26.0);
+        if !fits {
+            let text = "No cabe todo: agranda la ventana o reduce el zoom para poder aprobar.";
+            ui.label(RichText::new(text).color(p.warning));
+            return false;
+        }
+        if reading.is_complete() {
+            let text = "Todas las líneas han estado en pantalla.";
+            ui.label(RichText::new(text).color(p.text_secondary));
+            return false;
+        }
+        let text = match reading.lines_left() {
+            1 => "Falta 1 línea por ver.".to_string(),
+            n => format!("Faltan {n} líneas por ver."),
+        };
+        ui.label(RichText::new(text).color(p.warning));
+        let button = theme::ghost_button(ui, p, "Ir a la primera", None, true);
+        show_focus(ui, p, &button);
+        button.clicked()
+    })
+    .inner
 }
 
 fn fact(ui: &mut Ui, p: &Palette, name: &str, value: impl FnOnce(&mut Ui)) {
@@ -163,7 +235,10 @@ fn fact(ui: &mut Ui, p: &Palette, name: &str, value: impl FnOnce(&mut Ui)) {
 
 /// The mouse is not needed to get to the end either.
 fn scroll_with_keys(ui: &mut Ui) {
-    let page = ui.clip_rect().height() * 0.9;
+    // Two rows are repeated: the last one could be cut, and so would be the first one of the next
+    // page.
+    let row = ui.fonts(|f| f.row_height(&font()));
+    let page = (ui.clip_rect().height() - 2.0 * row).max(row);
     for (key, delta) in [
         (Key::PageDown, -page),
         (Key::PageUp, page),
@@ -176,7 +251,7 @@ fn scroll_with_keys(ui: &mut Ui) {
     }
 }
 
-fn buttons(ui: &mut Ui, p: &Palette, read_to_end: bool, moment: Moment) -> Option<Choice> {
+fn buttons(ui: &mut Ui, p: &Palette, is_read: bool, moment: Moment) -> Option<Choice> {
     let mut choice = None;
     ui.horizontal(|ui| {
         if safe_button(ui, p, "Rechazar", moment) {
@@ -195,14 +270,12 @@ fn buttons(ui: &mut Ui, p: &Palette, read_to_end: bool, moment: Moment) -> Optio
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button = theme::primary_button(p, "Aprobar y ejecutar");
-            let button = ui.add_enabled(read_to_end, button);
+            let button = ui.add_enabled(is_read, button);
             show_focus(ui, p, &button);
-            if read_to_end && moment.settled && deliberate(&button) {
+            // A press that began before the question was settled does not count, however long it is.
+            let in_time = moment.pressed_in_time || !button.clicked_by(PointerButton::Primary);
+            if is_read && moment.settled && in_time && deliberate(&button) {
                 choice = Some(Choice::Approve);
-            }
-            if !read_to_end {
-                let text = "Baja hasta el final para poder aprobar";
-                ui.label(RichText::new(text).color(p.text_secondary).small());
             }
         });
     });
