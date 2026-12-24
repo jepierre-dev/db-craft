@@ -54,6 +54,9 @@ pub enum StorageError {
     #[error("no se pudo guardar el cambio anterior de esta conexión")]
     EarlierSaveFailed,
 
+    #[error("no se pudo cifrar lo que propone el agente")]
+    SealFailed,
+
     #[error("Datos corruptos en almacenamiento local: {0}")]
     CorruptData(String),
 }
