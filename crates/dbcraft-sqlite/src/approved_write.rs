@@ -20,8 +20,6 @@ use rusqlite::{Connection, Error, ErrorCode, OpenFlags};
 
 use crate::cancellation::{Cancellation, Cancelled, Operation};
 
-/// SQLite instructions between two checks of the clock.
-const PROGRESS_STEP: i32 = 1_000;
 const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 type Hook = fn(AuthContext<'_>) -> Authorization;
@@ -31,6 +29,7 @@ struct SqliteWriter {
     cancellation: Arc<Cancellation>,
     /// From the start, so that cancelling before it runs is not lost.
     operation: Operation,
+    clock: Arc<Clock>,
 }
 
 pub(crate) async fn open_writer(
@@ -40,14 +39,19 @@ pub(crate) async fn open_writer(
         return Err(DbError::Blocked(refusal.to_string()));
     }
     let path = config.database.trim().to_string();
-    let conn = tokio::task::spawn_blocking(move || open(&path))
+    let mut conn = tokio::task::spawn_blocking(move || open(&path))
         .await
         .map_err(|e| DbError::Internal(e.to_string()))??;
-    let cancellation = Arc::new(Cancellation::new(conn.get_interrupt_handle()));
+    let clock = Arc::new(Clock::default());
+    let watched = Arc::clone(&clock);
+    let cancellation = Cancellation::with_limit(&mut conn, move || watched.check());
+    let cancellation = cancellation.map_err(|e| DbError::Internal(e.to_string()))?;
+    let cancellation = Arc::new(cancellation);
     Ok(Box::new(SqliteWriter {
         operation: cancellation.begin(),
         cancellation,
         conn,
+        clock,
     }))
 }
 
@@ -149,18 +153,22 @@ impl WriteSession for SqliteWriter {
 }
 
 /// When the statement in course has to stop, and whether it was stopped for that.
+#[derive(Default)]
 struct Clock {
-    limit: Mutex<Instant>,
+    /// `None` when time has no say.
+    limit: Mutex<Option<Instant>>,
     is_over: AtomicBool,
 }
 
 impl Clock {
-    fn limit(&self) -> Instant {
-        *self.limit.lock().unwrap_or_else(PoisonError::into_inner)
+    fn set(&self, limit: Option<Instant>) {
+        *self.limit.lock().unwrap_or_else(PoisonError::into_inner) = limit;
+        self.is_over.store(false, Ordering::Relaxed);
     }
 
     fn check(&self) -> bool {
-        if Instant::now() >= self.limit() {
+        let limit = *self.limit.lock().unwrap_or_else(PoisonError::into_inner);
+        if limit.is_some_and(|limit| Instant::now() >= limit) {
             self.is_over.store(true, Ordering::Relaxed);
         }
         self.is_over.load(Ordering::Relaxed)
@@ -169,7 +177,6 @@ impl Clock {
 
 struct Run {
     conn: Connection,
-    cancellation: Arc<Cancellation>,
     operation: Operation,
     change: ApprovedWrite,
     clock: Arc<Clock>,
@@ -180,15 +187,12 @@ struct Run {
 impl Run {
     fn new(writer: SqliteWriter, change: ApprovedWrite) -> Self {
         let end = Instant::now() + change.limits().total_timeout;
+        writer.clock.set(Some(end));
         Self {
             conn: writer.conn,
-            cancellation: writer.cancellation,
             operation: writer.operation,
             change,
-            clock: Arc::new(Clock {
-                limit: Mutex::new(end),
-                is_over: AtomicBool::new(false),
-            }),
+            clock: writer.clock,
             end,
         }
     }
@@ -209,14 +213,6 @@ impl Run {
 
     fn transaction(&mut self) -> Result<WriteReport, WriteError> {
         let kinds = self.review()?;
-        let (cancellation, clock) = (Arc::clone(&self.cancellation), Arc::clone(&self.clock));
-        // An interruption that arrives just before a statement starts is forgotten by SQLite.
-        self.conn
-            .progress_handler(
-                PROGRESS_STEP,
-                Some(move || cancellation.is_requested() || clock.check()),
-            )
-            .map_err(|e| self.failed(None, &e))?;
         self.begin()?;
         self.conn
             .authorizer(Some(authorize as Hook))
@@ -226,11 +222,7 @@ impl Run {
         let mut total = 0u64;
         for (i, (sql, kind)) in self.change.statements().zip(kinds).enumerate() {
             let limit = Instant::now() + self.change.limits().statement_timeout;
-            *self
-                .clock
-                .limit
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = limit.min(self.end);
+            self.clock.set(Some(limit.min(self.end)));
             self.check(Some(i))?;
             self.run(sql).map_err(|e| self.failed(Some(i), &e))?;
             if self.conn.is_autocommit() {
@@ -320,7 +312,7 @@ impl Run {
 
     /// The end of the transaction is ours: neither the clock nor the authorizer have a say.
     fn let_go(&mut self) -> Result<(), Error> {
-        self.conn.progress_handler(0, None::<fn() -> bool>)?;
+        self.clock.set(None);
         self.conn.authorizer(None::<Hook>)
     }
 

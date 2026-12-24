@@ -15,8 +15,9 @@ use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{CancelToken, Client, Statement};
+use tokio_postgres::{Client, Statement};
 
+use crate::cancelling::PostgresCancelHandle;
 use crate::cursor::{self, can_use_cursor, ReadError, SharedCursor};
 use crate::driver::map_pg_err;
 use crate::introspection;
@@ -27,28 +28,6 @@ use crate::schema_reader;
 use crate::schema_version;
 use crate::type_mapper::push_pg_row;
 
-pub(crate) struct PostgresCancelHandle {
-    token: CancelToken,
-    /// Cancelling opens another connection, which must go the same way as the first one.
-    route: Route,
-}
-
-impl PostgresCancelHandle {
-    pub(crate) fn new(client: &Client, route: Route) -> Self {
-        Self {
-            token: client.cancel_token(),
-            route,
-        }
-    }
-}
-
-#[async_trait]
-impl CancelHandle for PostgresCancelHandle {
-    async fn cancel(&self) -> Result<(), DbError> {
-        self.route.cancel(&self.token).await
-    }
-}
-
 pub struct PostgresSession {
     client: Arc<Client>,
     /// The read left open by the last query.
@@ -58,7 +37,7 @@ pub struct PostgresSession {
     tx_state: TxState,
     read_only: bool,
     migration_guard: MigrationGuard,
-    cancel_handle: Arc<dyn CancelHandle>,
+    cancel_handle: Arc<PostgresCancelHandle>,
 }
 
 impl PostgresSession {
@@ -73,7 +52,7 @@ impl PostgresSession {
         let cancel_handle = Arc::new(PostgresCancelHandle::new(&client, route));
         Self {
             client: Arc::new(client),
-            cursor: SharedCursor::default(),
+            cursor: SharedCursor::new(PostgresCancelHandle::clone(&cancel_handle)),
             conn_task,
             server_info,
             tx_state: TxState::Idle,
@@ -127,8 +106,23 @@ impl PostgresSession {
         match (scope, succeeded) {
             // What it leaves in the session, such as a `SET`, has to stay.
             (Scope::Own, true) => self.client.batch_execute("COMMIT").await,
-            (Scope::Own | Scope::Opened, false) => self.client.batch_execute("ROLLBACK").await,
+            (Scope::Own | Scope::Opened, false) => self.undo("ROLLBACK").await,
             _ => Ok(()),
+        }
+    }
+
+    /// Nothing that was meant for the statement may stop what undoes it.
+    async fn undo(&self, sql: &str) -> Result<(), tokio_postgres::Error> {
+        self.cancel_handle.settled().await;
+        self.client.batch_execute(sql).await
+    }
+
+    /// For what leaves the end of its own transaction to the library, where a second request to
+    /// cancel could have stopped it.
+    async fn make_sure_it_was_undone(&self) {
+        if self.cancel_handle.settled().await && self.tx_state == TxState::Idle {
+            // Without a transaction it is only a warning.
+            let _ = self.client.batch_execute("ROLLBACK").await;
         }
     }
 
@@ -203,7 +197,7 @@ impl PostgresSession {
     /// there is no transaction left; if it was before trying, as with a syntax error, it goes on
     /// and is failed. Only the server knows, and it refuses any query in the second case.
     async fn state_after_rejecting_the_end(&self) -> TxState {
-        match self.client.batch_execute("SELECT 1").await {
+        match self.undo("SELECT 1").await {
             Err(err) if err.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) => {
                 TxState::FailedTransaction
             }
@@ -211,8 +205,10 @@ impl PostgresSession {
         }
     }
 
-    /// Ends the open read, if any, so what comes next runs exactly as without it.
+    /// Ends the open read, if any, so what comes next runs exactly as without it. It is the first
+    /// thing that every operation does, so it also waits for what was asked to the previous one.
     async fn finish_read(&self) {
+        self.cancel_handle.settled().await;
         if let Some(cursor) = self.cursor.lock().await.take() {
             // If the server had already closed the session, the next statement will say so.
             let _ = cursor::close(&self.client, cursor).await;
@@ -247,7 +243,7 @@ impl Drop for PostgresSession {
     /// and the locks of the read, until it ran out.
     fn drop(&mut self) {
         // If it is taken, the timer is already ending the read.
-        if let Ok(mut slot) = self.cursor.try_lock() {
+        if let Some(mut slot) = self.cursor.try_lock() {
             slot.take();
         }
     }
@@ -341,7 +337,7 @@ impl DatabaseSession for PostgresSession {
     }
 
     fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
-        Arc::clone(&self.cancel_handle)
+        Arc::clone(&self.cancel_handle) as Arc<dyn CancelHandle>
     }
 
     async fn list_children(
@@ -362,7 +358,11 @@ impl DatabaseSession for PostgresSession {
         // It uses savepoints with the same name as this read, whose cursor has to be gone.
         self.finish_read().await;
         let client = wait_for_client(&mut self.client).await?;
-        Ok(schema_reader::read_schema(client, tx_state).await?)
+        let result = schema_reader::read_schema(client, tx_state).await;
+        if result.is_err() {
+            self.make_sure_it_was_undone().await;
+        }
+        Ok(result?)
     }
 
     async fn schema_version(&mut self) -> Result<Option<String>, DbError> {
@@ -390,7 +390,11 @@ impl DatabaseSession for PostgresSession {
         self.finish_read().await;
         let client = wait_for_client(&mut self.client).await;
         let client = client.map_err(|e| MigrationError::Rejected(e.to_string()))?;
-        migrator::apply(client, &self.migration_guard, request).await
+        let result = migrator::apply(client, &self.migration_guard, request).await;
+        if result.is_err() {
+            self.make_sure_it_was_undone().await;
+        }
+        result
     }
 
     async fn execute(
@@ -444,6 +448,7 @@ impl DatabaseSession for PostgresSession {
     }
 
     async fn fetch_more(&mut self, id: u64, max_rows: usize) -> Result<RowPage, DbError> {
+        self.cancel_handle.settled().await;
         let cursor = {
             let mut slot = self.cursor.lock().await;
             slot.take_if(|c| c.read.id == id)

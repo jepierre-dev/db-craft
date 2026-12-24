@@ -12,11 +12,12 @@ use dbcraft_core::{
 };
 use futures_util::future::join;
 use futures_util::{pin_mut, StreamExt};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio::task::AbortHandle;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Row, SimpleQueryMessage, Statement};
 
+use crate::cancelling::PostgresCancelHandle;
 use crate::doubt::may_be_done;
 use crate::type_mapper::push_pg_row;
 
@@ -41,7 +42,34 @@ const COUNT_WRITES: &str = "SELECT count(*) FROM pg_locks \
 const UNDO_READ: &str = "ROLLBACK TO SAVEPOINT dbcraft_read; RELEASE SAVEPOINT dbcraft_read";
 
 /// The read of a session, shared with the timer that ends it.
-pub(crate) type SharedCursor = Arc<Mutex<Option<Cursor>>>;
+#[derive(Clone)]
+pub(crate) struct SharedCursor {
+    slot: Arc<Mutex<Option<Cursor>>>,
+    cancel: PostgresCancelHandle,
+}
+
+impl SharedCursor {
+    pub(crate) fn new(cancel: PostgresCancelHandle) -> Self {
+        Self {
+            slot: Arc::default(),
+            cancel,
+        }
+    }
+
+    pub(crate) async fn lock(&self) -> MutexGuard<'_, Option<Cursor>> {
+        self.slot.lock().await
+    }
+
+    pub(crate) fn try_lock(&self) -> Option<MutexGuard<'_, Option<Cursor>>> {
+        self.slot.try_lock().ok()
+    }
+
+    /// Nothing that was meant for the read may stop what undoes it.
+    async fn undo(&self, client: &Client, sql: &str) -> PgResult<()> {
+        self.cancel.settled().await;
+        client.batch_execute(sql).await
+    }
+}
 
 pub(crate) struct Cursor {
     pub read: OpenRead,
@@ -134,13 +162,13 @@ pub(crate) async fn open(
         let result = open_in_user_transaction(client, slot, stmt, sql, options).await;
         if matches!(result, Err(ReadError::Local(_))) {
             // The server did nothing wrong, so the transaction of the user must survive.
-            client.batch_execute(UNDO_READ).await?;
+            slot.undo(client, UNDO_READ).await?;
         }
         return result;
     };
     let result = open_in_own_transaction(client, slot, stmt, sql, options, begin).await;
     if result.is_err() {
-        let _ = client.batch_execute("ROLLBACK").await;
+        let _ = slot.undo(client, "ROLLBACK").await;
     }
     result
 }
@@ -282,7 +310,7 @@ pub(crate) async fn fetch_more(
         }
         Err(err) => {
             let undo = if own { "ROLLBACK" } else { UNDO_READ };
-            let _ = client.batch_execute(undo).await;
+            let _ = slot.undo(client, undo).await;
             Err(err)
         }
     }
@@ -447,15 +475,16 @@ async fn keep(
     page.more = Some(cursor.read);
     let mut current = slot.lock().await;
     if let Some(idle) = cursor.read.idle_limit {
-        let (client, slot, id) = (Arc::clone(client), Arc::clone(slot), cursor.read.id);
+        let (client, shared, id) = (Arc::clone(client), slot.clone(), cursor.read.id);
         let timer = tokio::spawn(async move {
             tokio::time::sleep(idle).await;
-            let mut slot = slot.lock().await;
+            let mut slot = shared.lock().await;
             if slot.as_ref().is_some_and(|c| c.read.id == id) {
                 // The lock is held until the server answers, so no statement gets in between.
                 if let Some(mut cursor) = slot.take() {
                     // Dropping it aborts its timer, which is this very task.
                     cursor.timer = None;
+                    shared.cancel.settled().await;
                     let _ = close(&client, cursor).await;
                 }
             }

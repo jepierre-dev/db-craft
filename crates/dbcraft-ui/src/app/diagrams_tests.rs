@@ -171,7 +171,22 @@ fn refreshing_keeps_even_what_was_not_saved_and_an_error_keeps_the_drawing() {
     let read_id = reading(&app);
     app.finish_diagram_read(1, read_id, Err("se cayó".into()));
     assert_eq!(corner(&mut app, 2), place);
-    assert!(app.diagram.as_ref().unwrap().reading.is_none());
+    let diagram = app.diagram.as_ref().unwrap();
+    assert!(diagram.reading.is_none());
+    // It is said for as long as what is drawn is the old one, and going back to it loses nothing.
+    assert!(diagram.error.as_ref().unwrap().contains("se cayó"));
+    assert!(app.has_open_diagram(&DiagramView::All));
+    app.refresh_diagram();
+    answer(&mut app, 1, database());
+    assert_eq!(app.diagram.as_ref().unwrap().error, None);
+
+    app.refresh_diagram();
+    let read_id = reading(&app);
+    app.finish_diagram_read(1, read_id, Err("se cayó".into()));
+    app.refresh_diagram();
+    let read_id = reading(&app);
+    app.finish_diagram_read(1, read_id, Ok(DiagramRead::Unchanged));
+    assert_eq!(app.diagram.as_ref().unwrap().error, None);
 }
 
 #[test]

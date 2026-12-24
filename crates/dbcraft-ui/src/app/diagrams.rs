@@ -44,7 +44,8 @@ impl DbCraftApp {
         self.diagram.as_ref().is_some_and(|diagram| {
             // A read brings the whole database, whatever the view.
             let has_view = diagram.view == *view || diagram.reading.is_some();
-            same && diagram.error.is_none() && has_view
+            let has_failed = diagram.error.is_some() && diagram.source.is_none();
+            same && !has_failed && has_view
         })
     }
 
@@ -178,8 +179,8 @@ impl DbCraftApp {
             Err(err) => {
                 diagram.keeps_changes = false;
                 let text = format!("No se pudo leer la base de datos para el diagrama: {err}");
+                diagram.error = Some(text.clone());
                 if diagram.source.is_none() {
-                    diagram.error = Some(text.clone());
                     self.messages.log(Level::Error, text);
                 } else {
                     self.messages.notify(Level::Error, text);

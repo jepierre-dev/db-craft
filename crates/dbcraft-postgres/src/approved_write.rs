@@ -20,11 +20,11 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Error};
 
+use crate::cancelling::PostgresCancelHandle;
 use crate::cursor::ReadError;
 use crate::doubt::may_be_done;
 use crate::driver::{connect_client, map_pg_err};
 use crate::preamble::{self, NotPrepared, Scope};
-use crate::session::PostgresCancelHandle;
 
 /// Without it, closing the connection undoes everything as well, only later.
 const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(2);

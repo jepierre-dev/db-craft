@@ -63,7 +63,7 @@ pub struct DiagramState {
     pub view: DiagramView,
     /// The read of the database being waited for. An answer to any other is late.
     pub reading: Option<u64>,
-    /// Why there is no drawing.
+    /// Why the last read failed. The drawing, if there is one, is of the one before.
     pub error: Option<String>,
     pub source: Option<Arc<DiagramSource>>,
     /// The database of the drawing, without any change of the user, and when it was like that.
