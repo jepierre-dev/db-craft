@@ -435,6 +435,18 @@ fn postgres_proposes_from_the_search_path_of_each_console() {
     h.app.activate_tab(0);
     run(&mut h, "ROLLBACK");
     assert_eq!(what_it_inserts(&mut h), qualified);
+
+    // A failed transaction takes it back too, although its COMMIT is told as an error.
+    run(&mut h, "BEGIN");
+    run(&mut h, "SET search_path = dbc_test_ui");
+    assert_eq!(what_it_inserts(&mut h), "dbcraft_ui_things");
+    for sql in ["SELECT 1 / 0", "COMMIT"] {
+        let id = h.app.active_tab().unwrap().id;
+        h.app.start_statements(id, vec![sql.to_string()], None);
+        h.wait_for(sql, |app| !app.active_tab().unwrap().is_running());
+        assert!(h.app.active_tab().unwrap().last_error.is_some(), "{sql}");
+    }
+    assert_eq!(what_it_inserts(&mut h), qualified);
 }
 
 /// Time that writing takes from the interface with the suggestions off and on, for decisions and

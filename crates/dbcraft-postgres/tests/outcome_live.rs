@@ -223,10 +223,11 @@ async fn the_state_of_the_transaction_is_the_one_of_the_server() {
             FailedTransaction,
         ),
         (&["BEGIN", BROKEN], "SELECT 1", false, FailedTransaction),
-        // With nothing to save, the server undoes it and says so without an error.
-        (&["BEGIN", BROKEN], "COMMIT", true, Idle),
-        (&["BEGIN", BROKEN], "PREPARE TRANSACTION 'x'", true, Idle),
-        (&["BEGIN", BROKEN], "COMMIT AND CHAIN", true, InTransaction),
+        // The server undoes it without an error, but nobody must take that for a success.
+        (&["BEGIN", BROKEN], "COMMIT", false, Idle),
+        (&["BEGIN", BROKEN], "/* fin */ end", false, Idle),
+        (&["BEGIN", BROKEN], "PREPARE TRANSACTION 'x'", false, Idle),
+        (&["BEGIN", BROKEN], "COMMIT AND CHAIN", false, InTransaction),
         (&["BEGIN", BROKEN], "ROLLBACK", true, Idle),
         (&["BEGIN"], "ROLLBACK AND CHAIN", true, InTransaction),
         (
@@ -247,6 +248,10 @@ async fn the_state_of_the_transaction_is_the_one_of_the_server() {
         }
         let result = s.execute(last, QueryOptions::default()).await;
         assert_eq!(result.is_ok(), succeeds, "{steps:?} {last}: {result:?}");
+        let undone = result.is_err_and(|e| e.to_string().contains("no se guardó nada"));
+        let ends_a_failed_one = steps.last() == Some(&BROKEN) && !last.contains(" TO ");
+        let expects_undone = ends_a_failed_one && !succeeds && last != "SELECT 1";
+        assert_eq!(undone, expects_undone, "{steps:?} {last}");
         let told = s.tx_state();
         assert_eq!(told, expected, "{steps:?} {last}");
         assert_eq!(state_in_the_server(&mut s).await, told, "{steps:?} {last}");

@@ -28,6 +28,13 @@ pub enum DbError {
     )]
     Unconfirmed(String),
 
+    /// The server accepts the `COMMIT` of a failed transaction, but what it does is undo it.
+    #[error(
+        "La transacción se deshizo y no se guardó nada: ya había fallado antes, y en ese caso el \
+         servidor descarta todos sus cambios aunque se le pida confirmarlos"
+    )]
+    Undone,
+
     #[error("Consulta cancelada por el usuario")]
     Cancelled,
 
