@@ -10,7 +10,7 @@ use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::{ClientConfig, RootCertStore};
 use semver::Version;
 use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::archive::{extract, Wanted};
 use crate::error::UpdateError;
@@ -28,6 +28,8 @@ const DOWNLOADS: &str = "https://github.com/jepierre-dev/db-craft/releases/downl
 const LIST_LIMIT: u64 = 2 * 1024 * 1024;
 const PACKAGE_LIMIT: u64 = 200 * 1024 * 1024;
 const CHECK_WAIT: Duration = Duration::from_secs(60);
+/// Enough for less than 10 KB each second.
+const DOWNLOAD_WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// Turns `true` when the user cancels. Losing the other end also cancels.
 pub type Cancel = watch::Receiver<bool>;
@@ -38,6 +40,8 @@ pub struct Source {
     /// The only authority to trust, instead of the usual ones, and the address where every host
     /// is. Only for tests.
     pub local: Option<(RootCertStore, SocketAddr)>,
+    /// How long a whole download may take, however much it advances.
+    pub patience: Duration,
 }
 
 impl Source {
@@ -45,6 +49,7 @@ impl Source {
         Self {
             keys: release_keys(),
             local: None,
+            patience: DOWNLOAD_WAIT,
         }
     }
 }
@@ -59,15 +64,22 @@ pub enum Way {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    Downloading { done: u64, total: Option<u64> },
+    Downloading {
+        done: u64,
+        total: Option<u64>,
+    },
+    /// Whether what arrived is good and works here. Nothing has changed yet.
+    Trying,
+    /// It can no longer be cancelled.
     Installing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Installed,
+pub struct Outcome {
     /// Another window did it before.
-    AlreadyInstalled,
+    pub already: bool,
+    /// Whether `dbcraft-mcp` is there, and so was replaced too.
+    pub server: bool,
 }
 
 pub struct Updater {
@@ -101,7 +113,7 @@ impl Updater {
     pub async fn newest(&self) -> Result<Option<Release>, UpdateError> {
         let http = self.http()?;
         let list = timeout(CHECK_WAIT, http.get(LIST, LIST_LIMIT)).await;
-        let list = list.map_err(|_| UpdateError::Network("tarda demasiado".to_string()))??;
+        let list = list.map_err(|_| too_slow())??;
         let list: Vec<Published> = serde_json::from_slice(&list)
             .map_err(|_| UpdateError::Protocol("la lista de versiones está mal"))?;
         Ok(newest(list, &self.current))
@@ -132,11 +144,17 @@ impl Updater {
             return Err(UpdateError::OtherVersion);
         }
         let folder = UpdateFolder::open(&installation, &self.current)?;
-        if programs::version_of(&installation.app()).is_some_and(|there| there >= *version) {
-            return Ok(Outcome::AlreadyInstalled);
+        let server = installation.has_server();
+        let outcome = |already| Outcome { already, server };
+        let watched = cancel.clone();
+        let go_on = || go_on(&watched);
+        let there = programs::version_of(&installation.app(), &go_on)?;
+        if there.is_some_and(|there| there >= *version) {
+            return Ok(outcome(true));
         }
         let package = tokio::select! {
             result = self.download(version, platform, &folder, &mut tell) => result?,
+            () = sleep(self.source.patience) => return Err(too_slow()),
             _ = cancel.wait_for(|cancel| *cancel) => return Err(UpdateError::Cancelled),
         };
         let names = installation.programs();
@@ -145,15 +163,15 @@ impl Updater {
             root: platform.root(version),
             names: &names,
             into: &new,
+            go_on: &go_on,
         };
         extract(package, platform.is_zip(), &wanted)?;
         make_executable(&new, &names)?;
-        go_on(&cancel)?;
-        programs::check(&new, &names, version)?;
-        go_on(&cancel)?;
+        programs::check(&new, &names, version, &go_on)?;
+        go_on()?;
         tell(Stage::Installing);
         folder.replace(&names, version)?;
-        Ok(Outcome::Installed)
+        Ok(outcome(false))
     }
 
     /// Puts in order what an earlier update left. Once the window is open: this version works.
@@ -202,7 +220,7 @@ impl Updater {
         let package = platform.package(version);
         let signatures = http.get(&url("SHA256SUMS.txt.sig"), SIGNATURES_LIMIT).await;
         let signatures = signatures.map_err(|err| match err {
-            UpdateError::Server(404) => UpdateError::NotSigned,
+            UpdateError::Server(404, _) => UpdateError::NotSigned,
             err => err,
         })?;
         let sums = http.get(&url("SHA256SUMS.txt"), SUMS_LIMIT).await?;
@@ -219,6 +237,7 @@ impl Updater {
             tell(Stage::Downloading { done, total });
         }
         file.sync_all()?;
+        tell(Stage::Trying);
         // Of what is in the disk, which is what is going to be opened: not of what arrived.
         file.rewind()?;
         if sum_of(&file)? != expected {
@@ -253,6 +272,10 @@ fn create_package(path: &Path) -> io::Result<File> {
         options.share_mode(FILE_SHARE_READ);
     }
     options.open(path)
+}
+
+fn too_slow() -> UpdateError {
+    UpdateError::Network("tarda demasiado".to_string())
 }
 
 fn go_on(cancel: &Cancel) -> Result<(), UpdateError> {

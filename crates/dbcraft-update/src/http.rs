@@ -101,7 +101,7 @@ impl Http {
                     let next = next.filter(Url::is_github);
                     url = next.ok_or_else(|| UpdateError::OtherHost(shorten(&location)))?;
                 }
-                status => return Err(UpdateError::Server(status)),
+                status => return Err(UpdateError::Server(status, head.wait)),
             }
         }
         Err(UpdateError::Protocol("hay demasiados desvíos"))
@@ -162,6 +162,7 @@ struct Head {
     location: Option<String>,
     length: Option<u64>,
     chunked: bool,
+    wait: Option<Duration>,
 }
 
 impl Head {
@@ -177,6 +178,7 @@ impl Head {
             location: None,
             length: None,
             chunked: false,
+            wait: None,
         };
         loop {
             let header = line(stream, &mut left).await?;
@@ -189,6 +191,8 @@ impl Head {
             let value = value.trim();
             match name.to_ascii_lowercase().as_str() {
                 "location" => head.location = Some(value.to_string()),
+                // It could also be a date. GitHub gives seconds.
+                "retry-after" => head.wait = value.parse().ok().map(Duration::from_secs),
                 "content-length" => {
                     let length = value.bytes().all(|c| c.is_ascii_digit());
                     let length = length.then(|| value.parse().ok()).flatten();

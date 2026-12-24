@@ -17,7 +17,7 @@ use crate::state::ConfirmedAction;
 mod common;
 
 use common::server::Answer;
-use common::{World, LIST};
+use common::{World, HANGS, LIST};
 
 const TITLE: &str = "Actualizaciones";
 
@@ -282,6 +282,43 @@ fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
     desk.h.app.finish_update();
     assert_eq!(desk.world.files().len(), 2);
     assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
+}
+
+/// An antivirus can keep a new program waiting for long.
+#[test]
+fn trying_the_new_programs_can_be_cancelled_and_does_not_delay_closing() {
+    let mut desk = Desk::new();
+    desk.world.publish(&desk.world.good_package(HANGS));
+    desk.open();
+    desk.wait_until(UpdateStep::Offer);
+    desk.h.click("Actualizar");
+    desk.wait_until(UpdateStep::Trying);
+    assert!(desk.h.sees("Probando DB Craft 0.5.0") && !desk.h.sees("Descargando"));
+    desk.h.click("Cancelar");
+    desk.wait_until(UpdateStep::Offer);
+    assert_eq!(desk.world.files().len(), 2);
+
+    desk.h.click("Actualizar");
+    desk.wait_until(UpdateStep::Trying);
+    let started = Instant::now();
+    desk.h.app.finish_update();
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
+}
+
+#[test]
+fn the_apps_of_ai_are_only_mentioned_if_their_server_was_replaced() {
+    for has_server in [true, false] {
+        let mut desk = Desk::new();
+        if !has_server {
+            std::fs::remove_file(desk.world.installed("dbcraft-mcp")).unwrap();
+        }
+        desk.open();
+        desk.wait_until(UpdateStep::Offer);
+        desk.h.click("Actualizar");
+        desk.wait_until(UpdateStep::Ready);
+        assert_eq!(desk.h.sees("Las aplicaciones de IA siguen"), has_server);
+    }
 }
 
 #[test]

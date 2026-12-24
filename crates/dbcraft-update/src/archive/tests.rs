@@ -20,6 +20,7 @@ fn try_out(is_zip: bool, bytes: &[u8]) -> (Result<(), UpdateError>, TempDir) {
         root: ROOT.to_string(),
         names: &names,
         into: &into,
+        go_on: &|| Ok(()),
     };
     (extract(File::open(path).unwrap(), is_zip, &wanted), dir)
 }
@@ -145,6 +146,7 @@ fn opens_the_published_packages() {
             root,
             names: &names,
             into: &dir.0,
+            go_on: &|| Ok(()),
         };
         extract(File::open(&path).unwrap(), name.ends_with(".zip"), &wanted).unwrap();
         for program in &names {

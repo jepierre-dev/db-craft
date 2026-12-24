@@ -10,6 +10,8 @@ pub struct UpdatesState {
     pub skipped: Option<String>,
     pub found: Option<Found>,
     pub step: UpdateStep,
+    /// `dbcraft-mcp` was replaced too, and may still be running for others.
+    pub server_replaced: bool,
 }
 
 pub struct Found {
@@ -31,6 +33,8 @@ pub enum UpdateStep {
         done: u64,
         total: Option<u64>,
     },
+    /// Checking what was downloaded: nothing has changed yet.
+    Trying,
     /// Replacing the programs: it can no longer be cancelled.
     Installing,
     /// The new version is in its place and will be the one that opens next time.
@@ -58,7 +62,10 @@ impl UpdatesState {
     pub fn is_busy(&self) -> bool {
         matches!(
             self.step,
-            UpdateStep::Checking | UpdateStep::Downloading { .. } | UpdateStep::Installing
+            UpdateStep::Checking
+                | UpdateStep::Downloading { .. }
+                | UpdateStep::Trying
+                | UpdateStep::Installing
         )
     }
 }

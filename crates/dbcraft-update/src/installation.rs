@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -45,9 +46,7 @@ pub struct Installation {
 impl Installation {
     /// The one that `program`, which is the app, is part of.
     pub fn of(program: &Path) -> Result<Self, Obstacle> {
-        let is_app = program
-            .file_name()
-            .is_some_and(|n| n == file_name(APP).as_str());
+        let is_app = program.file_name().is_some_and(is_app);
         let folder = program.parent().filter(|_| is_app);
         let folder = folder.ok_or(Obstacle::NotInstalled)?.to_path_buf();
         let is_managed = folder.components().any(|part| {
@@ -81,6 +80,10 @@ impl Installation {
         names
     }
 
+    pub(crate) fn has_server(&self) -> bool {
+        self.folder.join(file_name(SERVER)).is_file()
+    }
+
     /// Asks the disk: permissions cannot be calculated.
     pub(crate) fn is_writable(&self) -> bool {
         let probe = self.folder.join(format!(".dbcraft-{}", std::process::id()));
@@ -99,6 +102,16 @@ impl Installation {
             data.is_ok_and(|data| data.is_symlink())
         };
         self.programs().iter().any(is_link)
+    }
+}
+
+/// Windows gives the name as it was written to start it, with any capitals.
+fn is_app(name: &OsStr) -> bool {
+    let app = file_name(APP);
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case(&app)
+    } else {
+        name == app.as_str()
     }
 }
 

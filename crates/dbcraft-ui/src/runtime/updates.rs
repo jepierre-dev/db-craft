@@ -1,6 +1,7 @@
 //! Looks for new versions and installs them. Each job has its own thread, which ends with it:
 //! between one and the next nothing stays in memory.
 
+use std::cell::Cell;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,6 +12,8 @@ use dbcraft_update::{watch, Outcome, Release, Stage, UpdateError, Updater, Way};
 const PROGRESS: Duration = Duration::from_millis(100);
 /// Replacing the programs takes much less.
 const EXIT_WAIT: Duration = Duration::from_secs(10);
+/// To delete what was downloaded. If there is no time for it, the next start does it.
+const CANCEL_WAIT: Duration = Duration::from_secs(1);
 
 pub enum UpdateEvent {
     Checked(Result<Option<(Release, Way)>, UpdateError>),
@@ -22,8 +25,9 @@ pub enum UpdateEvent {
 pub struct UpdateJob {
     events: Receiver<UpdateEvent>,
     cancel: watch::Sender<bool>,
-    /// Whether it can be changing the installed programs.
     installs: bool,
+    /// Whether it is changing the installed programs.
+    replaces: Cell<bool>,
 }
 
 impl UpdateJob {
@@ -51,7 +55,7 @@ impl UpdateJob {
             let progress = |stage| {
                 let is_last = match stage {
                     Stage::Downloading { done, total } => done == 0 || Some(done) == total,
-                    Stage::Installing => true,
+                    Stage::Trying | Stage::Installing => true,
                 };
                 let is_soon = painted.is_some_and(|at: Instant| at.elapsed() < PROGRESS);
                 if is_last || !is_soon {
@@ -97,6 +101,7 @@ impl UpdateJob {
             events,
             cancel,
             installs,
+            replaces: Cell::new(false),
         }
     }
 
@@ -109,7 +114,10 @@ impl UpdateJob {
         let mut events = Vec::new();
         loop {
             match self.events.try_recv() {
-                Ok(event) => events.push(event),
+                Ok(event) => {
+                    self.watch(&event);
+                    events.push(event);
+                }
                 Err(err) => {
                     let ended = err == std::sync::mpsc::TryRecvError::Disconnected;
                     return (events, ended);
@@ -118,16 +126,30 @@ impl UpdateJob {
         }
     }
 
-    /// Before the program ends: never in the middle of replacing itself. A check is not waited for.
+    fn watch(&self, event: &UpdateEvent) {
+        if matches!(event, UpdateEvent::Progress(Stage::Installing)) {
+            self.replaces.set(true);
+        }
+    }
+
+    /// Before the program ends: never in the middle of replacing itself. Nothing else is worth
+    /// making the user wait.
     pub fn finish(self) {
         self.cancel();
         if !self.installs {
             return;
         }
-        let deadline = Instant::now() + EXIT_WAIT;
-        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            if self.events.recv_timeout(left).is_err() {
-                break;
+        let started = Instant::now();
+        loop {
+            let wait = if self.replaces.get() {
+                EXIT_WAIT
+            } else {
+                CANCEL_WAIT
+            };
+            let left = wait.saturating_sub(started.elapsed());
+            match self.events.recv_timeout(left) {
+                Ok(event) => self.watch(&event),
+                Err(_) => return,
             }
         }
     }

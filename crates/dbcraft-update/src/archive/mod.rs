@@ -20,6 +20,8 @@ pub(crate) struct Wanted<'a> {
     pub root: String,
     pub names: &'a [String],
     pub into: &'a Path,
+    /// An error if the user has cancelled.
+    pub go_on: &'a dyn Fn() -> Result<(), UpdateError>,
 }
 
 impl Wanted<'_> {
@@ -38,8 +40,27 @@ impl Wanted<'_> {
             io::ErrorKind::AlreadyExists => bad("un programa está repetido"),
             _ => err.into(),
         })?;
-        copy(from, &mut file, size)?;
+        self.copy(from, &mut file, size)?;
         file.sync_all()?;
+        Ok(())
+    }
+
+    /// Exactly `size` bytes. A failure to read is of the package, and to write, of the disk.
+    fn copy(&self, from: &mut impl Read, to: &mut File, size: u64) -> Result<(), UpdateError> {
+        let mut buffer = vec![0; 64 * 1024];
+        let mut left = size;
+        while left > 0 {
+            (self.go_on)()?;
+            let wanted = left.min(buffer.len() as u64) as usize;
+            let read = from
+                .read(&mut buffer[..wanted])
+                .map_err(|_| bad("está dañado"))?;
+            if read == 0 {
+                return Err(bad("está cortado"));
+            }
+            to.write_all(&buffer[..read])?;
+            left -= read as u64;
+        }
         Ok(())
     }
 
@@ -62,24 +83,6 @@ pub(crate) fn extract(mut package: File, is_zip: bool, wanted: &Wanted) -> Resul
 
 fn bad(reason: &'static str) -> UpdateError {
     UpdateError::BadPackage(reason)
-}
-
-/// Exactly `size` bytes. A failure to read is of the package, and to write, of the disk.
-fn copy(from: &mut impl Read, to: &mut impl Write, size: u64) -> Result<(), UpdateError> {
-    let mut buffer = vec![0; 64 * 1024];
-    let mut left = size;
-    while left > 0 {
-        let wanted = left.min(buffer.len() as u64) as usize;
-        let read = from
-            .read(&mut buffer[..wanted])
-            .map_err(|_| bad("está dañado"))?;
-        if read == 0 {
-            return Err(bad("está cortado"));
-        }
-        to.write_all(&buffer[..read])?;
-        left -= read as u64;
-    }
-    Ok(())
 }
 
 /// Whether a name of the package stays inside its folder in every system.

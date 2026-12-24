@@ -257,10 +257,12 @@ impl DbCraftApp {
             UpdateEvent::Progress(Stage::Downloading { done, total }) => {
                 self.updates.step = UpdateStep::Downloading { done, total };
             }
+            UpdateEvent::Progress(Stage::Trying) => self.updates.step = UpdateStep::Trying,
             UpdateEvent::Progress(Stage::Installing) => {
                 self.updates.step = UpdateStep::Installing;
             }
-            UpdateEvent::Finished(Ok(_)) => {
+            UpdateEvent::Finished(Ok(outcome)) => {
+                self.updates.server_replaced = outcome.server;
                 self.updates.step = UpdateStep::Ready;
                 self.tell_if_closed(
                     Level::Success,

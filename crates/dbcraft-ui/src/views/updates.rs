@@ -2,7 +2,7 @@ use dbcraft_update::Way;
 use egui::{Key, Label, ProgressBar, RichText, ScrollArea};
 
 use crate::app::DbCraftApp;
-use crate::state::updates::{Found, UpdateStep};
+use crate::state::updates::{Found, UpdateStep, UpdatesState};
 use crate::theme::{self, Palette};
 use crate::views::question;
 
@@ -39,7 +39,7 @@ pub fn render_updates_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
             let text = format!("Tienes DB Craft {current}.");
             ui.label(RichText::new(text).color(p.text_secondary));
             ui.add_space(10.0);
-            show_step(ui, &p, &updates.step, updates.found.as_ref());
+            show_step(ui, &p, updates);
             ui.add_space(12.0);
             theme::hairline(ui, p.border_subtle);
             ui.add_space(8.0);
@@ -97,7 +97,7 @@ fn buttons(step: &UpdateStep, found: Option<&Found>) -> Vec<(&'static str, Press
             };
             vec![update, ("Saltar esta versión", Press::Skip), CLOSE]
         }
-        (UpdateStep::Downloading { .. }, _) => {
+        (UpdateStep::Downloading { .. } | UpdateStep::Trying, _) => {
             vec![
                 ("Cancelar", Press::Cancel),
                 ("Seguir trabajando", Press::Close),
@@ -118,13 +118,14 @@ fn buttons(step: &UpdateStep, found: Option<&Found>) -> Vec<(&'static str, Press
     }
 }
 
-fn show_step(ui: &mut egui::Ui, p: &Palette, step: &UpdateStep, found: Option<&Found>) {
+fn show_step(ui: &mut egui::Ui, p: &Palette, updates: &UpdatesState) {
+    let found = updates.found.as_ref();
     let line = |ui: &mut egui::Ui, text: &str| {
         ui.label(RichText::new(text).color(p.text_primary));
     };
     let version = found.map(|found| found.release.version.to_string());
     let version = version.unwrap_or_default();
-    match step {
+    match &updates.step {
         UpdateStep::Idle => line(ui, "Puedes comprobar si hay una versión más nueva."),
         UpdateStep::Checking => {
             ui.horizontal(|ui| {
@@ -153,6 +154,18 @@ fn show_step(ui: &mut egui::Ui, p: &Palette, step: &UpdateStep, found: Option<&F
             let text = "Puedes seguir trabajando. No se cambia nada hasta comprobar la descarga.";
             ui.label(RichText::new(text).color(p.text_muted).small());
         }
+        UpdateStep::Trying => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                line(
+                    ui,
+                    &format!("Probando DB Craft {version} en este equipo..."),
+                );
+            });
+            ui.add_space(4.0);
+            let text = "Puede tardar si el antivirus la revisa. Todavía no ha cambiado nada.";
+            ui.label(RichText::new(text).color(p.text_muted).small());
+        }
         UpdateStep::Installing => {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -161,9 +174,13 @@ fn show_step(ui: &mut egui::Ui, p: &Palette, step: &UpdateStep, found: Option<&F
         }
         UpdateStep::Ready => {
             line(ui, &format!("DB Craft {version} está instalada."));
-            let text = "Se usará cuando reinicies. Al reiniciar se pregunta antes si algo se \
-                        perdería. Las aplicaciones de IA siguen con la versión anterior hasta que \
-                        las reinicies tú.";
+            let mut text = "Se usará cuando reinicies. Al reiniciar se pregunta antes si algo se \
+                            perdería."
+                .to_string();
+            if updates.server_replaced {
+                text += " Las aplicaciones de IA siguen con la versión anterior hasta que las \
+                         reinicies tú.";
+            }
             ui.label(RichText::new(text).color(p.text_secondary));
         }
         UpdateStep::Failed(text) => {

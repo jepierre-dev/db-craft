@@ -3,13 +3,18 @@
 mod common;
 
 use std::future::Future;
+use std::time::Duration;
 
 use common::packages::file;
 use common::server::Answer;
-use common::{sign, sums, Running, World, LIST};
+use common::{sign, sums, Running, World, HANGS, LIST};
 use dbcraft_update::{watch, Obstacle, Outcome, Source, Stage, UpdateError, Updater, Version, Way};
 
 const NEW: Version = Version::new(0, 5, 0);
+const INSTALLED: Outcome = Outcome {
+    already: false,
+    server: true,
+};
 
 fn block_on<T>(work: impl Future<Output = T>) -> T {
     let mut runtime = tokio::runtime::Builder::new_current_thread();
@@ -50,16 +55,17 @@ fn finds_downloads_checks_and_replaces() {
     let mut stages = Vec::new();
     let (_keep, cancel) = watch::channel(false);
     let outcome = block_on(updater.install(&release.version, cancel, |s| stages.push(s)));
-    assert_eq!(outcome.unwrap(), Outcome::Installed);
+    assert_eq!(outcome.unwrap(), INSTALLED);
     assert_eq!(world.installed_versions(), ["0.5.0", "0.5.0"]);
     assert_eq!(stages.pop(), Some(Stage::Installing));
+    assert_eq!(stages.pop(), Some(Stage::Trying));
     let Some(Stage::Downloading { done, total }) = stages.last() else {
         panic!("no progress");
     };
     assert_eq!(Some(*done), *total);
 
     // Another window that is still in the old version.
-    assert_eq!(install(&updater).unwrap(), Outcome::AlreadyInstalled);
+    assert!(install(&updater).unwrap().already);
     open_new(&world);
     assert!(!world.files().iter().any(|name| name.starts_with('.')));
 }
@@ -97,10 +103,7 @@ fn a_running_server_goes_on_and_its_path_is_the_same() {
     // What is still running may not be deleted yet, and the next update does not mind.
     open_new(&world);
     assert!(server.is_alive());
-    assert_eq!(
-        install(&world.updater()).unwrap(),
-        Outcome::AlreadyInstalled
-    );
+    assert!(install(&world.updater()).unwrap().already);
     drop(server);
     open_new(&world);
     assert_eq!(world.files().len(), 2, "{:?}", world.files());
@@ -125,7 +128,7 @@ fn two_updates_in_a_row_with_the_first_server_still_running() {
 fn a_server_that_was_deleted_does_not_come_back() {
     let world = World::new();
     std::fs::remove_file(world.installed("dbcraft-mcp")).unwrap();
-    install(&world.updater()).unwrap();
+    assert!(!install(&world.updater()).unwrap().server);
     open_new(&world);
     assert_eq!(world.files().len(), 1);
 }
@@ -226,14 +229,15 @@ fn cancelling_stops_a_download_that_does_not_advance() {
     let updater = world.updater();
     let (tx, cancel) = watch::channel(false);
     let mut tx = Some(tx);
-    let started = std::time::Instant::now();
+    let mut cancelled = None;
     let result = block_on(updater.install(&NEW, cancel, |stage| {
         if matches!(stage, Stage::Downloading { done, .. } if done > 0) {
             tx.take().map(|tx| tx.send(true));
+            cancelled.get_or_insert_with(std::time::Instant::now);
         }
     }));
     assert!(matches!(result, Err(UpdateError::Cancelled)));
-    assert!(started.elapsed().as_secs() < 10);
+    assert!(cancelled.unwrap().elapsed().as_secs() < 5);
     assert_eq!(world.installed_versions(), ["0.4.0", "0.4.0"]);
     assert_eq!(world.files().len(), 2);
 }
@@ -252,7 +256,14 @@ fn problems_of_the_list_are_told() {
     let world = World::new();
     let newest = || block_on(world.updater().newest()).unwrap_err();
     world.answer(LIST, Answer::status(403));
-    assert!(matches!(newest(), UpdateError::Server(403)));
+    assert!(matches!(newest(), UpdateError::Server(403, None)));
+    let busy = Answer {
+        retry_after: Some(90),
+        ..Answer::status(429)
+    };
+    world.answer(LIST, busy);
+    let wait = Some(Duration::from_secs(90));
+    assert!(matches!(newest(), UpdateError::Server(429, w) if w == wait));
     world.answer(LIST, Answer::ok("<html>"));
     assert!(matches!(newest(), UpdateError::Protocol(_)));
     for chunked in [true, false] {
@@ -481,4 +492,57 @@ fn a_package_that_changes_on_disk_is_not_installed() {
         assert_eq!(world.installed_versions(), ["0.5.0", "0.5.0"]);
     }
     assert_eq!(is_changed, cfg!(unix));
+}
+
+#[test]
+fn cancelling_works_while_a_new_program_does_not_answer() {
+    let world = World::new();
+    world.publish(&world.good_package(HANGS));
+    let (tx, cancel) = watch::channel(false);
+    let updater = world.updater();
+    let (tell, stages) = std::sync::mpsc::channel();
+    let install = std::thread::spawn(move || {
+        block_on(updater.install(&NEW, cancel, |stage| tell.send(stage).unwrap()))
+    });
+    while stages.recv().unwrap() != Stage::Trying {}
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!install.is_finished());
+    tx.send(true).unwrap();
+    let cancelled = std::time::Instant::now();
+    let result = install.join().unwrap();
+    assert!(matches!(result, Err(UpdateError::Cancelled)), "{result:?}");
+    assert!(cancelled.elapsed().as_secs() < 5);
+    assert_eq!(world.installed_versions(), ["0.4.0", "0.4.0"]);
+    assert_eq!(world.files().len(), 2, "{:?}", world.files());
+}
+
+/// It is how it was written when it was started, not how it is in the disk.
+#[cfg(windows)]
+#[test]
+fn started_with_other_capitals_it_is_the_same_program() {
+    let world = World::new();
+    let app = world.dir.0.join("DBCraft.EXE");
+    let updater = Updater::new(Version::new(0, 4, 0), Some(app), world.source());
+    assert_eq!(updater.way(), Way::Install);
+    install(&updater).unwrap();
+    assert_eq!(world.installed_versions(), ["0.5.0", "0.5.0"]);
+}
+
+#[test]
+fn a_download_that_never_ends_is_given_up() {
+    let world = World::new();
+    world.publish_package(Answer {
+        stop_at: Some(100),
+        ..Answer::ok(world.good_package("0.5.0"))
+    });
+    let source = Source {
+        patience: Duration::from_secs(1),
+        ..world.source()
+    };
+    let app = Some(world.installed("dbcraft"));
+    let err = install(&Updater::new(Version::new(0, 4, 0), app, source)).unwrap_err();
+    assert!(matches!(err, UpdateError::Network(_)), "{err:?}");
+    assert_eq!(world.installed_versions(), ["0.4.0", "0.4.0"]);
+    assert_eq!(world.files().len(), 2, "{:?}", world.files());
+    assert_eq!(Source::github().patience, Duration::from_secs(3_600));
 }

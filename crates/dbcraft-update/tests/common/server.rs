@@ -21,6 +21,7 @@ const KEY: &[u8] = include_bytes!("../fixtures/server_key.der");
 pub struct Answer {
     pub status: u16,
     pub location: Option<String>,
+    pub retry_after: Option<u64>,
     pub body: Vec<u8>,
     pub chunked: bool,
     /// Hangs up after this many bytes of the body.
@@ -141,6 +142,9 @@ async fn attend(
     let mut head = format!("HTTP/1.1 {} Whatever\r\n", answer.status);
     if let Some(location) = &answer.location {
         head += &format!("Location: {location}\r\n");
+    }
+    if let Some(seconds) = answer.retry_after {
+        head += &format!("Retry-After: {seconds}\r\n");
     }
     head += &match answer.chunked {
         true => "Transfer-Encoding: chunked\r\n\r\n".to_string(),

@@ -1,5 +1,6 @@
 use std::io;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -8,8 +9,9 @@ use thiserror::Error;
 pub enum UpdateError {
     #[error("No se pudo conectar con GitHub: {0}")]
     Network(String),
+    /// The second part is how long it asks to wait, if it says so.
     #[error("GitHub ha respondido con el error {0}. Vuelve a intentarlo más tarde.")]
-    Server(u16),
+    Server(u16, Option<Duration>),
     #[error("La respuesta de GitHub no se entiende: {0}.")]
     Protocol(&'static str),
     #[error("La descarga se cortó antes de terminar.")]

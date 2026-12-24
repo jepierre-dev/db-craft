@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use aws_lc_rs::digest::{digest, SHA256};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -161,6 +162,7 @@ impl World {
         Source {
             keys: vec![key().public_key().as_ref().try_into().unwrap()],
             local: Some((Server::roots(), self.server.address)),
+            patience: Duration::from_secs(600),
         }
     }
 
