@@ -127,6 +127,9 @@ impl Statement<'_> {
             }
             _ => return Err(RefusalReason::NotAdmitted),
         }
+        if (1..at).any(|i| self.is(i, "TEMP") || self.is(i, "TEMPORARY")) {
+            return Err(RefusalReason::Temporary);
+        }
         self.check_details(at)?;
         Ok(WriteKind::Structure)
     }
@@ -146,11 +149,13 @@ impl Statement<'_> {
                 return Err(RefusalReason::RunsCode);
             }
         }
-        // `CREATE TABLE … AS WITH x AS (DELETE …)`: rows that nobody would count.
-        // The words before tell it from a column called `delete`.
-        let is_query = |i: usize| i > 1 && (self.is(i - 2, "AS") || self.is(i - 2, "MATERIALIZED"));
-        if self.is(0, "CREATE") && self.writes().any(is_query) {
-            return Err(RefusalReason::NotAdmitted);
+        if self.is(0, "CREATE") {
+            if self.engine == EngineKind::Postgres && self.may_write_inside() {
+                return Err(RefusalReason::HiddenWrite);
+            }
+            if self.is_in_temporary_schema(object) {
+                return Err(RefusalReason::Temporary);
+            }
         }
         // `CREATE SCHEMA` can carry other statements inside, such as `GRANT` or `CREATE TRIGGER`.
         if self.is(0, "CREATE") && self.is(object, "SCHEMA") {
@@ -162,6 +167,42 @@ impl Statement<'_> {
             }
         }
         Ok(())
+    }
+
+    /// `CREATE TABLE … AS WITH x AS (DELETE …)`: rows that nobody would count. A `WITH` admits so
+    /// many forms that any of these words is taken for a change, unless what is before it can only
+    /// mean something else.
+    fn may_write_inside(&self) -> bool {
+        self.has(&["WITH"])
+            && (1..self.tokens.len()).any(|i| {
+                let is_lock = i > 1 && self.is(i - 1, "KEY") && self.is(i - 2, "NO");
+                let is_other = self.is(i - 1, "ON") || self.is(i - 1, "FOR") || is_lock;
+                ROWS.iter().any(|word| self.is(i, word)) && !is_other
+            })
+    }
+
+    /// `CREATE TABLE pg_temp.t`.
+    fn is_in_temporary_schema(&self, object: usize) -> bool {
+        let mut at = object + 1;
+        while ["IF", "NOT", "EXISTS"].iter().any(|w| self.is(at, w)) {
+            at += 1;
+        }
+        let schema = match self.engine {
+            EngineKind::Postgres => "pg_temp",
+            EngineKind::Sqlite => "temp",
+        };
+        let is_dot = |t: &Token| t.is_symbol(self.sql, ".");
+        self.tokens.get(at + 1).is_some_and(is_dot)
+            && self.name(at).is_some_and(|name| name.starts_with(schema))
+    }
+
+    fn name(&self, i: usize) -> Option<String> {
+        let token = self.tokens.get(i)?;
+        let quotes = ['"', '`', '[', ']'];
+        Some(match token.kind {
+            TokenKind::Word => token.text(self.sql).to_ascii_lowercase(),
+            _ => token.text(self.sql).trim_matches(quotes).to_string(),
+        })
     }
 
     /// Where the statement writes rows: itself, or something inside its `WITH`.
@@ -195,15 +236,9 @@ impl Statement<'_> {
             while open(at) || ["INTO", "FROM", "ONLY"].iter().any(|w| self.is(at, w)) {
                 at += 1;
             }
-            let name = |i: usize| {
-                let token = self.tokens.get(i)?;
-                Some(match token.kind {
-                    TokenKind::Word => token.text(self.sql).to_ascii_lowercase(),
-                    _ => token.text(self.sql).trim_matches('"').to_string(),
-                })
-            };
             // Without a schema, the catalog is where it is looked for first.
-            name(at).is_some_and(|n| n.starts_with("pg_") || n == "information_schema")
+            self.name(at)
+                .is_some_and(|n| n.starts_with("pg_") || n == "information_schema")
         })
     }
 }

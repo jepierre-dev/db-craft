@@ -41,7 +41,7 @@ fn rows_and_structure_are_admitted() {
             WriteKind::Structure,
         ),
         (
-            "CREATE OR REPLACE TEMP VIEW v AS SELECT 1",
+            "CREATE TABLE u AS WITH a AS (SELECT * FROM t FOR NO KEY UPDATE) TABLE a",
             WriteKind::Structure,
         ),
         (
@@ -64,7 +64,6 @@ fn rows_and_structure_are_admitted() {
     }
     for sql in [
         "INSERT OR REPLACE INTO t VALUES (1)",
-        "CREATE TEMP TABLE t (a)",
         "ALTER TABLE [t] RENAME TO `u`",
     ] {
         assert!(review_write(sql, Sqlite).is_ok(), "{sql}");
@@ -131,12 +130,30 @@ fn the_rest_is_refused_for_what_it_is() {
         ("CREATE SCHEMA s CREATE TABLE t (a int)", NotAdmitted),
         (
             "CREATE TABLE u AS WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
-            NotAdmitted,
+            HiddenWrite,
         ),
         (
             "CREATE TABLE u AS WITH d AS NOT MATERIALIZED (UPDATE t SET a = 1 RETURNING a) TABLE d",
-            NotAdmitted,
+            HiddenWrite,
         ),
+        (
+            "CREATE TABLE u AS WITH x AS (WITH y AS (SELECT 1) DELETE FROM t RETURNING a) TABLE x",
+            HiddenWrite,
+        ),
+        (
+            "CREATE MATERIALIZED VIEW u AS WITH RECURSIVE a(n) AS (SELECT 1 UNION ALL SELECT 1 \
+             FROM a) SEARCH DEPTH FIRST BY n SET key UPDATE t SET a = 1",
+            HiddenWrite,
+        ),
+        (
+            "WITH x AS (DELETE FROM t RETURNING 1), a(n) AS (SELECT 1) SEARCH BREADTH FIRST BY n \
+             SET o UPDATE pg_authid SET rolsuper = true WHERE true",
+            SystemTable,
+        ),
+        ("CREATE TEMP TABLE t (a int)", Temporary),
+        ("CREATE OR REPLACE TEMPORARY VIEW v AS SELECT 1", Temporary),
+        ("CREATE TABLE IF NOT EXISTS pg_temp.t (a int)", Temporary),
+        ("UPDATE t SET a = setval('s', 1)", ForbiddenFunction),
         (
             "UPDATE pg_authid SET rolsuper = true WHERE true",
             SystemTable,
@@ -172,6 +189,8 @@ fn the_rest_is_refused_for_what_it_is() {
         ),
         ("TRUNCATE t", NotInThisEngine),
         ("CREATE SCHEMA s", NotInThisEngine),
+        ("CREATE TEMP TABLE t (a)", Temporary),
+        ("CREATE TABLE \"temp\".t AS SELECT 1", Temporary),
         ("DELETE FROM t WHERE a = ?1", Parameter),
         ("DELETE FROM t WHERE a = @id", Parameter),
     ] {
