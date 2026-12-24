@@ -1,3 +1,6 @@
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
 use dbcraft_core::domain::schema::{
     DataProblem, MigrationError, MigrationReport, MigrationRequest, StepPhase, SQLITE_OPENING,
 };
@@ -32,7 +35,8 @@ pub(crate) fn apply(
         report: MigrationReport::default(),
     };
     let settings = Settings::read(conn).map_err(|e| run.failed(None, &e))?;
-    let result = run.transaction();
+    let wait = u64::try_from(settings.busy_timeout).unwrap_or(0);
+    let result = run.transaction(Duration::from_millis(wait));
     operation.force_close();
     drop(settings);
     result.map(|()| run.report)
@@ -43,6 +47,8 @@ struct Settings<'a> {
     conn: &'a Connection,
     foreign_keys: i64,
     legacy_alter_table: i64,
+    /// Milliseconds.
+    busy_timeout: i64,
 }
 
 impl<'a> Settings<'a> {
@@ -52,6 +58,7 @@ impl<'a> Settings<'a> {
             conn,
             foreign_keys: pragma("foreign_keys")?,
             legacy_alter_table: pragma("legacy_alter_table")?,
+            busy_timeout: pragma("busy_timeout")?,
         })
     }
 }
@@ -63,8 +70,9 @@ impl Drop for Settings<'_> {
             let _ = self.conn.execute_batch("ROLLBACK");
         }
         let _ = self.conn.execute_batch(&format!(
-            "PRAGMA foreign_keys = {}; PRAGMA legacy_alter_table = {}",
-            self.foreign_keys, self.legacy_alter_table
+            "PRAGMA foreign_keys = {}; PRAGMA legacy_alter_table = {};
+             PRAGMA busy_timeout = {}",
+            self.foreign_keys, self.legacy_alter_table, self.busy_timeout
         ));
     }
 }
@@ -78,7 +86,7 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    fn transaction(&mut self) -> Result<(), MigrationError> {
+    fn transaction(&mut self, wait: Duration) -> Result<(), MigrationError> {
         let plan = &self.request.plan;
         for sql in SQLITE_OPENING
             .into_iter()
@@ -111,11 +119,35 @@ impl Run<'_> {
             run_to_end(self.conn, &step.sql).map_err(|e| self.failed(Some(i), &e))?;
         }
         self.check_orphans(orphans)?;
-        let still_allowed = self.guard.allow_changes();
-        still_allowed.map_err(|reason| self.failure(None, reason))?;
+        self.still_allowed()?;
         let close = self.operation.close();
         close.map_err(|Cancelled| self.cancelled(None))?;
-        run_to_end(self.conn, "COMMIT").map_err(|e| self.failed(None, &e))
+        self.commit(wait)
+    }
+
+    fn still_allowed(&self) -> Result<(), MigrationError> {
+        let allowed = self.guard.allow_changes();
+        allowed.map_err(|reason| self.failure(None, reason))
+    }
+
+    /// Waits here for whoever is reading, instead of letting SQLite do it, so that the answer
+    /// about whether it is allowed is never older than the wait.
+    fn commit(&self, wait: Duration) -> Result<(), MigrationError> {
+        let no_wait = self.conn.busy_timeout(Duration::ZERO);
+        no_wait.map_err(|e| self.failed(None, &e))?;
+        let limit = Instant::now() + wait;
+        loop {
+            self.still_allowed()?;
+            match run_to_end(self.conn, "COMMIT") {
+                Err(error)
+                    if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                        && Instant::now() < limit =>
+                {
+                    sleep(COMMIT_RETRY);
+                }
+                result => return result.map_err(|e| self.failed(None, &e)),
+            }
+        }
     }
 
     fn check_cancelled(&self, next_step: Option<usize>) -> Result<(), MigrationError> {
@@ -203,6 +235,7 @@ impl Run<'_> {
     }
 }
 
+const COMMIT_RETRY: Duration = Duration::from_millis(20);
 const CANCELLED: &str = "Cancelado por el usuario";
 const INTERRUPTED: ErrorCode = ErrorCode::OperationInterrupted;
 
