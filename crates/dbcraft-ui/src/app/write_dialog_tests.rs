@@ -1,0 +1,529 @@
+//! The question about a change proposed by an agent, with invented proposals: only a deliberate
+//! press, over SQL that has been read to the end, approves it.
+
+use std::time::Duration;
+
+use dbcraft_core::{AgentAccess, DbError, WriteError, WriteReport};
+use egui::{pos2, vec2, Event, Key, Modifiers, MouseWheelUnit, Pos2, Shape, ViewportCommand};
+
+use super::held_input_tests::{click, place};
+use super::tests::Harness;
+use crate::state::write_review::samples::{proposal, Sample};
+use crate::state::write_review::{Stage, WriteDecision, WriteEnd};
+use crate::state::{Confirmation, ConfirmedAction};
+use crate::views::write_notice::render_write_notice;
+
+const NONE: Modifiers = Modifiers::NONE;
+const APPROVE: &str = "Aprobar y ejecutar";
+const REJECT: &str = "Rechazar";
+const DOWN: &str = "Baja hasta el final para poder aprobar";
+
+fn long_sql() -> &'static str {
+    let lines =
+        (0..200).map(|i| format!("UPDATE pedido SET estado = 'nulo' -- {i}\nWHERE id = {i}"));
+    let sql: Vec<_> = lines.take(40).collect();
+    // Blank lines, as somebody who wants the end not to be seen would write.
+    format!(
+        "{}{};\nDELETE FROM pedido",
+        sql.join(";\n"),
+        "\n".repeat(300)
+    )
+    .leak()
+}
+
+fn receive(h: &mut Harness, sample: Sample) {
+    h.app.agent_writes.receive(proposal(sample));
+    h.frame(Vec::new(), NONE);
+    h.frame(Vec::new(), NONE);
+}
+
+/// With the dialog open for long enough.
+fn open(sample: Sample) -> Harness {
+    let mut h = Harness::in_memory();
+    receive(&mut h, sample);
+    review(&mut h);
+    h.pause(1.0);
+    h
+}
+
+fn review(h: &mut Harness) {
+    let button = place(h, "Revisar");
+    click(h, button);
+    assert!(h.app.agent_writes.dialog.is_some());
+    h.frame(Vec::new(), NONE);
+}
+
+fn is_painted(h: &mut Harness, text: &str) -> bool {
+    fn find(shape: &Shape, text: &str) -> bool {
+        match shape {
+            Shape::Text(t) => t.galley.text().contains(text),
+            Shape::Vec(shapes) => shapes.iter().any(|s| find(s, text)),
+            _ => false,
+        }
+    }
+    h.frame(Vec::new(), NONE);
+    let output = h.frame(Vec::new(), NONE);
+    output
+        .shapes
+        .iter()
+        .any(|clipped| find(&clipped.shape, text))
+}
+
+fn focus(h: &mut Harness, label: &str) {
+    let pos = place(h, label);
+    for _ in 0..12 {
+        let focused = h.ctx.memory(|m| m.focused());
+        let response = focused.and_then(|id| h.ctx.read_response(id));
+        if response.is_some_and(|r| r.rect.contains(pos)) {
+            return;
+        }
+        h.key(NONE, Key::Tab);
+        h.frame(Vec::new(), NONE);
+    }
+    panic!("Tab never gets to «{label}»");
+}
+
+fn approvals(h: &mut Harness) -> usize {
+    let decisions = h.app.agent_writes.take_decisions();
+    let approvals = decisions.iter();
+    let approvals = approvals.filter(|d| matches!(d, WriteDecision::Approve(_)));
+    let count = approvals.count();
+    assert_eq!(count, decisions.len(), "nothing else was decided");
+    count
+}
+
+fn stage(h: &Harness) -> &Stage {
+    &h.app.agent_writes.dialog.as_ref().unwrap().stage
+}
+
+#[test]
+fn a_proposal_that_arrives_while_typing_takes_nothing() {
+    let mut h = Harness::in_memory();
+    h.write("SELECT ");
+    receive(&mut h, Sample::default());
+    h.type_text("uno ");
+    h.key(NONE, Key::Enter);
+    h.key(NONE, Key::Space);
+    h.type_text("dos");
+    assert_eq!(h.sql(), "SELECT uno \ndos");
+    assert!(h.app.agent_writes.dialog.is_none());
+    assert!(is_painted(&mut h, "Un agente quiere cambiar datos"));
+}
+
+#[test]
+fn the_taskbar_is_asked_once_and_only_from_another_window() {
+    for focused in [false, true] {
+        let mut h = Harness::in_memory();
+        h.app.agent_writes.receive(proposal(Sample::default()));
+        let mut asked = Vec::new();
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                focused,
+                ..Default::default()
+            };
+            let app = &mut h.app;
+            let output = h.ctx.run(input, |ctx| {
+                render_write_notice(app, ctx);
+            });
+            let commands = output.viewport_output.values().flat_map(|v| &v.commands);
+            let attention =
+                |c: &&ViewportCommand| matches!(c, ViewportCommand::RequestUserAttention(_));
+            asked.push(commands.filter(attention).count());
+        }
+        assert_eq!(asked, if focused { [0, 0] } else { [1, 0] });
+    }
+}
+
+#[test]
+fn enter_never_approves() {
+    let mut h = open(Sample::default());
+    focus(&mut h, APPROVE);
+    for _ in 0..5 {
+        h.press(NONE, Key::Enter);
+    }
+    h.release(Key::Enter);
+    h.key(NONE, Key::Enter);
+    assert_eq!(approvals(&mut h), 0);
+    assert!(matches!(stage(&h), Stage::Asking(_)));
+    h.key(NONE, Key::Space);
+    assert_eq!(approvals(&mut h), 1);
+}
+
+#[test]
+fn what_was_on_its_way_when_it_opened_decides_nothing() {
+    let mut h = Harness::in_memory();
+    receive(&mut h, Sample::default());
+    let button = place(&mut h, "Revisar");
+    click(&mut h, button);
+    click(&mut h, button);
+    h.key(NONE, Key::Enter);
+    h.key(NONE, Key::Space);
+    let approve = place(&mut h, APPROVE);
+    click(&mut h, approve);
+    focus(&mut h, APPROVE);
+    h.key(NONE, Key::Space);
+    assert_eq!(approvals(&mut h), 0);
+    assert!(matches!(stage(&h), Stage::Asking(_)));
+}
+
+#[test]
+fn a_held_space_neither_approves_nor_stops() {
+    let mut h = Harness::in_memory();
+    receive(&mut h, Sample::default());
+    review(&mut h);
+    focus(&mut h, APPROVE);
+    for _ in 0..3 {
+        h.press(NONE, Key::Space);
+        h.pause(1.0);
+    }
+    assert_eq!(approvals(&mut h), 0);
+    h.release(Key::Space);
+    for _ in 0..3 {
+        h.press(NONE, Key::Space);
+        h.pause(1.0);
+    }
+    assert_eq!(approvals(&mut h), 1);
+    assert!(matches!(
+        stage(&h),
+        Stage::Running {
+            stopping: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_double_click_approves_once_and_does_not_stop_it() {
+    let mut h = open(Sample::default());
+    let approve = place(&mut h, APPROVE);
+    click(&mut h, approve);
+    let stop = place(&mut h, "Detener");
+    click(&mut h, approve);
+    click(&mut h, stop);
+    assert_eq!(approvals(&mut h), 1);
+    h.pause(1.0);
+    click(&mut h, stop);
+    let decisions = h.app.agent_writes.take_decisions();
+    assert!(matches!(decisions[..], [WriteDecision::Stop(_)]));
+}
+
+#[test]
+fn the_keyboard_starts_at_rejecting_and_escape_puts_it_off() {
+    let mut h = open(Sample::default());
+    h.key(NONE, Key::Escape);
+    assert!(h.app.agent_writes.dialog.is_none());
+    assert_eq!(h.app.agent_writes.waiting(), 1);
+    review(&mut h);
+    h.pause(1.0);
+    // Outside.
+    click(&mut h, pos2(5.0, 400.0));
+    assert!(h.app.agent_writes.dialog.is_some());
+    h.key(NONE, Key::Enter);
+    let decisions = h.app.agent_writes.take_decisions();
+    let rejected = matches!(
+        decisions[..],
+        [WriteDecision::Reject {
+            withdraw_permission: false,
+            ..
+        }]
+    );
+    assert!(rejected && h.app.agent_writes.waiting() == 0);
+}
+
+#[test]
+fn the_permission_is_withdrawn_with_its_own_button() {
+    let mut h = open(Sample::default());
+    let button = place(&mut h, "Rechazar y quitar la escritura");
+    click(&mut h, button);
+    let decisions = h.app.agent_writes.take_decisions();
+    assert!(matches!(
+        decisions[..],
+        [WriteDecision::Reject {
+            withdraw_permission: true,
+            ..
+        }]
+    ));
+}
+
+fn try_to_approve(h: &mut Harness) -> usize {
+    let approve = place(h, APPROVE);
+    click(h, approve);
+    h.pause(1.0);
+    approvals(h)
+}
+
+#[test]
+fn a_long_change_is_read_to_the_end_before_approving_it() {
+    for screen in [vec2(1280.0, 800.0), vec2(860.0, 540.0)] {
+        let long = || Sample {
+            sql: long_sql(),
+            ..Sample::default()
+        };
+        let mut h = Harness::in_memory();
+        h.screen = screen;
+        receive(&mut h, long());
+        review(&mut h);
+        h.pause(1.0);
+        assert!(is_painted(&mut h, DOWN));
+        // The warning comes before the statement that it is about.
+        assert!(is_painted(
+            &mut h,
+            "Sentencia 41: este DELETE no tiene WHERE"
+        ));
+        assert_eq!(try_to_approve(&mut h), 0);
+
+        let middle: Pos2 = (screen * 0.5).to_pos2();
+        for turn in 0..2_000 {
+            if h.app.agent_writes.dialog.as_ref().unwrap().read_to_end {
+                assert!(turn > 20, "{turn}");
+                break;
+            }
+            let wheel = Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, -60.0),
+                modifiers: NONE,
+            };
+            h.frame(vec![Event::PointerMoved(middle), wheel], NONE);
+        }
+        assert!(!is_painted(&mut h, DOWN));
+
+        // Put off and opened again, or another one, it has to be read again.
+        h.key(NONE, Key::Escape);
+        review(&mut h);
+        h.pause(1.0);
+        assert!(is_painted(&mut h, DOWN));
+        assert_eq!(try_to_approve(&mut h), 0);
+        h.key(NONE, Key::End);
+        for _ in 0..60 {
+            h.frame(Vec::new(), NONE);
+        }
+        assert_eq!(try_to_approve(&mut h), 1, "{screen}");
+    }
+}
+
+#[test]
+fn a_long_line_goes_on_below() {
+    let sql = format!(
+        "UPDATE a SET b = '{}' WHERE c = 1;   DROP TABLE oculta",
+        "x".repeat(400)
+    );
+    let mut h = open(Sample {
+        sql: sql.leak(),
+        ..Sample::default()
+    });
+    let output = h.frame(Vec::new(), NONE);
+    let galley = output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            Shape::Text(t) if t.galley.text().contains("oculta") => {
+                Some((t.clone(), clipped.clip_rect))
+            }
+            _ => None,
+        });
+    let (text, clip) = galley.unwrap();
+    assert!(text.galley.rows.len() > 2 && !text.galley.elided);
+    assert!(clip.contains_rect(text.visual_bounding_rect()));
+}
+
+#[test]
+fn two_proposals_in_a_row_share_nothing() {
+    let mut h = Harness::in_memory();
+    receive(&mut h, Sample::default());
+    receive(
+        &mut h,
+        Sample {
+            sql: long_sql(),
+            ..Sample::default()
+        },
+    );
+    review(&mut h);
+    h.pause(1.0);
+    let approve = place(&mut h, APPROVE);
+    click(&mut h, approve);
+    assert_eq!(approvals(&mut h), 1);
+    let Stage::Running { id, .. } = stage(&h) else {
+        panic!("it runs");
+    };
+    let end = WriteReport {
+        affected: vec![Some(1)],
+    };
+    let id = *id;
+    h.app.agent_writes.finish(id, WriteEnd::Ran(Ok(end)));
+    h.frame(Vec::new(), NONE);
+    // The result comes by itself: neither a key nor a click on its way closes it.
+    h.key(NONE, Key::Escape);
+    h.key(NONE, Key::Enter);
+    assert!(matches!(stage(&h), Stage::Ended(..)));
+    assert!(is_painted(&mut h, "Sentencia 1 · UPDATE: 1 fila"));
+    h.pause(1.0);
+    h.key(NONE, Key::Enter);
+    assert!(h.app.agent_writes.dialog.is_none(), "the next one waits");
+
+    review(&mut h);
+    h.key(NONE, Key::Space);
+    h.pause(1.0);
+    assert!(is_painted(&mut h, DOWN));
+    assert_eq!(try_to_approve(&mut h), 0);
+    h.key(NONE, Key::Enter);
+    let decisions = h.app.agent_writes.take_decisions();
+    assert!(matches!(decisions[..], [WriteDecision::Reject { .. }]));
+}
+
+#[test]
+fn a_change_that_is_no_longer_valid_can_only_be_closed() {
+    let mut h = open(Sample::default());
+    focus(&mut h, APPROVE);
+    let Stage::Asking(proposal) = stage(&h) else {
+        panic!("it asks");
+    };
+    let id = proposal.id();
+    let why = "La conexión cambió desde que se propuso.";
+    h.app.agent_writes.withdraw(id, why);
+    h.key(NONE, Key::Space);
+    assert_eq!(approvals(&mut h), 0);
+    assert!(is_painted(&mut h, why) && is_painted(&mut h, "UPDATE pedido"));
+    assert!(!is_painted(&mut h, APPROVE) && !is_painted(&mut h, REJECT));
+    h.pause(1.0);
+    h.key(NONE, Key::Enter);
+    assert!(h.app.agent_writes.dialog.is_none());
+}
+
+#[test]
+fn it_expires_in_front_of_the_user() {
+    let mut h = open(Sample {
+        lifetime: Duration::from_millis(700),
+        ..Sample::default()
+    });
+    assert!(is_painted(&mut h, "0:01"));
+    h.wait_for("caducar", |app| {
+        let dialog = app.agent_writes.dialog.as_ref().unwrap();
+        matches!(dialog.stage, Stage::Stale(..))
+    });
+    assert!(!is_painted(&mut h, APPROVE) && is_painted(&mut h, "Caducó"));
+}
+
+#[test]
+fn another_question_over_it_makes_it_start_again() {
+    let mut h = open(Sample::default());
+    focus(&mut h, APPROVE);
+    h.app.confirmation = Some(Confirmation {
+        title: "¿Seguro?".to_string(),
+        reasons: Vec::new(),
+        sql: None,
+        accept_label: "Sí",
+        action: ConfirmedAction::AllowAgentRead {
+            id: uuid::Uuid::new_v4(),
+            current: AgentAccess::None,
+        },
+    });
+    h.frame(Vec::new(), NONE);
+    assert!(!is_painted(&mut h, APPROVE));
+    h.key(NONE, Key::Escape);
+    assert!(h.app.confirmation.is_none(), "Escape is for that one");
+    assert!(h.app.agent_writes.dialog.is_some());
+    h.key(NONE, Key::Space);
+    h.pause(1.0);
+    h.key(NONE, Key::Space);
+    assert!(h.app.agent_writes.dialog.is_none(), "back at rejecting");
+}
+
+#[test]
+fn what_is_hidden_is_shown_and_the_copy_is_the_original() {
+    let sql = "UPDATE a SET b = 'x\u{202e}y' WHERE c = 1";
+    let mut h = open(Sample {
+        sql,
+        reason: Some("por\u{200b}qué"),
+        client: None,
+        ..Sample::default()
+    });
+    for text in [
+        "'x⟦U+202E⟧y'",
+        "«por⟦U+200B⟧qué»",
+        "Hay 2 caracteres invisibles",
+        "un agente que no dice su nombre",
+        "Si cambia más de 20 filas",
+    ] {
+        assert!(is_painted(&mut h, text), "{text}");
+    }
+    let button = place(&mut h, "Copiar SQL");
+    h.frame(vec![Event::PointerMoved(button)], NONE);
+    let mut copied = Vec::new();
+    for pressed in [true, false] {
+        let event = Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: NONE,
+        };
+        copied.extend(h.frame(vec![event], NONE).platform_output.commands);
+    }
+    assert!(matches!(&copied[..], [egui::OutputCommand::CopyText(text)] if text == sql));
+}
+
+#[test]
+fn each_end_says_whether_something_was_saved() {
+    let undone = "No se cambió nada";
+    let ends = [
+        (
+            WriteEnd::Ran(Err(WriteError::Undone {
+                statement: Some(0),
+                error: DbError::Cancelled,
+            })),
+            [undone, "Falló la sentencia 1 (UPDATE)"],
+        ),
+        (
+            WriteEnd::Ran(Err(WriteError::TooManyRows {
+                affected: 34,
+                max: 20,
+            })),
+            [undone, "34 filas"],
+        ),
+        (
+            WriteEnd::Ran(Err(WriteError::Withdrawn("se quitó el permiso".into()))),
+            [undone, "se quitó el permiso"],
+        ),
+        (
+            WriteEnd::NotRun("la conexión cambió".into()),
+            [undone, "la conexión cambió"],
+        ),
+        (
+            WriteEnd::Ran(Err(WriteError::Unknown("se cortó".into()))),
+            ["No se sabe si los cambios quedaron guardados", "se cortó"],
+        ),
+        (
+            WriteEnd::Ran(Ok(WriteReport {
+                affected: vec![None],
+            })),
+            ["Cambios guardados", "el motor no da un número"],
+        ),
+    ];
+    for (end, texts) in ends {
+        let is_unknown = matches!(end, WriteEnd::Ran(Err(WriteError::Unknown(_))));
+        let mut h = open(Sample::default());
+        let approve = place(&mut h, APPROVE);
+        click(&mut h, approve);
+        let Stage::Running { id, .. } = stage(&h) else {
+            panic!("it runs");
+        };
+        let id = *id;
+        h.key(NONE, Key::Escape);
+        h.app.agent_writes.finish(id, end);
+        for text in texts {
+            assert!(is_painted(&mut h, text), "{text}");
+        }
+        assert!(!is_unknown || !is_painted(&mut h, "deshizo") && !is_painted(&mut h, undone));
+    }
+}
+
+#[test]
+fn the_panel_says_how_many_are_waiting() {
+    let mut h = Harness::in_memory();
+    h.app.toggle_agents();
+    assert!(!is_painted(&mut h, "tu respuesta"));
+    receive(&mut h, Sample::default());
+    receive(&mut h, Sample::default());
+    assert!(is_painted(&mut h, "2 cambios esperan tu respuesta."));
+    // Nobody can turn the permission on yet.
+    assert!(!is_painted(&mut h, "Escritura"));
+}

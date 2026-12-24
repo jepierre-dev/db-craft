@@ -15,8 +15,9 @@ pub fn level_color(level: Level, p: &Palette) -> egui::Color32 {
     }
 }
 
-/// Short notifications for things that happen outside the panel the user is looking at.
-pub fn render_toasts(app: &mut DbCraftApp, ctx: &egui::Context) {
+/// Short notifications for things that happen outside the panel the user is looking at. They go
+/// over what already takes `below` in that corner.
+pub fn render_toasts(app: &mut DbCraftApp, ctx: &egui::Context, below: f32) {
     let p = app.palette();
     let shadow = theme::modal_shadow(app.theme_mode);
     let toasts = app.messages.active_toasts(Instant::now());
@@ -28,7 +29,7 @@ pub fn render_toasts(app: &mut DbCraftApp, ctx: &egui::Context) {
     let mut dismissed = None;
     Area::new(Id::new("toasts"))
         .order(Order::Foreground)
-        .anchor(Align2::RIGHT_BOTTOM, [-14.0, -38.0])
+        .anchor(Align2::RIGHT_BOTTOM, [-14.0, -38.0 - below])
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             for toast in toasts {

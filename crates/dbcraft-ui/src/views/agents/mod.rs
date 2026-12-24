@@ -37,6 +37,7 @@ pub fn render_agents_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
                 "Lo que un agente lee se envía al proveedor de su modelo.",
                 p.text_secondary,
             );
+            waiting_changes(app, ui, &p);
             ui.add_space(4.0);
             tabs(app, ui, &p);
             theme::hairline(ui, p.border);
@@ -71,6 +72,22 @@ fn header(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                 app.ask_agents(AgentRequest::ReadApps);
             }
         });
+    });
+}
+
+/// Changes that agents propose and nobody has answered yet.
+fn waiting_changes(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
+    let text = match app.agent_writes.waiting() {
+        0 => return,
+        1 => "1 cambio espera tu respuesta.".to_string(),
+        n => format!("{n} cambios esperan tu respuesta."),
+    };
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(text).color(p.warning).size(12.5));
+        if theme::clicked_once(&ui.add(theme::secondary_button(p, "Revisar"))) {
+            app.agent_writes.review();
+        }
     });
 }
 
