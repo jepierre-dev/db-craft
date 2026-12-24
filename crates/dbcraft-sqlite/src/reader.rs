@@ -222,6 +222,14 @@ impl Reader<'_> {
     fn serve(mut self, mut rows: Rows<'_>) -> ReadEnd {
         loop {
             match self.commands.recv_timeout(RELEASE_AFTER) {
+                // Somebody cancelled what came before, such as a read of the schema. SQLite only
+                // forgets it when no statement is open, and would stop this command instead.
+                Ok(command) if self.conn.is_interrupted() => {
+                    return ReadEnd {
+                        paused: self.repeatable.then_some(self.read),
+                        next: Some(command),
+                    }
+                }
                 Ok(WorkerCommand::FetchMore {
                     id,
                     max_rows,

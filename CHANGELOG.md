@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - When a write is done but there is no room for the rows it returns, the app says so, so that nobody repeats it.
 - A `COMMIT` of a PostgreSQL transaction that had already failed says that it was undone and nothing was saved, instead of looking like a success, and a script stops there.
 - When a statement of a script fails, the message says which of the previous ones were saved, which were undone and which are still pending in an open transaction.
+- In a `:memory:` database, "Leer todo" no longer stops by itself when the app cancels a read of the schema of its own.
 - Closing right after typing in a console a password that cannot be saved no longer loses the text without asking.
 - `Enter` on a column header always selects the column. It used to sort the rows if the mouse was over the arrow.
 - A question that takes the place of another one, such as closing the app while it is asking something, starts at "Cancelar". `Enter` could accept it.

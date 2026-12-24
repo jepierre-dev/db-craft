@@ -414,3 +414,21 @@ async fn reading_the_schema_leaves_alone_a_read_that_cannot_be_repeated() {
     assert_eq!(page.rows.len(), 100);
     assert!(page.more.is_some());
 }
+
+/// While a read is open, SQLite keeps an interruption meant for something that already ended.
+#[tokio::test]
+async fn cancelling_a_read_of_the_schema_does_not_stop_the_open_read() {
+    let mut session = session_with(&["CREATE TABLE t (id INTEGER, v TEXT)", &numbers(25)]).await;
+    let s = session.as_mut();
+    let mut rs = open_rows(s, "SELECT * FROM t", 10).await;
+    let id = rs.more.expect("more rows").id;
+    assert_eq!(s.read_schema().await.unwrap().tables.len(), 1);
+    s.cancel_handle().cancel().await.unwrap();
+    rs.append(s.fetch_more(id, 5).await.unwrap());
+
+    s.cancel_handle().cancel().await.unwrap();
+    assert_eq!(s.read_schema().await.unwrap().tables.len(), 1);
+    rs.append(s.fetch_more(id, 100).await.unwrap());
+    let ids: Vec<_> = (0..25).map(|r| rs.rows.value(r, 0).unwrap()).collect();
+    assert_eq!(ids, (1..=25).map(DbValue::Int).collect::<Vec<_>>());
+}
