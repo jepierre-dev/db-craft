@@ -24,6 +24,7 @@ use crate::cursor::ReadError;
 use crate::doubt::may_be_done;
 use crate::driver::{connect_client, map_pg_err};
 use crate::preamble::{self, NotPrepared, Scope};
+use crate::row_tally::Tally;
 use crate::session::PostgresCancelHandle;
 
 /// Without it, closing the connection undoes everything as well, only later.
@@ -203,26 +204,24 @@ async fn prepare(
     client.batch_execute(&begin).await.map_err(failed(None))?;
     let identity = identity(client).await.map_err(failed(None))?;
 
+    let unknown = |statement| move |error| undone(statement, error);
     let mut report = WriteReport::default();
-    let mut total = 0u64;
+    let mut tally = Tally::read(client).await.map_err(unknown(None))?;
     for (i, (sql, kind)) in change.statements().zip(kinds).enumerate() {
         *at = Some(i);
-        let affected = match kind {
-            WriteKind::Rows if has_with(sql) => Some(run_counting(client, sql, i).await?),
-            WriteKind::Rows => Some(run(client, sql, i).await?),
-            WriteKind::Truncate | WriteKind::Structure => {
-                run(client, sql, i).await.map(|_| None)?
-            }
-        };
-        report.affected.push(affected);
-        total = total.saturating_add(affected.unwrap_or(0));
-        let max = limits.max_rows.unwrap_or(0);
-        if total > max {
-            return Err(WriteError::TooManyRows {
-                affected: total,
-                max,
-            });
+        let writes_rows = *kind == WriteKind::Rows;
+        let told = run(client, sql, i, writes_rows, &tally).await?;
+        let now = Tally::read(client).await.map_err(unknown(Some(i)))?;
+        if writes_rows {
+            let rows = now.since(&tally).map_err(unknown(Some(i)))?;
+            // Of a query at the end, the server tells how many rows it read.
+            let own = if reads_at_the_end(sql) { rows } else { told };
+            report.push(own, rows);
+        } else {
+            report.push_uncounted();
         }
+        tally = now;
+        report.check(limits.max_rows)?;
     }
     *at = None;
     // What was left for the end is checked now, while there are limits and it can be cancelled,
@@ -231,6 +230,14 @@ async fn prepare(
         .batch_execute("SET CONSTRAINTS ALL IMMEDIATE")
         .await
         .map_err(failed(None))?;
+    if report.total() > 0 {
+        let now = Tally::read(client).await.map_err(unknown(None))?;
+        let late = now.since(&tally).map_err(unknown(None))?;
+        if late > 0 {
+            report.add_to_last(late);
+            report.check(limits.max_rows)?;
+        }
+    }
     if self::identity(client).await.map_err(failed(None))? != identity {
         return Err(WriteError::Unknown(
             "una sentencia terminó la transacción por su cuenta".to_string(),
@@ -254,7 +261,13 @@ async fn identity(client: &Client) -> Result<i64, Error> {
 /// Runs a single statement and returns the rows that the server says it affected. A trigger or a
 /// function of the one before may have changed how the server reads this one, so it is asked
 /// each time, and nothing is put back: what the user saw is not what it would run.
-async fn run(client: &Client, sql: &str, at: usize) -> Result<u64, WriteError> {
+async fn run(
+    client: &Client,
+    sql: &str,
+    at: usize,
+    writes_rows: bool,
+    before: &Tally,
+) -> Result<u64, WriteError> {
     let failed = |error| undone(Some(at), explain(error));
     let statement = preamble::prepare(client, Scope::Free, sql).await;
     let statement = statement.map_err(|error| undone(Some(at), not_prepared(error)))?;
@@ -262,6 +275,8 @@ async fn run(client: &Client, sql: &str, at: usize) -> Result<u64, WriteError> {
         let reason = "la sentencia tiene parámetros ($1) sin valor".to_string();
         return Err(undone(Some(at), DbError::Blocked(reason)));
     }
+    let checked = before.check_targets(client, writes_rows).await;
+    checked.map_err(|error| undone(Some(at), error))?;
     let no_params: [&(dyn ToSql + Sync); 0] = [];
     let rows = client
         .query_raw(&statement, no_params)
@@ -273,37 +288,6 @@ async fn run(client: &Client, sql: &str, at: usize) -> Result<u64, WriteError> {
         row.map_err(failed)?;
     }
     Ok(rows.rows_affected().unwrap_or(0))
-}
-
-/// The answer of the server only counts the last part: `WITH x AS (DELETE …) SELECT count(*)`
-/// says one row. Its statistics have them all, also those of triggers, so they can only be too
-/// many.
-async fn run_counting(client: &Client, sql: &str, at: usize) -> Result<u64, WriteError> {
-    let before = written(client, at).await?;
-    let told = run(client, sql, at).await?;
-    let rows = written(client, at).await?.saturating_sub(before);
-    Ok(match reads_at_the_end(sql) {
-        true => rows,
-        false => rows.max(told),
-    })
-}
-
-async fn written(client: &Client, at: usize) -> Result<u64, WriteError> {
-    let sql = "SELECT pg_catalog.current_setting('track_counts')::bool,
-                      coalesce(pg_catalog.sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint
-               FROM pg_catalog.pg_stat_xact_user_tables";
-    let row = client.query_one(sql, &[]).await;
-    let row = row.map_err(|error| undone(Some(at), explain(error)))?;
-    if !row.get::<_, bool>(0) {
-        let reason = "con «track_counts» desactivado no se pueden contar las filas de un WITH";
-        return Err(undone(Some(at), DbError::Blocked(reason.to_string())));
-    }
-    Ok(u64::try_from(row.get::<_, i64>(1)).unwrap_or(0))
-}
-
-fn has_with(sql: &str) -> bool {
-    let tokens = tokenize_for(sql, EngineKind::Postgres);
-    tokens.iter().any(|token| token.is_word(sql, "WITH"))
 }
 
 /// Whether what comes after the `WITH` is a query, whose rows are not changes.

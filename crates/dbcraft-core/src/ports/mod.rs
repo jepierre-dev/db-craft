@@ -7,7 +7,7 @@ pub mod spill;
 pub mod tunnel;
 
 pub use approved_write::{
-    ApprovedWrite, CommitPermit, WriteError, WriteLimits, WriteReport, WriteSession,
+    ApprovedWrite, CommitPermit, WriteError, WriteLimits, WriteReport, WriteSession, NEVER_UNDONE,
 };
 pub use driver::DatabaseDriver;
 pub use guarded::{

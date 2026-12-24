@@ -1,0 +1,243 @@
+//! What a change really does, however it is written, against what is approved and told:
+//! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-postgres --test approved_write_count_live -- --ignored`
+use std::sync::Arc;
+
+use dbcraft_core::{DatabaseDriver, DbError, WriteError, WriteLimits};
+use dbcraft_postgres::PostgresDriver;
+use turn::Turn;
+use writer::{approve, config, undone, Asked, Other, Outcome, LIMITS};
+
+mod turn;
+mod writer;
+
+const COUNT: &str = "SELECT count(*)::text FROM dbc_test_write.big";
+
+async fn write(sql: &str, max_rows: Option<u64>) -> Outcome {
+    let limits = WriteLimits { max_rows, ..LIMITS };
+    let writer = PostgresDriver::new().open_writer(&config()).await.unwrap();
+    let yes = Arc::new(Asked(|| Ok(())));
+    writer.write(approve(sql, limits), yes).await
+}
+
+/// `p`, with three rows, and `big`, with a hundred that point to the first one.
+async fn tables(more: &[&str]) -> Other {
+    let mut other = Other::with_tables().await;
+    for sql in [
+        "ALTER TABLE dbc_test_write.p ADD PRIMARY KEY (id)",
+        "CREATE TABLE dbc_test_write.big (id int, a text, p int DEFAULT 1)",
+        "INSERT INTO dbc_test_write.big SELECT i, 'v' || i FROM generate_series(1, 100) i",
+    ] {
+        other.run(sql).await;
+    }
+    for sql in more {
+        other.run(sql).await;
+    }
+    other
+}
+
+fn too_many(outcome: Outcome) -> u64 {
+    match outcome {
+        Err(WriteError::TooManyRows { affected, .. }) => affected,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn every_row_counts_whoever_changes_it() {
+    const KEY: &str =
+        "ALTER TABLE dbc_test_write.big ADD FOREIGN KEY (p) REFERENCES dbc_test_write.p";
+    let cascade = format!("{KEY} ON DELETE CASCADE");
+    let set_null = format!("{KEY} ON DELETE SET NULL");
+    let trigger = "CREATE FUNCTION dbc_test_write.f() RETURNS trigger LANGUAGE plpgsql AS
+         $$BEGIN DELETE FROM dbc_test_write.big; RETURN NULL; END$$";
+    let delete = "DELETE FROM dbc_test_write.p WHERE id = 1";
+    let update = "UPDATE dbc_test_write.p SET a = 'w' WHERE id = 1";
+    for (more, sql, own, elsewhere) in [
+        (vec![cascade.as_str()], delete, 1, 100),
+        (vec![set_null.as_str()], delete, 1, 100),
+        (
+            vec![
+                trigger,
+                "CREATE TRIGGER t AFTER UPDATE ON dbc_test_write.p EXECUTE FUNCTION dbc_test_write.f()",
+            ],
+            update,
+            1,
+            100,
+        ),
+        // It does not run until the end.
+        (
+            vec![
+                trigger,
+                "CREATE CONSTRAINT TRIGGER t AFTER UPDATE ON dbc_test_write.p DEFERRABLE INITIALLY
+                 DEFERRED FOR EACH ROW EXECUTE FUNCTION dbc_test_write.f()",
+            ],
+            update,
+            1,
+            100,
+        ),
+        (
+            vec![
+                "CREATE RULE r AS ON UPDATE TO dbc_test_write.p
+                 DO ALSO DELETE FROM dbc_test_write.big",
+            ],
+            update,
+            1,
+            100,
+        ),
+        // The server says that it deleted none.
+        (
+            vec![
+                "CREATE RULE r AS ON DELETE TO dbc_test_write.p DO INSTEAD
+                 UPDATE dbc_test_write.big SET a = 'x'",
+            ],
+            "DELETE FROM dbc_test_write.p",
+            0,
+            300,
+        ),
+    ] {
+        let _turn = Turn::take();
+        let mut other = tables(&more).await;
+        let all = own + elsewhere;
+        // A rule on `p` rewrites the hundred rows only once.
+        let all = if own == 0 { all.min(100) } else { all };
+        let affected = too_many(write(sql, Some(all - 1)).await);
+        assert_eq!(affected, all, "{more:?}");
+        assert_eq!(other.text(COUNT).await, "100", "{more:?}");
+        assert_eq!(other.rows().await, "1x 2y 3z", "{more:?}");
+        let report = write(sql, Some(all)).await.unwrap();
+        assert_eq!(report.affected, [Some(all)], "{more:?}");
+        assert_eq!(report.elsewhere, [all - own], "{more:?}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn the_cascade_can_be_made_in_the_same_change() {
+    let _turn = Turn::take();
+    let mut other = tables(&[]).await;
+    let sql = "CREATE TABLE dbc_test_write.k (id int PRIMARY KEY);
+        INSERT INTO dbc_test_write.k VALUES (1);
+        ALTER TABLE dbc_test_write.big ADD FOREIGN KEY (p) REFERENCES dbc_test_write.k
+            ON DELETE CASCADE;
+        DELETE FROM dbc_test_write.k WHERE id = 1";
+    assert_eq!(too_many(write(sql, Some(2)).await), 102);
+    assert_eq!(other.text(COUNT).await, "100");
+    let report = write(sql, Some(102)).await.unwrap();
+    assert_eq!(report.affected, [None, Some(1), None, Some(101)]);
+    assert_eq!(report.elsewhere, [0, 0, 0, 100]);
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn a_write_inside_something_else_does_not_pass() {
+    let _turn = Turn::take();
+    let mut other = tables(&[]).await;
+    let hidden = "WITH x AS (WITH y AS (SELECT 1) DELETE FROM dbc_test_write.big WHERE id > 0 \
+                  RETURNING id) SELECT count(*) FROM x";
+    for sql in [
+        format!("CREATE TABLE dbc_test_write.z AS {hidden}"),
+        format!("CREATE UNLOGGED TABLE dbc_test_write.z (n) AS {hidden} WITH NO DATA"),
+        format!("CREATE MATERIALIZED VIEW dbc_test_write.z AS {hidden}"),
+        format!("CREATE VIEW dbc_test_write.z AS {hidden}"),
+        format!("EXPLAIN ANALYZE {hidden}"),
+        format!("COPY ({hidden}) TO STDOUT"),
+        format!("PREPARE a AS {hidden}"),
+        format!("DECLARE a CURSOR FOR {hidden}"),
+        "WITH x AS (SELECT 1) SELECT 1 INTO dbc_test_write.z".to_string(),
+    ] {
+        for max in [None, Some(1)] {
+            let (at, error) = undone(write(&sql, max).await);
+            assert!(matches!(error, DbError::Blocked(_)), "{sql}: {error:?}");
+            assert_eq!(at, Some(0), "{sql}");
+            assert_eq!(other.text(COUNT).await, "100", "{sql}");
+        }
+    }
+    // What is a change from the outside is counted.
+    let into = hidden.replace("SELECT count(*)", "SELECT id INTO dbc_test_write.z");
+    assert_eq!(too_many(write(&into, Some(1)).await), 200);
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn the_catalogue_is_not_written_through_anything() {
+    let _turn = Turn::take();
+    let mut other = tables(&[
+        "CREATE VIEW dbc_test_write.v AS SELECT * FROM pg_catalog.pg_authid",
+        "CREATE RULE r AS ON INSERT TO dbc_test_write.big
+         DO ALSO UPDATE pg_catalog.pg_authid SET rolconnlimit = rolconnlimit",
+    ])
+    .await;
+    // Nobody is what these look for, so not even by mistake would they change anything.
+    let change = "SET rolconnlimit = rolconnlimit WHERE rolname = 'dbc_test_nobody'";
+    for sql in [
+        format!("UPDATE dbc_test_write.v {change}"),
+        format!(
+            "CREATE VIEW dbc_test_write.w AS SELECT * FROM dbc_test_write.v;
+             UPDATE dbc_test_write.w {change}"
+        ),
+        format!(
+            "WITH RECURSIVE b AS (DELETE FROM dbc_test_write.p WHERE false RETURNING 1), a(n) AS \
+             (SELECT 1 UNION ALL SELECT n + 1 FROM a WHERE n < 1) SEARCH DEPTH FIRST BY n SET ord \
+             UPDATE pg_authid {change}"
+        ),
+        "INSERT INTO dbc_test_write.big VALUES (1)".to_string(),
+    ] {
+        let (_, error) = undone(write(&sql, Some(100)).await);
+        assert!(matches!(error, DbError::Blocked(_)), "{sql}: {error:?}");
+        assert!(error.to_string().contains("tablas internas"), "{error}");
+    }
+    assert_eq!(other.text(COUNT).await, "100");
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn what_cannot_be_counted_does_not_run() {
+    let _turn = Turn::take();
+    let mut other = tables(&[
+        "CREATE EXTENSION postgres_fdw SCHEMA dbc_test_write",
+        "DO $$BEGIN EXECUTE format('CREATE SERVER dbc_test_server FOREIGN DATA WRAPPER
+             postgres_fdw OPTIONS (host ''127.0.0.1'', port ''5432'', dbname %L)',
+             current_database()); END$$",
+        "CREATE USER MAPPING FOR CURRENT_USER SERVER dbc_test_server
+         OPTIONS (user 'dbcraft', password 'dbcraft_test')",
+        "CREATE FOREIGN TABLE dbc_test_write.far (id int, a text) SERVER dbc_test_server
+         OPTIONS (schema_name 'dbc_test_write', table_name 'big')",
+        "CREATE FUNCTION dbc_test_write.f() RETURNS trigger LANGUAGE plpgsql AS
+         $$BEGIN DELETE FROM dbc_test_write.far; RETURN NEW; END$$",
+        "CREATE TRIGGER t BEFORE UPDATE ON dbc_test_write.p FOR EACH ROW
+         EXECUTE FUNCTION dbc_test_write.f()",
+        "CREATE FUNCTION dbc_test_write.g() RETURNS trigger LANGUAGE plpgsql AS
+         $$BEGIN TRUNCATE dbc_test_write.big; RETURN NEW; END$$",
+        "CREATE TRIGGER u BEFORE INSERT ON dbc_test_write.p FOR EACH ROW
+         EXECUTE FUNCTION dbc_test_write.g()",
+    ])
+    .await;
+    for (sql, reason) in [
+        (
+            "WITH x AS (DELETE FROM dbc_test_write.far RETURNING id) SELECT count(*) FROM x",
+            "otro servidor",
+        ),
+        (
+            "DELETE FROM dbc_test_write.far WHERE id = 1",
+            "otro servidor",
+        ),
+        // Only when it runs is it known.
+        (
+            "UPDATE dbc_test_write.p SET a = 'w' WHERE id = 1",
+            "otro servidor",
+        ),
+        (
+            "UPDATE dbc_test_write.big SET a = 'w'; INSERT INTO dbc_test_write.p VALUES (4, 'w')",
+            "vació una tabla",
+        ),
+    ] {
+        let (_, error) = undone(write(sql, Some(1000)).await);
+        assert!(matches!(error, DbError::Blocked(_)), "{sql}: {error:?}");
+        assert!(error.to_string().contains(reason), "{sql}: {error}");
+        assert_eq!(other.text(COUNT).await, "100", "{sql}");
+    }
+    // Reading from it is no problem.
+    let sql = "INSERT INTO dbc_test_write.big SELECT id, a FROM dbc_test_write.far WHERE id < 3";
+    assert_eq!(write(sql, Some(2)).await.unwrap().affected, [Some(2)]);
+}
