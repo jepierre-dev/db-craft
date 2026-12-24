@@ -149,7 +149,8 @@ impl DbCraftApp {
             return;
         }
         if level != AgentAccess::Read || !connection.is_production {
-            self.ask_agents(AgentRequest::SetAccess { id, level });
+            let shown = connection.grant.level;
+            self.ask_agents(AgentRequest::SetAccess { id, shown, level });
             return;
         }
         let current = connection.effective();

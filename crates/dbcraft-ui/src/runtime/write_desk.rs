@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::runtime::write_limits::{ProposalLimits, Waiting};
 use crate::runtime::write_run::{
-    run, still_allowed, Guard, Order, RunEnd, APP_IS_CLOSING, STOPPED_BY_USER,
+    local_trouble, run, still_allowed, Guard, Order, RunEnd, APP_IS_CLOSING, STOPPED_BY_USER,
 };
 use crate::state::agents::ANSWERED_CHANGE;
 use crate::state::write_review::{WriteDecision, WriteEnd, WriteProposal, EXPIRED};
@@ -34,7 +34,8 @@ const MAX_REMEMBERED: usize = 16;
 
 const CHANGED: &str = "La conexión o su permiso cambió desde que se propuso.";
 const GONE: &str = "Ya no espera respuesta: el agente la retiró, o alguien la alteró.";
-const NO_LOCAL_DATA: &str = "No se pudieron leer los datos locales de DB Craft.";
+/// The user answered another proposal of the same change.
+const REJECTED_WITH_ANOTHER: &str = "Rechazaste este mismo cambio en otra propuesta.";
 
 pub enum DeskEvent {
     Received(Box<WriteProposal>),
@@ -134,6 +135,14 @@ impl Drop for WriteDesk {
     }
 }
 
+/// Why something approved does not run.
+struct Refused {
+    for_user: String,
+    /// What is left to tell the agent and to write down. The user hears first: it may have to
+    /// wait for the same thing that went wrong.
+    unasked: Option<Box<(Asked, ProposalAnswer)>>,
+}
+
 /// Without `Debug`, because of its SQL.
 struct Asked {
     received: ReceivedProposal,
@@ -193,7 +202,11 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     fn report(&mut self, result: Result<(), StorageError>) {
         let was_failing = std::mem::replace(&mut self.is_failing, result.is_err());
         if let (Err(err), false) = (result, was_failing) {
-            (self.emit)(DeskEvent::Failed(err.to_string()));
+            let text = match err.is_busy() {
+                true => local_trouble(&err).to_string(),
+                false => err.to_string(),
+            };
+            (self.emit)(DeskEvent::Failed(text));
         }
     }
 
@@ -276,7 +289,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     fn judge(&self, received: &ReceivedProposal) -> Result<WriteProposal, String> {
         let content = &received.content;
         let connections = self.store.connections_for_agents();
-        let connections = connections.map_err(|_| NO_LOCAL_DATA.to_string())?;
+        let connections = connections.map_err(|err| local_trouble(&err).to_string())?;
         let allowed = connections
             .iter()
             .find(|(c, access)| c.id == content.connection_id && *access == AgentAccess::Write);
@@ -302,9 +315,13 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         match decision {
             WriteDecision::Approve(proposal) => {
                 let id = proposal.id();
-                if let Err(why) = self.approve(proposal) {
-                    let end = WriteEnd::NotRun(why);
+                if let Err(refused) = self.approve(proposal) {
+                    let end = WriteEnd::NotRun(refused.for_user);
                     (self.emit)(DeskEvent::Ended { id, end });
+                    if let Some(unasked) = refused.unasked {
+                        let (asked, answer) = *unasked;
+                        self.close_unasked(&asked, &answer);
+                    }
                 }
             }
             WriteDecision::Reject {
@@ -319,43 +336,24 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         }
     }
 
-    /// The error says why it does not run.
-    fn approve(&mut self, proposal: Box<WriteProposal>) -> Result<(), String> {
+    fn approve(&mut self, proposal: Box<WriteProposal>) -> Result<(), Refused> {
         let id = proposal.id();
-        let asked = take(&mut self.waiting, id).ok_or(GONE)?;
-        if self.running.is_some() {
-            let why = "Otro cambio se está ejecutando todavía.";
-            self.close_unasked(&asked, &ProposalAnswer::Void);
-            return Err(why.to_string());
-        }
-        if proposal.is_expired() || asked.received.is_expired() {
-            self.close_unasked(&asked, &ProposalAnswer::Expired);
-            return Err(EXPIRED.to_string());
-        }
-        // What was on screen, not what was noted when it arrived.
-        let refused = match still_allowed(&self.store, proposal.target()) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(CHANGED),
-            Err(_) => Some(NO_LOCAL_DATA),
+        let Some(asked) = take(&mut self.waiting, id) else {
+            return Err(Refused {
+                for_user: GONE.to_string(),
+                unasked: None,
+            });
         };
-        if let Some(why) = refused {
-            self.close_unasked(&asked, &ProposalAnswer::Void);
-            return Err(why.to_string());
-        }
-        let order = Order::new(proposal);
-        // Before claiming it: from then on, the agent is told that it ran or that it failed.
-        let guard = match self.source.open() {
-            Ok(store) => Arc::new(Guard::new(store, &order)),
-            Err(_) => {
-                self.close_unasked(&asked, &ProposalAnswer::Void);
-                return Err(NO_LOCAL_DATA.to_string());
+        let guard_and_order = self.check_and_claim(&asked, proposal);
+        let (guard, order) = match guard_and_order {
+            Ok(ready) => ready,
+            Err((for_user, answer)) => {
+                return Err(Refused {
+                    for_user: for_user.to_string(),
+                    unasked: Some(Box::new((asked, answer))),
+                })
             }
         };
-        let claimed = self.approver.as_mut().map(|a| a.claim(id));
-        if !matches!(claimed, Some(Ok(true))) {
-            self.close_unasked(&asked, &ProposalAnswer::Void);
-            return Err(GONE.to_string());
-        }
         let since = Instant::now();
         let call = asked.call();
         let entry = match self.store.begin_agent_write(&call) {
@@ -368,7 +366,10 @@ impl<E: Fn(DeskEvent)> Desk<E> {
                     message: text.to_string(),
                 };
                 self.tell(id, answer);
-                return Err(format!("{text} {err}"));
+                return Err(Refused {
+                    for_user: format!("{text} {}", local_trouble(&err)),
+                    unasked: None,
+                });
             }
         };
         self.limits.approve(asked.target.connection_id);
@@ -388,6 +389,40 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             let _ = tx.send(Message::Ran(end));
         });
         Ok(())
+    }
+
+    /// The last look before running, and the claim on disk. The error says why not, to the user and
+    /// to the agent.
+    fn check_and_claim(
+        &mut self,
+        asked: &Asked,
+        proposal: Box<WriteProposal>,
+    ) -> Result<(Arc<Guard>, Order), (&'static str, ProposalAnswer)> {
+        let void = |why| (why, ProposalAnswer::Void);
+        if self.running.is_some() {
+            return Err(void("Otro cambio se está ejecutando todavía."));
+        }
+        if proposal.is_expired() || asked.received.is_expired() {
+            return Err((EXPIRED, ProposalAnswer::Expired));
+        }
+        // What was on screen, not what was noted when it arrived.
+        match still_allowed(&self.store, proposal.target()) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(void(CHANGED)),
+            Err(err) => return Err(void(local_trouble(&err))),
+        }
+        let id = proposal.id();
+        let order = Order::new(proposal);
+        // Before claiming it: from then on, the agent is told that it ran or that it failed.
+        let store = self.source.open();
+        let store = store.map_err(|err| void(local_trouble(&err)))?;
+        let guard = Arc::new(Guard::new(store, &order));
+        match self.approver.as_mut().map(|approver| approver.claim(id)) {
+            Some(Ok(true)) => Ok((guard, order)),
+            // It could not be written, which is not the agent taking it back.
+            Some(Err(err)) => Err(void(local_trouble(&err))),
+            Some(Ok(false)) | None => Err(void(GONE)),
+        }
     }
 
     fn ended(&mut self, RunEnd { end, answer }: RunEnd) {
@@ -426,10 +461,21 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             },
         };
         let connection = asked.target.connection_id;
+        // The answer is for the change: the same one proposed again does not ask twice.
+        let (same, others) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|other| {
+                other.target.connection_id == connection && other.fingerprint == asked.fingerprint
+            });
+        self.waiting = others;
+        for other in same {
+            self.give_up(other, &ProposalAnswer::Rejected, REJECTED_WITH_ANOTHER);
+        }
         self.limits
             .reject(connection, asked.fingerprint, Instant::now());
         if withdraw_permission {
-            if let Err(err) = self.store.set_agent_access(connection, AgentAccess::Read) {
+            // Only downwards: another window may have left less than reading.
+            if let Err(err) = self.store.lower_agent_access(connection, AgentAccess::Read) {
                 (self.emit)(DeskEvent::Failed(format!(
                     "No se pudo quitar la escritura a los agentes. Quítala en «Agentes de IA». {err}"
                 )));

@@ -119,6 +119,50 @@ fn what_is_not_latin_is_marked_only_in_code() {
 }
 
 #[test]
+fn a_word_of_two_alphabets_is_marked_wherever_it_is() {
+    // The first letter, the last one, both, Greek, full width and mathematics.
+    for (word, expected) in [
+        ("аdmin", "⟦U+0430⟧dmin"),
+        ("admiп1", "admi⟦U+043F⟧1"),
+        ("аdminа", "⟦U+0430⟧dmin⟦U+0430⟧"),
+        ("rοot", "r⟦U+03BF⟧ot"),
+        ("ａdmin", "⟦U+FF41⟧dmin"),
+        ("𝐚dmin", "⟦U+1D41A⟧dmin"),
+        ("ñо", "ñ⟦U+043E⟧"),
+    ] {
+        for around in ["'?'", "'hola ? 1'", "-- ?", "/* ? */ a", "$$?$$"] {
+            let (text, found) = sql(&around.replace('?', word));
+            assert_eq!(text, around.replace('?', expected));
+            assert_eq!(found.foreign, expected.matches('⟦').count());
+        }
+        assert_eq!(painted(&visible_line(word, |_| true)), expected);
+    }
+    // Whole words of each alphabet, side by side or not, and what is written like this every day.
+    for text in [
+        "привет admin",
+        "Москва-Madrid",
+        "оса",
+        "10 μm, 5 kΩ, Δt",
+        "αβγ",
+        "ａｂ",
+    ] {
+        assert_eq!(visible_line(text, |_| true).counts.total(), 0, "{text}");
+        assert_eq!(sql(&format!("'{text}'")).1.total(), 0, "{text}");
+    }
+}
+
+#[test]
+fn a_latin_letter_that_passes_for_another_is_marked_in_code() {
+    for c in "ıƖƅſǆ".chars() {
+        let code = format!("ped⟦U+{:04X}⟧do", u32::from(c));
+        assert_eq!(sql(&format!("ped{c}do")), (code, counts(0, 0, 1)));
+        // In a text it can be Turkish.
+        assert_eq!(sql(&format!("'ped{c}do'")).1.total(), 0);
+    }
+    assert_eq!(sql("año, señal, größe, œuvre, łódź").1.total(), 0);
+}
+
+#[test]
 fn an_accent_needs_its_letter() {
     assert_eq!(sql("ma\u{301}s e\u{302}\u{301}").1.total(), 0);
     assert_eq!(sql("a =\u{301} 1").1, counts(0, 0, 1));
@@ -158,8 +202,8 @@ fn control_characters_are_found_to_refuse_them() {
 #[test]
 fn a_long_text_is_read_once_and_nothing_is_lost() {
     let pieces = [
-        "a", "\u{a0}", "а", "$", "$a", "$a-", "$a$", "'", "E'\\", "\"", "/*", "/**/", "-- ñ\n",
-        "ñ;", "\r",
+        "a", "\u{a0}", "а", "аa", "$", "$a", "$a-", "$a$", "'", "E'\\", "\"", "/*", "/**/",
+        "-- ñ\n", "ñ;", "\r",
     ];
     for piece in pieces {
         let text = piece.repeat(16_000 / piece.len());

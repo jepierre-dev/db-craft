@@ -1,7 +1,7 @@
 //! Local record of what AI agents asked for. It never holds the data they received.
 use chrono::{DateTime, Utc};
 use dbcraft_core::redact_sql_secrets;
-use rusqlite::params;
+use rusqlite::{params, Connection};
 use uuid::Uuid;
 
 use crate::error::StorageError;
@@ -9,10 +9,13 @@ use crate::store::AppStore;
 
 /// Older entries are pruned.
 const MAX_ENTRIES: i64 = 2_000;
+/// The changes that the user approved have a place of their own. Agents fill the other one without
+/// asking anybody, so they could push these out of it.
+const MAX_APPROVED: i64 = 500;
 const MAX_SQL_CHARS: usize = 16_000;
 const MAX_CLIENT_CHARS: usize = 80;
 
-pub(crate) const ACTIVITY_TABLE: &str = r#"
+const ACTIVITY_TABLE: &str = r#"
     CREATE TABLE IF NOT EXISTS agent_activity (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         started_at TEXT NOT NULL,
@@ -23,9 +26,29 @@ pub(crate) const ACTIVITY_TABLE: &str = r#"
         sql TEXT,
         outcome TEXT NOT NULL,
         row_count INTEGER,
-        elapsed_ms INTEGER
+        elapsed_ms INTEGER,
+        approved INTEGER NOT NULL DEFAULT 0
     );
 "#;
+
+pub(crate) fn init_activity_table(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch(ACTIVITY_TABLE)?;
+    let has_column = || {
+        let sql = "SELECT EXISTS (SELECT 1 FROM pragma_table_info('agent_activity')
+                   WHERE name = 'approved')";
+        conn.query_row(sql, [], |row| row.get::<_, bool>(0))
+    };
+    if !has_column()? {
+        // From 0.3.x, where nothing could be approved.
+        let sql = "ALTER TABLE agent_activity ADD COLUMN approved INTEGER NOT NULL DEFAULT 0";
+        let added = conn.execute(sql, []);
+        // Another process may have added it in between.
+        if !has_column()? {
+            added?;
+        }
+    }
+    Ok(())
+}
 
 /// How a call ended. The engine's messages are left out because they may quote data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,19 +169,20 @@ impl AgentActivityEntry {
 impl AppStore {
     /// Writes the entry before the call runs, so there is a trace even if the process dies.
     pub fn begin_agent_call(&self, call: &AgentCall) -> Result<i64, StorageError> {
-        self.begin_agent_entry(call, AgentOutcome::Started)
+        self.begin_agent_entry(call, AgentOutcome::Started, false)
     }
 
     /// The same for a change the user has just approved. Until `finish_agent_call` says how it
     /// ended nobody knows whether it was saved, and that is what stays if the process dies.
     pub fn begin_agent_write(&self, call: &AgentCall) -> Result<i64, StorageError> {
-        self.begin_agent_entry(call, AgentOutcome::Unknown)
+        self.begin_agent_entry(call, AgentOutcome::Unknown, true)
     }
 
     fn begin_agent_entry(
         &self,
         call: &AgentCall,
         outcome: AgentOutcome,
+        approved: bool,
     ) -> Result<i64, StorageError> {
         let sql = call.sql.as_deref().map(|sql| {
             // Masked before cutting: half a statement may not be recognized as holding a secret.
@@ -166,8 +190,8 @@ impl AppStore {
         });
         self.conn.execute(
             "INSERT INTO agent_activity
-                (started_at, client, connection_id, connection_name, tool, sql, outcome)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                (started_at, client, connection_id, connection_name, tool, sql, outcome, approved)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 Utc::now().to_rfc3339(),
                 call.client.as_deref().map(clean_client),
@@ -176,13 +200,21 @@ impl AppStore {
                 clip(&call.tool, MAX_CLIENT_CHARS),
                 sql,
                 outcome.as_str(),
+                approved,
             ],
         )?;
         let id = self.conn.last_insert_rowid();
         self.conn.execute(
-            "DELETE FROM agent_activity WHERE id <= ?1",
+            "DELETE FROM agent_activity WHERE id <= ?1 AND NOT approved",
             params![id - MAX_ENTRIES],
         )?;
+        if approved {
+            self.conn.execute(
+                "DELETE FROM agent_activity WHERE approved AND id NOT IN
+                    (SELECT id FROM agent_activity WHERE approved ORDER BY id DESC LIMIT ?1)",
+                params![MAX_APPROVED],
+            )?;
+        }
         Ok(id)
     }
 
@@ -211,12 +243,31 @@ impl AppStore {
         &self,
         limit: usize,
     ) -> Result<Vec<AgentActivityEntry>, StorageError> {
+        self.agent_activity(limit, 0)
+    }
+
+    /// The same, and also the last changes that the user approved, however many calls came after.
+    pub fn list_agent_activity_and_approved(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<AgentActivityEntry>, StorageError> {
+        self.agent_activity(limit, MAX_APPROVED)
+    }
+
+    fn agent_activity(
+        &self,
+        limit: usize,
+        approved: i64,
+    ) -> Result<Vec<AgentActivityEntry>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, started_at, client, connection_id, connection_name, tool, sql, outcome,
                     row_count, elapsed_ms
-             FROM agent_activity ORDER BY id DESC LIMIT ?1",
+             FROM agent_activity
+             WHERE id IN (SELECT id FROM agent_activity ORDER BY id DESC LIMIT ?1)
+                OR id IN (SELECT id FROM agent_activity WHERE approved ORDER BY id DESC LIMIT ?2)
+             ORDER BY id DESC",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
+        let rows = stmt.query_map(params![limit as i64, approved], |row| {
             let started_at: String = row.get(1)?;
             let connection_id: Option<String> = row.get(3)?;
             let outcome: String = row.get(7)?;
@@ -307,6 +358,57 @@ mod tests {
             store.finish_agent_call(id, outcome, Some(1), 1).unwrap();
             assert_eq!(last().outcome, outcome);
         }
+    }
+
+    #[test]
+    fn what_agents_do_alone_never_pushes_out_an_approved_change() {
+        let store = AppStore::open_in_memory().unwrap();
+        let changes = |limit| {
+            let all = store.list_agent_activity_and_approved(limit).unwrap();
+            let sql = all.into_iter().filter_map(|e| e.sql);
+            sql.filter(|sql| sql.starts_with("DELETE"))
+                .collect::<Vec<_>>()
+        };
+        for n in 0..3 {
+            let sql = format!("DELETE FROM t WHERE a = {n}");
+            store.begin_agent_write(&call(&sql)).unwrap();
+        }
+        let tx = store.conn.unchecked_transaction().unwrap();
+        for _ in 0..MAX_ENTRIES + 10 {
+            store.begin_agent_call(&call("SELECT 1")).unwrap();
+        }
+        tx.commit().unwrap();
+        let count = |sql: &str| -> i64 { store.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            count("SELECT count(*) FROM agent_activity"),
+            MAX_ENTRIES + 3
+        );
+        // Neither are they out of the list, which is shorter.
+        assert_eq!(changes(10).len(), 3);
+        assert_eq!(changes(10)[0], "DELETE FROM t WHERE a = 2");
+
+        // Only other approvals do.
+        let tx = store.conn.unchecked_transaction().unwrap();
+        for _ in 0..MAX_APPROVED - 1 {
+            store
+                .begin_agent_write(&call("UPDATE t SET a = 1"))
+                .unwrap();
+        }
+        tx.commit().unwrap();
+        assert_eq!(changes(10), ["DELETE FROM t WHERE a = 2"]);
+    }
+
+    #[test]
+    fn the_record_of_an_earlier_version_goes_on() {
+        let store = AppStore::open_in_memory().unwrap();
+        store.begin_agent_call(&call("SELECT 1")).unwrap();
+        let drop = "ALTER TABLE agent_activity DROP COLUMN approved";
+        store.conn.execute(drop, []).unwrap();
+        for _ in 0..2 {
+            init_activity_table(&store.conn).unwrap();
+        }
+        store.begin_agent_write(&call("DELETE FROM t")).unwrap();
+        assert_eq!(store.list_agent_activity(9).unwrap().len(), 2);
     }
 
     #[test]

@@ -65,6 +65,17 @@ impl WriteTarget {
     }
 }
 
+impl WriteTarget {
+    /// Protection the connection would have. See `ConnectionConfig::required_tls`.
+    pub fn required_tls(&self) -> Option<TlsMode> {
+        let host = self.host.as_deref().unwrap_or_default();
+        let mut config = ConnectionConfig::postgres("", host, 0, "", "", None);
+        config.url = self.url.clone();
+        config.tls = self.tls;
+        config.required_tls()
+    }
+}
+
 /// Why agents may not write in a connection, whatever its permission says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum WriteRefusal {

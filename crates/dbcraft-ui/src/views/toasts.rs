@@ -18,6 +18,11 @@ pub fn level_color(level: Level, p: &Palette) -> egui::Color32 {
 /// Short notifications for things that happen outside the panel the user is looking at. They go
 /// over what already takes `below` in that corner.
 pub fn render_toasts(app: &mut DbCraftApp, ctx: &egui::Context, below: f32) {
+    if app.agent_writes.dialog.is_some() {
+        // They would hide part of what the user has to read before approving. They wait.
+        app.messages.hold_toasts(Instant::now());
+        return;
+    }
     let p = app.palette();
     let shadow = theme::modal_shadow(app.theme_mode);
     let toasts = app.messages.active_toasts(Instant::now());

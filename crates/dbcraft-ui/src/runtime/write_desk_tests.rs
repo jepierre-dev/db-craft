@@ -428,6 +428,107 @@ fn a_no_is_remembered() {
     assert_eq!(scene.values(), [1, 2, 3]);
 }
 
+/// Another window has already left less than reading: this must not give it back.
+#[test]
+fn withdrawing_the_permission_never_gives_any() {
+    for level in [AgentAccess::None, AgentAccess::Schema, AgentAccess::Read] {
+        let scene = Scene::new();
+        scene.propose("DELETE FROM t", 9);
+        let id = scene.received().id();
+        let connection = scene.config.id;
+        scene.store.set_agent_access(connection, level).unwrap();
+        scene.reject(id, true);
+        // Whatever comes after it in the same queue has been seen, so it has too.
+        until("the rejection", || {
+            let done = [AgentOutcome::Rejected, AgentOutcome::Void];
+            let outcomes = scene.outcomes();
+            outcomes.iter().any(|o| done.contains(o)).then_some(())
+        });
+        std::thread::sleep(POLL);
+        let grant = scene.store.agent_grant(connection).unwrap();
+        assert_eq!(grant.level, level);
+    }
+}
+
+#[test]
+fn rejecting_a_change_rejects_its_copies() {
+    let scene = Scene::new();
+    let mut first = scene.propose("DELETE FROM t WHERE a = 1", 1);
+    let mut copy = scene.propose("delete from T where a=1", 1);
+    let mut other = scene.propose("DELETE FROM t WHERE a = 2", 1);
+    let proposals = [scene.received(), scene.received(), scene.received()];
+    let [first_shown, copy_shown, other_shown] = proposals;
+    scene.reject(first_shown.id(), false);
+    let id = copy_shown.id();
+    assert_eq!(scene.withdrawn(id), REJECTED_WITH_ANOTHER);
+    assert_eq!(scene.answer(&mut first), ProposalAnswer::Rejected);
+    assert_eq!(scene.answer(&mut copy), ProposalAnswer::Rejected);
+    // A click that was already on its way.
+    scene.approve(copy_shown);
+    assert_eq!(why_not(scene.ended(id)), GONE);
+    // It was one «no», and not two of the three that make a pause. The other one goes on.
+    let id = other_shown.id();
+    scene.approve(other_shown);
+    assert!(matches!(scene.ended(id), WriteEnd::Ran(Ok(_))));
+    let done = scene.answer(&mut other);
+    assert!(matches!(done, ProposalAnswer::Done { .. }));
+    assert_eq!(scene.values(), [1, 3]);
+}
+
+#[test]
+fn an_agent_cannot_empty_the_record_of_what_was_approved() {
+    let scene = Scene::new();
+    scene.propose("DELETE FROM t WHERE a = 1", 1);
+    let proposal = scene.received();
+    let id = proposal.id();
+    scene.approve(proposal);
+    assert!(matches!(scene.ended(id), WriteEnd::Ran(Ok(_))));
+    // What it does without asking anybody, in the same transaction to go faster.
+    let local = scene.local();
+    local.execute_batch("BEGIN").unwrap();
+    for _ in 0..3_000 {
+        let sql = "INSERT INTO agent_activity (started_at, tool, outcome)
+                   VALUES ('', 'answer_write', 'denied')";
+        local.execute(sql, []).unwrap();
+    }
+    local.execute_batch("COMMIT").unwrap();
+    let mut refused = scene.propose("DROP TRIGGER x", 1);
+    scene.answer(&mut refused);
+    let written = || {
+        let shown = scene.store.list_agent_activity_and_approved(200).unwrap();
+        shown.iter().any(|e| e.outcome == AgentOutcome::Written)
+    };
+    until("the entry of the refusal", || {
+        let last = scene.store.list_agent_activity(1).unwrap().remove(0);
+        (last.sql.as_deref() == Some("DROP TRIGGER x")).then_some(())
+    });
+    assert!(written());
+}
+
+/// Another program is writing in the local database, and holds it.
+#[test]
+fn a_busy_local_database_is_told_as_what_it_is() {
+    let scene = Scene::new();
+    let mut sent = scene.propose("DELETE FROM t WHERE a = 1", 1);
+    let proposal = scene.received();
+    let id = proposal.id();
+    let other = scene.local();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    scene.approve(proposal);
+    let begin = Instant::now();
+    // Before writing down anything else, which would have to wait as well.
+    let why = why_not(scene.ended(id));
+    assert!(why.contains("está ocupada por otro programa"), "{why}");
+    assert!(
+        begin.elapsed() < Duration::from_secs(9),
+        "{:?}",
+        begin.elapsed()
+    );
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(scene.answer(&mut sent), ProposalAnswer::Void);
+    assert_eq!(scene.values(), [1, 2, 3]);
+}
+
 #[test]
 fn only_three_of_the_same_agent_are_shown() {
     let scene = Scene::new();

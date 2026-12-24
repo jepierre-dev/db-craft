@@ -22,7 +22,13 @@ user decided is in [section 11](#11-decisions-of-the-user).
 - 0.3.0 can only have stored `none`, `schema` or `read`, so an upgrade cannot create a write grant.
   Nothing is converted.
 - Unknown text means no access, as now. For 0.3.0, `write` is unknown text, so going back to it means
-  *less* access (its test `an_unknown_level_means_no_access` already covers this value).
+  *less* access (its test `an_unknown_level_means_no_access` already covers this value). The text stays
+  there, so «Escritura» is valid again, without asking, when 0.4.0 comes back, unless the level or the
+  connection were changed meanwhile.
+- Whatever lowers a level is one `UPDATE` with the levels above it in its `WHERE`
+  (`lower_agent_access`), so it can never raise one that another window has just taken away. A choice in
+  the panel says which level was on screen (`change_agent_access`): raising it needs that one to be the
+  stored one still, and lowering it always works.
 - `effective()` never returns `Write` in production. There, `Write` counts as an unconfirmed `Read`,
   which is «Solo esquema». No confirmation can raise it.
 - `Write` is lowered to `read` on disk when the engine, host, port, database, URL, user, TLS, SSH or
@@ -145,8 +151,8 @@ change was saved could propose it again.
 | `running` | Approved, and not finished yet. Use `check_write` |
 | `done` | Approved and saved, with the rows affected by each statement |
 | `rejected` | The user said no. Do not insist or rephrase it |
-| `expired`, `void`, `withdrawn` | Not run. `void` says that something changed, never what |
-| `failed` | Approved, but failed at statement N and **all** was undone. The message of the engine, with secrets masked as now |
+| `expired`, `void`, `withdrawn` | Not run. `void` says that something changed, never what. It is everything that stops it before it is claimed: connection, permission, another change still running, DB Craft closed, or a local database that is busy or cannot be read |
+| `failed` | Approved and claimed, and nothing was saved: an error at statement N, too many rows, a time limit, no connection, «Detener», DB Craft closing, or a connection or permission that changed while it ran. The message of the engine, with the passwords of the connection masked, **may contain values of rows**, as in `Key (email)=(…) already exists` |
 | `unknown` | It may be saved or not. Do not repeat it: ask the user to look |
 | `not_allowed` | No write permission, too many proposals, or DB Craft is closed |
 | `blocked` | Production, or SQL not admitted here. Includes the script, unchanged, to give to the user |
@@ -183,7 +189,8 @@ When the button is pressed:
    the permit already given, so it asks again before each new try of the `COMMIT`.
 
 Up to step 4 nothing has been claimed, and what stops it leaves the proposal `void` or `expired`. From
-there on it is `failed`, with nothing saved, or `unknown`.
+there on it is `failed`, with nothing saved, or `unknown`. The user is told which one it was: a busy local
+database is said to be busy, and not that the agent took its proposal back.
 
 The approver remembers the ids it has already seen, so a restored or copied row is not shown twice. An
 instant remains between the last check and the `COMMIT`; it cannot be removed, only documented. Nor can
@@ -266,11 +273,17 @@ opens it. They are reviewed one by one.
 Un agente quiere cambiar datos
 
   Conexión   ventas · PostgreSQL
-  Base       app en db.interna:5432, usuario «ana», por SSH con bastion
+  Servidor   db.interna:5432 · cifra y comprueba el servidor
+  Túnel SSH  ana@bastion:22
+  Base       app · usuario «ana»
   Entorno    staging
-  Pide       claude-code 2.1 (nombre sin verificar)
-  Motivo     «Corregir los pedidos duplicados» (lo dice el agente)
-  Caduca en 8:12
+  Caduca en  8:12
+
+  Este mismo cambio está propuesto dos veces. Aprobar esta no responde a la otra; …
+
+  ┃ Lo que dice el agente, sin comprobar
+  ┃ «claude-code 2.1»
+  ┃ «Corregir los pedidos duplicados»
 
   ⚠ Sentencia 2: este DELETE no tiene WHERE: borrará todas las filas de la tabla.
   ⚠ Hay 1 carácter invisible, marcado en rojo.
@@ -283,21 +296,29 @@ Un agente quiere cambiar datos
   Si cambia más de 20 filas, se deshace todo.
   Los triggers y los borrados en cascada pueden cambiar otras filas, que no se cuentan.
 
+  Faltan 12 líneas por ver.  [Ir a la primera]
+
   [Rechazar]  [Rechazar y quitar la escritura]            [Aprobar y ejecutar]
 ```
 
 - The focus starts on «Rechazar» (`question::start_at`). Escape and closing the dialog put it off: the
   proposal keeps waiting and expiring. Clicking outside does nothing.
 - Enter never approves, not even with the focus on the button. Mouse or Space, as with SSH
-  fingerprints, after 0.6 s **and once the end of the SQL has been on screen**. Until then:
-  «Baja hasta el final para poder aprobar». Rejecting, stopping and closing a result wait for those
-  0.6 s too, so that a press meant for something else does not answer.
+  fingerprints, after 0.6 s **and once every line has been seen** (below). Rejecting, stopping and
+  closing a result wait for those 0.6 s too, so that a press meant for something else does not answer.
+- The 0.6 s start again when the window gets the focus back, and a press that began before they passed
+  never approves, however long it is held: the click that brings the window to the front is no answer.
 - Space only counts while the window has the keyboard of the system. The «press» that assistive programs
   can order on a button does not approve: with a screen reader, the way is Tab and Space.
 - Page Up, Page Down, Home and End move the text: the mouse is not needed to get to the end.
-- The connection and the time left are always in sight. What the agent wrote, and the warnings, scroll
-  with the SQL, because they can be long. Of the client and the reason 300 characters are shown, and
-  how many are missing.
+- The connection and the time left are always in sight. If the window is so small, or the zoom so big,
+  that the dialog does not fit, it says so and cannot be approved.
+- What the agent wrote, and the warnings, scroll with the SQL, because they can be long. The client and
+  the reason go in a block with a background and a bar of its own, so a reason that breaks its lines to
+  look like «Base …» stays inside. 300 characters of each are shown, and how many are missing.
+- The server, port, database and user are the ones the driver would use, with everything a URL can hide
+  (`?host=`, several servers, the ones by default): `ServerAddress`, compared with the parser of the
+  driver by a test. The URL itself is shown below, without its password.
 - The whole SQL is there, with line numbers and long lines wrapped, so nothing is left at the side. No
   «…». Comments look like comments, so SQL hidden among them does not pass for code.
 - `assess_risk` gives the warnings for `UPDATE`/`DELETE` without `WHERE`, `DROP`, `DROP COLUMN` and
@@ -306,6 +327,27 @@ Un agente quiere cambiar datos
 - If something changes while it is open, it stops being approvable and says why.
 - After: rows affected by each statement, or the error and «No se cambió nada», or «No se sabe si los
   cambios quedaron guardados», which stays until the user closes it.
+
+**Every line seen.** `state/write_reading.rs` keeps which rows of the warnings and of the SQL have been
+seen, and a line counts when all its rows have. A row is seen after 0.4 s whole on screen without
+interruption: while the text slides, each one is there for an instant. It does not matter how the text
+moves: End leaves the middle unseen, and so does dragging the bar.
+
+- Whatever is painted over the dialog hides the rows below it. Notifications are not painted while it is
+  open: they wait, and their time does not pass.
+- With the window behind another program nothing is seen.
+- It starts from nothing if the size of the window, the zoom, the width of the text or the theme change,
+  and also when the dialog is put off and opened again.
+- The rows are measured when that changes, and not in each frame. A frame only touches what is on screen.
+- It proves that the lines were in front of the user, not that somebody read them.
+
+**The same change twice.** An agent that got no answer, or that insists, can get a change approved twice
+that was only meant to happen once. The same change is the same connection and the same
+`WriteFingerprint`: the SQL without counting blanks, comments, empty statements and the case of what is
+not quoted. `max_rows` and the reason do not count. The dialog says whether another one is waiting, and
+whether one was approved in the last 60 minutes (the last 50) and how it ended. Approving one leaves the
+others; rejecting one rejects all of them, as one rejection. All of it is in the memory of the approver
+and ends with it.
 
 **Rows affected.** Nobody knows the number before running, and running it to undo it would happen
 without approval. An `EXPLAIN` is only a guess. So `max_rows` is mandatory when rows are written, the
@@ -318,9 +360,15 @@ name is drawn like this. «Copiar SQL» copies the original.
 - Direction marks, zero-width and control characters, unusual spaces, tags, variation selectors and
   whatever the font cannot draw appear as `⟦U+202E⟧`, in red, and count in a warning.
 - In code, whatever is neither ASCII nor a Latin letter is marked too, also signs and the names between
-  double quotes: a Cyrillic `а` in a table name looks like the Latin one, and `；` like `;`. `ñ` and
-  accents are not marked. In strings and comments other alphabets are normal and are not marked, so a
-  lookalike there can go unnoticed.
+  double quotes: a Cyrillic `а` in a table name looks like the Latin one, and `；` like `;`. So are the
+  Latin letters that pass for another one, such as `ı`, `ſ`, `Ɩ` or `ǉ`. `ñ` and accents are not marked.
+- In strings, comments, the reason and the names, other alphabets are normal. A letter of Cyrillic or
+  Greek, full width or mathematics that looks like a Latin one is marked only if its word also has Latin
+  letters: `'аdmin'` is, `'Иван'` is not.
+- Not marked, and it can go unnoticed: a word made only of look-alikes in a string; `ı` and the like in a
+  string, because Turkish uses them; other alphabets (Armenian, Cherokee…) in strings; letters with dots
+  or accents that are easy to miss; `l`/`1` and `O`/`0`; a space at the end of a quoted name; and the
+  order in which right-to-left text is drawn. It is not the whole list of confusables of Unicode.
 - NUL and control characters other than tab and line breaks are refused before asking.
 
 ## 8. Limits
@@ -333,6 +381,10 @@ name is drawn like this. «Copiar SQL» copies the original.
 | Expiry | 10 minutes from its creation, also while the dialog is open |
 | The same SQL after a rejection | Refused until the application closes, on that connection, ignoring spaces and comments |
 | 3 rejections in a row on a connection | Refused for 10 minutes |
+
+A rejected change with a small variation (`"t"` for `t`, `main.t`, one more parenthesis) is another change,
+and is asked again. Telling whether two texts do the same needs the engine, and a guess would refuse
+changes that nobody rejected. The pause after 3 rejections is what stops it.
 
 The approver keeps the counts, because starting another server would reset them. Expired proposals do
 not count as rejections, and an approval starts the count of rejections again. The one that is running
@@ -369,6 +421,9 @@ counts as waiting. If another window takes over, it starts from zero.
 - If a credential is recognised, the dialog shows it, since it has to show what will run, and warns
   that the agent and its provider already know it.
 - The row with the sealed SQL is deleted once the answer is read, or an hour later.
+- The last 2,000 calls are kept and, apart from them, the last 500 changes that the user approved: an
+  agent can make as many calls as it wants without pushing those out. 0.3.x does not know the difference,
+  and deletes them with the others if it is used again.
 - Errors and logs never have the SQL. It does not go into the history of the consoles.
 
 ## 10. Tests and tasks
@@ -390,7 +445,9 @@ Temporary `DBCRAFT_DATA_DIR`, a vault in memory and `wk_mcp` only.
   fails at `COMMIT`, `max_rows` exceeded, lock timeout, every refused statement, attempts to leave the
   transaction, and a proxy that cuts at `COMMIT`: `unknown`, and exactly one execution.
 - **Interface:** held Enter, reflex Enter, Space before time, double click, Tab, Escape, a notice that
-  arrives while typing, long SQL not read to the end, each misleading character, two proposals in a row.
+  arrives while typing, long SQL with lines not seen (End, keys, bar, long lines, another size, another
+  zoom, a notification or anything else over them), the click that brings the window back, each misleading
+  character, two proposals in a row, the same change twice.
 - **Agent:** each status, no secret or address in any answer, limits, and the old tools unchanged.
   `no_way_to_write.rs` still passes and also forbids the approver's API.
 - An independent review that attacks it, before publishing.

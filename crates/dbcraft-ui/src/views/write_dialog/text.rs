@@ -1,8 +1,9 @@
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 use egui::text::{LayoutJob, TextWrapping};
-use egui::{Align2, Color32, CornerRadius, FontId, Galley, Label, Margin, Stroke, TextFormat, Ui};
+use egui::{Color32, FontId, Galley, Label, TextFormat, Ui};
 
 use crate::state::write_shown::{ShownText, Style};
 use crate::theme::Palette;
@@ -26,19 +27,34 @@ fn color(style: Style, p: &Palette) -> Color32 {
     }
 }
 
-fn layout(ui: &Ui, p: &Palette, shown: &ShownText, wrap: TextWrapping) -> Arc<Galley> {
+pub fn layout(ui: &Ui, p: &Palette, shown: &ShownText, wrap: TextWrapping) -> Arc<Galley> {
+    lay_out(ui, p, shown, 0..shown.text.len(), wrap)
+}
+
+/// A row of a text, which already fits.
+pub fn part(ui: &Ui, p: &Palette, shown: &ShownText, part: Range<usize>) -> Arc<Galley> {
+    lay_out(ui, p, shown, part, TextWrapping::no_max_width())
+}
+
+fn lay_out(
+    ui: &Ui,
+    p: &Palette,
+    shown: &ShownText,
+    part: Range<usize>,
+    wrap: TextWrapping,
+) -> Arc<Galley> {
     let mut job = LayoutJob {
         wrap,
         ..LayoutJob::default()
     };
-    for (range, style) in &shown.spans {
-        let mut format = TextFormat::simple(font(), color(*style, p));
+    for (text, style) in shown.part(part) {
+        let mut format = TextFormat::simple(font(), color(style, p));
         // Not only the color tells code from what does not run.
-        format.italics = *style == Style::Comment;
-        if *style == Style::Mark {
+        format.italics = style == Style::Comment;
+        if style == Style::Mark {
             format.background = p.danger_bg;
         }
-        job.append(&shown.text[range.clone()], 0.0, format);
+        job.append(text, 0.0, format);
     }
     ui.fonts(|f| f.layout_job(job))
 }
@@ -60,51 +76,6 @@ pub fn single_line(
     let shown = ui.fonts(|f| shown(&mut |c| f.has_glyph(&font(), c)));
     let galley = layout(ui, p, &shown, TextWrapping::truncate_at_width(width));
     ui.add(Label::new(galley).selectable(false));
-}
-
-/// The SQL with the number of each line. A long one goes on below, without a number, so nothing
-/// is left at the side. Returns whether its end is on screen.
-pub fn numbered(ui: &mut Ui, p: &Palette, shown: &ShownText) -> bool {
-    let frame = egui::Frame::new()
-        .fill(p.bg_input)
-        .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(10, 8));
-    let code = frame.show(ui, |ui| {
-        let digits = lines(shown).to_string().len();
-        let gutter = digits as f32 * ui.fonts(|f| f.glyph_width(&font(), '0')) + 14.0;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(gutter);
-            let wrap = TextWrapping::wrap_at_width(ui.available_width());
-            let galley = layout(ui, p, shown, wrap);
-            let label = ui.add(Label::new(galley.clone()).selectable(false));
-            let origin = label.rect.min;
-            let mut number = Some(1);
-            let mut last = 1;
-            for row in &galley.rows {
-                let rect = row.rect.translate(origin.to_vec2());
-                if let Some(number) = number.filter(|_| ui.is_rect_visible(rect)) {
-                    let at = egui::pos2(origin.x - 14.0, rect.top());
-                    let text = number.to_string();
-                    let painter = ui.painter();
-                    painter.text(at, Align2::RIGHT_TOP, text, font(), p.text_muted);
-                }
-                last += usize::from(row.ends_with_newline);
-                number = row.ends_with_newline.then_some(last);
-            }
-            ui.set_min_width(ui.available_width());
-            label.rect
-        })
-        .inner
-    });
-    let seen = ui.clip_rect().intersect(ui.ctx().screen_rect());
-    let end = code.inner.bottom();
-    !ui.is_sizing_pass() && seen.top() < end && end <= seen.bottom()
-}
-
-pub fn lines(shown: &ShownText) -> usize {
-    shown.text.matches('\n').count() + 1
 }
 
 /// Minutes and seconds, rounded up: it reaches zero when there is no time left.

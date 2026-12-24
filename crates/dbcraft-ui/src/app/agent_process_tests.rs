@@ -159,10 +159,11 @@ pub(super) fn answer(window: &mut Harness, label: &str) {
         window.pause(1.0);
         let button = place(window, label);
         click(window, button);
-        // Reading it to the end enables the buttons, and then they have to settle.
-        for _ in 0..3 {
-            window.pause(1.0);
+        // The window takes some frames to have its size. Then all of it has to be seen.
+        for _ in 0..5 {
+            window.frame(Vec::new(), egui::Modifiers::NONE);
         }
+        window.pause(1.0);
     }
 }
 

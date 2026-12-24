@@ -9,7 +9,7 @@ use crate::theme::{self, Palette};
 use crate::views::history::local_time;
 
 const ROW_HEIGHT: f32 = 60.0;
-const FOOTER_HEIGHT: f32 = 44.0;
+const FOOTER_HEIGHT: f32 = 58.0;
 
 pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
     let (mut clear, mut opened) = (false, None);
@@ -39,7 +39,9 @@ pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                     let button = theme::secondary_button(p, "Borrar registro");
                     clear = theme::clicked_once(&ui.add(button));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let text = "Se guardan las últimas 2.000 llamadas, nunca los datos leídos.";
+                        let text =
+                            "Se guardan las últimas 2.000 llamadas y los últimos 500 cambios que \
+                                    aprobaste, nunca los datos leídos.";
                         let text = RichText::new(text).color(p.text_muted).small();
                         ui.add(egui::Label::new(text).wrap());
                     });
