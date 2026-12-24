@@ -31,7 +31,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Typing in a console with the cursor out of view brings it back into view.
 - When the server goes away while it saves, consoles and cell edits say that it is not known whether the changes were saved, instead of showing it as an ordinary error.
 - The window no longer freezes while the credential store of the system asks for permission, and connecting or testing a connection can be cancelled.
-- `Enter` on "Cancelar" in the dialog that asks for the parameters of a query cancels it. It used to run the query.
+- Two windows can no longer change the same connection at the same time, and the app says so when a password could not be removed from the credential store.
+- Statements that only read, such as `EXPLAIN`, no longer say that it is not known whether the changes were saved when the server goes away.
+- When a write is done but there is no room for the rows it returns, the app says so, so that nobody repeats it.
+- A `COMMIT` of a PostgreSQL transaction that had already failed says that it was undone and nothing was saved, instead of looking like a success, and a script stops there.
 - `Enter` on a column header always selects the column. It used to sort the rows if the mouse was over the arrow.
 
 ### Security
