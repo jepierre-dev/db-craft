@@ -1223,6 +1223,7 @@ dependencies = [
  "rfd",
  "rusqlite",
  "russh",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

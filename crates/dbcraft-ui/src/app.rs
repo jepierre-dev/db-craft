@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod agent_process_tests;
 mod agent_writes;
 #[cfg(test)]
 mod agent_writes_tests;
