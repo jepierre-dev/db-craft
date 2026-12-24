@@ -1,5 +1,6 @@
 mod diagram_positions;
 mod plaintext_secrets;
+mod tunnel_target;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -141,6 +142,7 @@ impl AppStore {
                 color_tag TEXT,
                 tls_mode TEXT,
                 ssh_config TEXT,
+                tunnel_target TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -182,10 +184,15 @@ impl AppStore {
         let _ = self
             .conn
             .execute("ALTER TABLE connections ADD COLUMN ssh_config TEXT", []);
+        let _ = self
+            .conn
+            .execute("ALTER TABLE connections ADD COLUMN tunnel_target TEXT", []);
+        tunnel_target::init(&self.conn)?;
         self.init_agent_tables()?;
         if role == Role::App {
             diagram_positions::create_table(&self.conn)?;
             self.protect_plaintext_secrets();
+            self.protect_tunnels();
         }
         Ok(())
     }
@@ -219,29 +226,28 @@ impl AppStore {
         MigrationGuard::connection_saved(config);
         let mut config = config.clone();
         config.move_url_password_to_secret();
-        let now = Utc::now().to_rfc3339();
-        let has_password = match config.password.as_deref().filter(|p| !p.is_empty()) {
-            Some(pwd) => {
-                self.secrets.set_password(config.id, pwd)?;
-                true
-            }
-            None => {
-                // Keep existing secret only if already stored; if explicitly empty on a new save, nothing to store.
-                // Without a vault, connections that need no password can still be saved.
-                self.secrets
-                    .get_password(config.id)
-                    .is_ok_and(|stored| stored.is_some())
-            }
-        };
         ssh::save_secret(&self.conn, self.secrets.as_ref(), &config)?;
+        self.write_connection(&config)
+    }
+
+    /// The row and the password of the database, which must not be in the URL any more.
+    fn write_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
+        let now = Utc::now().to_rfc3339();
+        let before = self.stored(config.id)?;
+        let mut has_password = self.save_password(config, before)?;
+        if config.ssh.is_some() {
+            // Here it is about the account that earlier versions use, emptied below.
+            has_password = before.is_some();
+        }
+        let destination = tunnel_target::Columns::of(config)?;
 
         self.conn.execute(
             r#"
             INSERT INTO connections (
                 id, name, engine, host, port, database_name, username, url,
                 read_only, has_password, group_name, color_tag, tls_mode, ssh_config,
-                created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)
+                tunnel_target, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 engine = excluded.engine,
@@ -256,39 +262,55 @@ impl AppStore {
                 color_tag = excluded.color_tag,
                 tls_mode = excluded.tls_mode,
                 ssh_config = excluded.ssh_config,
+                tunnel_target = excluded.tunnel_target,
                 updated_at = excluded.updated_at
             "#,
             params![
                 config.id.to_string(),
                 config.name,
                 engine_to_str(config.engine),
-                config.host,
-                config.port.map(i64::from),
+                destination.host,
+                destination.port.map(i64::from),
                 config.database,
                 config.username,
-                config.url,
+                destination.url,
                 i64::from(config.read_only),
                 i64::from(has_password),
                 config.group,
                 config.color_tag,
                 config.tls.map(TlsMode::as_str),
                 ssh::encode(config.ssh.as_ref())?,
+                destination.tunnel_target,
                 now,
             ],
         )?;
+        match (before, config.ssh.is_some()) {
+            // If the vault fails, the next start tries again.
+            (Some(_), true) => drop(self.forget_direct_password(config.id)),
+            (Some(before), false) if before.has_tunnel() => {
+                self.forget_tunnel_password(config.id)?;
+            }
+            _ => {}
+        }
         Ok(())
     }
 
     /// Lists all saved connections (without loading passwords from the OS keyring).
     pub fn list_connections(&self) -> Result<Vec<ConnectionConfig>, StorageError> {
-        let mut stmt = self.conn.prepare(
+        self.connections_where("TRUE")
+    }
+
+    fn connections_where(&self, condition: &str) -> Result<Vec<ConnectionConfig>, StorageError> {
+        let mut stmt = self.conn.prepare(&format!(
             r#"
             SELECT id, name, engine, host, port, database_name, username, url,
-                   read_only, group_name, color_tag, tls_mode, ssh_config
+                   read_only, group_name, color_tag, tls_mode, ssh_config,
+                   tunnel_target
             FROM connections
+            WHERE {condition}
             ORDER BY COALESCE(group_name, ''), created_at ASC, name ASC
             "#,
-        )?;
+        ))?;
 
         struct RawConnectionRow {
             id_str: String,
@@ -304,6 +326,7 @@ impl AppStore {
             color_tag: Option<String>,
             tls: Option<String>,
             ssh: Option<String>,
+            tunnel_target: Option<String>,
         }
 
         let rows = stmt.query_map([], |row| {
@@ -321,6 +344,7 @@ impl AppStore {
                 color_tag: row.get(10)?,
                 tls: row.get(11)?,
                 ssh: row.get(12)?,
+                tunnel_target: row.get(13)?,
             })
         })?;
 
@@ -331,7 +355,7 @@ impl AppStore {
                 StorageError::CorruptData(format!("UUID inválido '{}': {e}", r.id_str))
             })?;
             let engine = str_to_engine(&r.engine_str)?;
-            list.push(ConnectionConfig {
+            let mut config = ConnectionConfig {
                 id,
                 name: r.name,
                 engine,
@@ -348,7 +372,9 @@ impl AppStore {
                 tls: r.tls.as_deref().and_then(TlsMode::parse),
                 ssh: ssh::decode(r.ssh.as_deref())?,
                 ssh_secret: None,
-            });
+            };
+            tunnel_target::restore(&mut config, r.tunnel_target.as_deref())?;
+            list.push(config);
         }
         Ok(list)
     }
@@ -365,7 +391,7 @@ impl AppStore {
             hydrated.password = None;
         }
         if hydrated.password.is_none() {
-            hydrated.password = self.secrets.get_password(config.id)?;
+            hydrated.password = self.load_password(config.id)?;
         }
         if hydrated.ssh_secret.is_none() {
             hydrated.ssh_secret = ssh::load_secret(self.secrets.as_ref(), config)?;
@@ -377,12 +403,13 @@ impl AppStore {
     pub fn delete_connection(&self, connection_id: Uuid) -> Result<(), StorageError> {
         // Secrets first: if the vault fails, the row survives and the user can retry.
         ssh::delete_secrets(self.secrets.as_ref(), connection_id)?;
+        self.forget_tunnel_password(connection_id)?;
         self.secrets.delete_password(connection_id)?;
         self.conn.execute(
             "DELETE FROM connections WHERE id = ?1",
             params![connection_id.to_string()],
         )?;
-        Ok(())
+        self.forget_deleted_tunnel(&connection_id.to_string())
     }
 
     /// Records a query execution in the local history table, masking any credential in the SQL.

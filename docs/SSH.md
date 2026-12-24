@@ -15,8 +15,21 @@ equipo: ningún otro programa puede aprovecharlo.
 - `dbcraft-postgres`: conecta y cancela por el mismo túnel, con TLS verificado contra el nombre
   real de la base, nunca contra `localhost`. `route.rs` contiene toda la diferencia entre ir
   directo y por el túnel.
-- `dbcraft-storage`: guarda los ajustes en `connections.ssh_config`, los secretos en el almacén
-  del sistema y los servidores aceptados en `ssh_host_keys`.
+- `dbcraft-storage`: guarda los ajustes en `connections.ssh_config`, el destino real en
+  `connections.tunnel_target`, los secretos en el almacén del sistema y los servidores aceptados
+  en `ssh_host_keys`.
+
+## Datos compartidos con versiones anteriores
+
+Las versiones anteriores a la 0.3.0 no conocen los túneles y abrirían estas conexiones
+directamente. Por eso, con túnel:
+
+- `host`, `port` y `url` no contienen el destino, sino un nombre `.invalid` que explica qué pasa
+  y el puerto 0. El destino real solo está en `tunnel_target`.
+- La contraseña de la base está en una cuenta del almacén que esas versiones no conocen.
+- Si una de ellas edita la conexión, se conservan el nombre, el usuario, la base y las demás
+  opciones. El destino y la contraseña que escriba se descartan: no se envían a ningún sitio.
+- Si la borra, los secretos del túnel se eliminan la próxima vez que se abra DB Craft.
 
 ## En qué servidores se confía
 

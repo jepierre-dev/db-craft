@@ -206,6 +206,9 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "DROP TRIGGER agent_access_forget_confirmation_of_tunnel;
+                 DROP TRIGGER agent_access_forget_confirmation_of_target;
+                 DROP TRIGGER remember_deleted_tunnel;
+                 ALTER TABLE connections DROP COLUMN tunnel_target;
                  ALTER TABLE connections DROP COLUMN ssh_config;
                  DROP TABLE ssh_host_keys;",
             )

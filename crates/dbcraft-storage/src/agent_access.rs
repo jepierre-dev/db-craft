@@ -42,6 +42,13 @@ const TABLES: &str = r#"
         UPDATE agent_access SET production_read_confirmed = 0 WHERE connection_id = NEW.id;
     END;
 
+    CREATE TRIGGER IF NOT EXISTS agent_access_forget_confirmation_of_target
+    AFTER UPDATE ON connections
+    WHEN OLD.tunnel_target IS NOT NEW.tunnel_target
+    BEGIN
+        UPDATE agent_access SET production_read_confirmed = 0 WHERE connection_id = NEW.id;
+    END;
+
     CREATE TRIGGER IF NOT EXISTS agent_access_forget_connection
     AFTER DELETE ON connections
     BEGIN

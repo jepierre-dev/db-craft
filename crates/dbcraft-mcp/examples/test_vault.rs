@@ -34,8 +34,12 @@ impl SecretStore for Vault {
         unreachable!()
     }
 
-    fn get_secret(&self, _: &str) -> Result<Option<String>, StorageError> {
-        Ok(self.ssh.clone())
+    fn get_secret(&self, account: &str) -> Result<Option<String>, StorageError> {
+        // The password of a database behind a tunnel has an account of its own.
+        Ok(match account.starts_with("ssh-") {
+            true => self.ssh.clone(),
+            false => Some(self.password.clone()),
+        })
     }
 
     fn delete_secret(&self, _: &str) -> Result<(), StorageError> {
