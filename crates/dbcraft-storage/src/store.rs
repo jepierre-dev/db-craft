@@ -1,5 +1,6 @@
 mod diagram_positions;
 mod plaintext_secrets;
+mod saving;
 mod tunnel_target;
 
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use chrono::{DateTime, Utc};
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{redact_sql_secrets, ConnectionConfig, EngineKind, TlsMode};
 use directories::ProjectDirs;
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
@@ -18,8 +19,10 @@ use crate::host_keys::{SshHostKeys, HOST_KEYS_SCHEMA};
 use crate::models::QueryHistoryEntry;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 use crate::ssh;
+use tunnel_target::Stored;
 
 pub use diagram_positions::DiagramPosition;
+pub use saving::ConnectionVersion;
 
 /// Older entries are pruned: history is a convenience, not an ever-growing log on disk.
 const MAX_HISTORY_ENTRIES: i64 = 5_000;
@@ -188,6 +191,7 @@ impl AppStore {
             .conn
             .execute("ALTER TABLE connections ADD COLUMN tunnel_target TEXT", []);
         tunnel_target::init(&self.conn)?;
+        saving::init(&self.conn)?;
         self.init_agent_tables()?;
         if role == Role::App {
             diagram_positions::create_table(&self.conn)?;
@@ -230,65 +234,15 @@ impl AppStore {
     }
 
     /// The row and its secrets. The password must not be in the URL any more.
-    ///
-    /// The vault changes with the database already locked: whoever reads a secret and then waits
-    /// for that lock knows whether it belongs to the row it had seen.
     fn write_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
-        let tx = self.lock_for_saving()?;
-        ssh::save_secret(&tx, self.secrets.as_ref(), config)?;
-        let now = Utc::now().to_rfc3339();
-        let before = self.stored(config.id)?;
-        let mut has_password = self.save_password(config, before)?;
-        if config.ssh.is_some() {
-            // Here it is about the account that earlier versions use, emptied below.
-            has_password = before.is_some();
-        }
-        let destination = tunnel_target::Columns::of(config)?;
-
-        self.conn.execute(
-            r#"
-            INSERT INTO connections (
-                id, name, engine, host, port, database_name, username, url,
-                read_only, has_password, group_name, color_tag, tls_mode, ssh_config,
-                tunnel_target, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                engine = excluded.engine,
-                host = excluded.host,
-                port = excluded.port,
-                database_name = excluded.database_name,
-                username = excluded.username,
-                url = excluded.url,
-                read_only = excluded.read_only,
-                has_password = excluded.has_password,
-                group_name = excluded.group_name,
-                color_tag = excluded.color_tag,
-                tls_mode = excluded.tls_mode,
-                ssh_config = excluded.ssh_config,
-                tunnel_target = excluded.tunnel_target,
-                updated_at = excluded.updated_at
-            "#,
-            params![
-                config.id.to_string(),
-                config.name,
-                engine_to_str(config.engine),
-                destination.host,
-                destination.port.map(i64::from),
-                config.database,
-                config.username,
-                destination.url,
-                i64::from(config.read_only),
-                i64::from(has_password),
-                config.group,
-                config.color_tag,
-                config.tls.map(TlsMode::as_str),
-                ssh::encode(config.ssh.as_ref())?,
-                destination.tunnel_target,
-                now,
-            ],
+        let before = self.save_in_steps(
+            config.id,
+            |secrets, before| {
+                ssh::save_secret(&self.conn, secrets, config)?;
+                tunnel_target::save_password(secrets, config, before)
+            },
+            |tx, before, has_password| write_row(tx, config, before, has_password),
         )?;
-        tx.commit()?;
         // Only now: until the row is saved, this is where it says that the password is.
         match (before, config.ssh.is_some()) {
             // If the vault fails, the next start tries again.
@@ -299,27 +253,6 @@ impl AppStore {
             _ => {}
         }
         Ok(())
-    }
-
-    fn lock_for_saving(&self) -> Result<Transaction<'_>, StorageError> {
-        let behavior = TransactionBehavior::Immediate;
-        Ok(Transaction::new_unchecked(&self.conn, behavior)?)
-    }
-
-    /// Changes each time the connection is saved, by any version. `None` if it does not exist.
-    pub fn connection_version(&self, id: Uuid) -> Result<Option<String>, StorageError> {
-        let sql = "SELECT updated_at FROM connections WHERE id = ?1";
-        let version = self
-            .conn
-            .query_row(sql, params![id.to_string()], |row| row.get(0));
-        Ok(version.optional()?)
-    }
-
-    /// The same, once whoever is saving something has finished. If it is still the version read
-    /// before the secrets, they are the ones of that connection.
-    pub fn settled_connection_version(&self, id: Uuid) -> Result<Option<String>, StorageError> {
-        let _nobody_is_saving = self.lock_for_saving()?;
-        self.connection_version(id)
     }
 
     /// Lists all saved connections (without loading passwords from the OS keyring).
@@ -411,19 +344,13 @@ impl AppStore {
         &self,
         config: &ConnectionConfig,
     ) -> Result<ConnectionConfig, StorageError> {
-        let mut hydrated = config.clone();
-        // It is still in the URL until the application can move it. Here it is only told apart,
-        // so that it is treated as a password: never shown, nor quoted in an error.
-        if hydrated.move_url_password_to_secret() && hydrated.password.as_deref() == Some("") {
-            hydrated.password = None;
-        }
-        if hydrated.password.is_none() {
-            hydrated.password = self.load_password(config.id)?;
-        }
-        if hydrated.ssh_secret.is_none() {
-            hydrated.ssh_secret = ssh::load_secret(self.secrets.as_ref(), config)?;
-        }
-        Ok(hydrated)
+        let version = self.connection_version(config.id)?;
+        self.secret_reader().resolve(config, &version)
+    }
+
+    /// To read secrets without holding the store: the vault may take as long as the user does.
+    pub fn secret_reader(&self) -> SecretReader {
+        SecretReader(Arc::clone(&self.secrets))
     }
 
     /// Deletes a saved connection and purges its stored secrets from the OS keyring.
@@ -436,6 +363,7 @@ impl AppStore {
             "DELETE FROM connections WHERE id = ?1",
             params![connection_id.to_string()],
         )?;
+        self.forget_saves(connection_id)?;
         self.forget_deleted_tunnel(&connection_id.to_string())
     }
 
@@ -574,6 +502,94 @@ impl AppStore {
     pub fn clear_history(&self) -> Result<(), StorageError> {
         self.conn.execute("DELETE FROM query_history", [])?;
         Ok(())
+    }
+}
+
+/// Its secrets are saved apart, before.
+fn write_row(
+    conn: &Connection,
+    config: &ConnectionConfig,
+    before: Option<Stored>,
+    mut has_password: bool,
+) -> Result<(), StorageError> {
+    let now = Utc::now().to_rfc3339();
+    if config.ssh.is_some() {
+        // Here it is about the account that earlier versions use, emptied below.
+        has_password = before.is_some();
+    }
+    let destination = tunnel_target::Columns::of(config)?;
+
+    conn.execute(
+        r#"
+            INSERT INTO connections (
+                id, name, engine, host, port, database_name, username, url,
+                read_only, has_password, group_name, color_tag, tls_mode, ssh_config,
+                tunnel_target, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                engine = excluded.engine,
+                host = excluded.host,
+                port = excluded.port,
+                database_name = excluded.database_name,
+                username = excluded.username,
+                url = excluded.url,
+                read_only = excluded.read_only,
+                has_password = excluded.has_password,
+                group_name = excluded.group_name,
+                color_tag = excluded.color_tag,
+                tls_mode = excluded.tls_mode,
+                ssh_config = excluded.ssh_config,
+                tunnel_target = excluded.tunnel_target,
+                updated_at = excluded.updated_at
+            "#,
+        params![
+            config.id.to_string(),
+            config.name,
+            engine_to_str(config.engine),
+            destination.host,
+            destination.port.map(i64::from),
+            config.database,
+            config.username,
+            destination.url,
+            i64::from(config.read_only),
+            i64::from(has_password),
+            config.group,
+            config.color_tag,
+            config.tls.map(TlsMode::as_str),
+            ssh::encode(config.ssh.as_ref())?,
+            destination.tunnel_target,
+            now,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Reads the secrets of the connections, and nothing else.
+#[derive(Clone)]
+pub struct SecretReader(Arc<dyn SecretStore>);
+
+impl SecretReader {
+    /// See [`AppStore::resolve_with_secret`]. `version` says where to look.
+    pub fn resolve(
+        &self,
+        config: &ConnectionConfig,
+        version: &ConnectionVersion,
+    ) -> Result<ConnectionConfig, StorageError> {
+        let mut hydrated = config.clone();
+        // It is still in the URL until the application can move it. Here it is only told apart,
+        // so that it is treated as a password: never shown, nor quoted in an error.
+        if hydrated.move_url_password_to_secret() && hydrated.password.as_deref() == Some("") {
+            hydrated.password = None;
+        }
+        if hydrated.password.is_none() {
+            hydrated.password =
+                tunnel_target::load_password(self.0.as_ref(), config.id, version.stored)?;
+        }
+        if hydrated.ssh_secret.is_none() {
+            hydrated.ssh_secret = ssh::load_secret(self.0.as_ref(), config)?;
+        }
+        Ok(hydrated)
     }
 }
 

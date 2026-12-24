@@ -20,6 +20,12 @@ pub enum StorageError {
     )]
     ConsolesChanged,
 
+    #[error(
+        "otra ventana de DB Craft guardó esta conexión a la vez. Revisa sus datos y su \
+         contraseña, y guárdala de nuevo"
+    )]
+    ConnectionChanged,
+
     #[error("Datos corruptos en almacenamiento local: {0}")]
     CorruptData(String),
 }

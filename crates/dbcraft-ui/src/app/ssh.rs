@@ -24,7 +24,7 @@ pub(crate) fn failure_text(config: &ConnectionConfig, error: &DbError) -> String
             "La conexión se detuvo en el servidor SSH ({}), antes de llegar a la base.\n{error}",
             ssh.host
         ),
-        DbError::Connection(_) | DbError::Query(_) => {
+        DbError::Connection(_) | DbError::Certificate { .. } | DbError::Query(_) => {
             format!("El servidor SSH funciona. Falló la base de datos.\n{error}")
         }
         _ => error.to_string(),

@@ -1,14 +1,21 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use dbcraft_core::{AgentAccess, ConnectionConfig, DbError, EngineKind};
-use dbcraft_storage::{AgentCall, AgentOutcome, AppStore, StorageError};
+use dbcraft_storage::{AgentCall, AgentOutcome, AppStore, ConnectionVersion, StorageError};
 use thiserror::Error;
+use tokio::time::{sleep, timeout, Instant};
 use uuid::Uuid;
 
 use crate::ssh_errors::explain;
+use crate::vault::Vault;
 
 /// Nobody saves a connection this many times in a row while it is being opened.
 const UNLOCK_ATTEMPTS: usize = 3;
+/// Saving takes an instant, unless the vault asks the user something.
+const SAVING_WAIT: Duration = Duration::from_secs(2);
+const SAVING_POLL: Duration = Duration::from_millis(50);
 
 /// Why a call ends without a result. The text is for the agent.
 #[derive(Debug, Error)]
@@ -46,6 +53,23 @@ pub(crate) enum CallError {
     Busy,
     #[error("No se pudieron leer los datos locales de DB Craft.")]
     Storage,
+    #[error(
+        "El llavero del sistema no respondió a tiempo. Puede estar esperando a que el usuario dé \
+         permiso o lo desbloquee: pídeselo y vuelve a intentarlo."
+    )]
+    Vault,
+    /// Or it was, and the application ended halfway.
+    #[error(
+        "La conexión se está guardando en DB Craft, o se quedó a medias. Si sigue así, pide al \
+         usuario que la abra y la guarde de nuevo."
+    )]
+    BeingSaved,
+    /// This process may have been started in any folder, so it would be anybody's file.
+    #[error(
+        "La conexión no guarda la ruta completa de su archivo. Pide al usuario que la abra y la \
+         guarde de nuevo en DB Craft."
+    )]
+    RelativePath,
 }
 
 impl CallError {
@@ -56,14 +80,16 @@ impl CallError {
             | Self::AmbiguousConnection
             | Self::NotAllowed(_) => AgentOutcome::Denied,
             Self::Blocked(_) => AgentOutcome::Blocked,
-            Self::TimedOut => AgentOutcome::TimedOut,
+            Self::TimedOut | Self::Vault => AgentOutcome::TimedOut,
             Self::Cancelled => AgentOutcome::Cancelled,
             Self::Invalid(_)
             | Self::Engine(_)
             | Self::Tunnel(_)
             | Self::Lost
             | Self::Busy
-            | Self::Storage => AgentOutcome::Failed,
+            | Self::Storage
+            | Self::BeingSaved
+            | Self::RelativePath => AgentOutcome::Failed,
         }
     }
 
@@ -74,6 +100,8 @@ impl CallError {
             DbError::Blocked(reason) => Self::Blocked(reason),
             DbError::UnsupportedOperation(reason) => Self::Invalid(format!("Rechazada: {reason}.")),
             DbError::Ssh(error) => Self::Tunnel(explain(&error)),
+            // The detail names the server.
+            DbError::Certificate { reason, .. } => Self::Engine(reason),
             other => {
                 let secrets = [&config.password, &config.ssh_secret];
                 let secrets = secrets.into_iter().flatten().filter(|s| !s.is_empty());
@@ -90,16 +118,20 @@ impl CallError {
 #[derive(Clone)]
 pub(crate) struct Gate {
     store: Arc<Mutex<AppStore>>,
+    /// Apart from the store, which everybody needs.
+    vault: Vault,
 }
 
 impl Gate {
     pub fn new(store: AppStore) -> Self {
         Self {
+            vault: Vault::new(store.secret_reader()),
             store: Arc::new(Mutex::new(store)),
         }
     }
 
-    /// The store reads files and may ask the credential vault: never on the async thread.
+    /// The store reads files: never on the async thread. It must not ask the vault here, because
+    /// everybody else would have to wait for its answer.
     async fn with<T: Send + 'static>(
         &self,
         action: impl FnOnce(&AppStore) -> Result<T, StorageError> + Send + 'static,
@@ -180,29 +212,61 @@ impl Gate {
         }
     }
 
-    /// Checks it again and adds the password, right before connecting. Both belong to the same
-    /// version of the connection: if the user saves it halfway, everything is checked again.
+    /// Adds the password. It always belongs to the connection it is given with: if the user saves
+    /// it halfway, everything is checked again. All of it, however many times, within `limit`.
     pub async fn unlock(
+        &self,
+        config: &ConnectionConfig,
+        needed: AgentAccess,
+        limit: Duration,
+    ) -> Result<ConnectionConfig, CallError> {
+        if config.engine == EngineKind::Sqlite {
+            // A file has no password, and the vault may not even exist.
+            return Ok(config.clone());
+        }
+        let unlocking = timeout(limit, self.unlock_settled(config, needed));
+        unlocking.await.unwrap_or(Err(CallError::Vault))
+    }
+
+    async fn unlock_settled(
         &self,
         config: &ConnectionConfig,
         needed: AgentAccess,
     ) -> Result<ConnectionConfig, CallError> {
         let id = config.id;
         for _ in 0..UNLOCK_ATTEMPTS {
-            let checked = self.with(move |store| store.connection_version(id)).await?;
+            let version = self.settled_version(id).await?;
             let now = self.current(config, needed).await?;
-            if now.engine == EngineKind::Sqlite {
-                // A file has no password, and the vault may not even exist.
-                return Ok(now);
-            }
-            let ready = self.with(move |store| store.resolve_with_secret(&now));
-            let ready = ready.await?;
-            let settled = self.with(move |store| store.settled_connection_version(id));
-            if settled.await? == checked {
+            let ready = self.vault.unlock(now, version.clone()).await?;
+            if self.with(move |store| store.connection_version(id)).await? == version {
                 return Ok(ready);
             }
         }
         Err(CallError::UnknownConnection)
+    }
+
+    /// Waits a moment for whoever is saving it: until then, its secrets may be of another version.
+    async fn settled_version(&self, id: Uuid) -> Result<ConnectionVersion, CallError> {
+        let begin = Instant::now();
+        loop {
+            let version = self.with(move |store| store.connection_version(id)).await?;
+            if version.is_settled() {
+                return Ok(version);
+            }
+            if begin.elapsed() >= SAVING_WAIT {
+                return Err(CallError::BeingSaved);
+            }
+            sleep(SAVING_POLL).await;
+        }
+    }
+
+    /// Whether it is clear which database it is. Only asked once the call is on record.
+    pub fn check_path(config: &ConnectionConfig) -> Result<(), CallError> {
+        let is_file = config.engine == EngineKind::Sqlite;
+        if is_file && !Path::new(config.database.trim()).is_absolute() {
+            return Err(CallError::RelativePath);
+        }
+        Ok(())
     }
 
     pub async fn begin(&self, call: AgentCall) -> Result<i64, CallError> {
@@ -216,6 +280,7 @@ impl Gate {
     }
 }
 
+#[cfg(test)]
 #[cfg(test)]
 // Out of `src`, where nothing may open the local data as the application does.
 #[path = "../tests/unit/gate.rs"]

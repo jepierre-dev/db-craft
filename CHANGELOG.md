@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 - A connection that is cut is shown as lost, and the next action opens it again. No statement is ever repeated.
 - When a cut interrupts the changes of a diagram, the app says what was applied, or that it is not known, instead of guessing.
+- SQLite connections are saved with the full path of their file, and the form shows it before saving. A connection saved without it still works in the app, but agents have to wait until you save it again.
 - A table that grows in a diagram moves the one it would cover, only as far as needed. The place you gave to that table is still the one saved.
 - The diagram and the suggestions share one copy of the schema in memory, which is read again only when the database has changed. Exploring the database never waits for the suggestions to read it.
 

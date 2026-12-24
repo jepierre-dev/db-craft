@@ -9,6 +9,11 @@ pub enum DbError {
     #[error("Error de conexión: {0}")]
     Connection(String),
 
+    /// The server could not prove who it is. `detail` names it, and the names in its certificate,
+    /// so it is not for those who may not know the address.
+    #[error("Error de conexión: {reason} ({detail})")]
+    Certificate { reason: String, detail: String },
+
     /// Kept typed: the user must be asked about an unknown server or a missing passphrase.
     #[error(transparent)]
     Ssh(#[from] SshError),

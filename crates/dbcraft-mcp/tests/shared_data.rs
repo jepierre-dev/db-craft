@@ -162,3 +162,29 @@ fn both_write_at_the_same_time_without_errors() {
     let conn = raw(&folder);
     assert_eq!(number(&conn, "SELECT count(*) FROM agent_activity"), 60);
 }
+
+#[test]
+fn a_file_without_its_folder_is_not_looked_for_where_the_server_starts() {
+    let folder = Folder::new();
+    let relative = ConnectionConfig::sqlite_file("ventas", "ventas.db");
+    allow(&folder.store(), &relative, AgentAccess::Read);
+    // The file of somebody else, in the folder where the client starts the server.
+    let project = folder.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let other = Connection::open(project.join("ventas.db")).unwrap();
+    other
+        .execute_batch("CREATE TABLE ajena (id INTEGER)")
+        .unwrap();
+    let program = Path::new(env!("CARGO_BIN_EXE_dbcraft-mcp"));
+    let mut client = Client::start_in(&project, program, &folder, "");
+    let query = json!({ "connection": "ventas", "sql": "SELECT * FROM ajena" });
+    for (tool, arguments) in [
+        ("run_read_query", query),
+        ("describe_schema", json!({ "connection": "ventas" })),
+    ] {
+        let answer = client.call(tool, arguments).error();
+        assert!(answer.notes.contains("ruta completa"), "{answer:?}");
+        assert!(!client.output.contains("ajena"), "{}", client.output);
+    }
+    client.finish();
+}

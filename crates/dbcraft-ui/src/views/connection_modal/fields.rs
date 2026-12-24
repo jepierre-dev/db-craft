@@ -185,7 +185,10 @@ fn file_field(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette, extensi
                 }
             }
         });
-        let hint = ":memory: crea una base temporal que se borra al desconectar";
+        let hint = match form.full_path() {
+            Some(path) => format!("Se guardará con su ruta completa: {path}"),
+            None => ":memory: crea una base temporal que se borra al desconectar".to_string(),
+        };
         ui.label(RichText::new(hint).color(p.text_muted).small());
     });
     ui.end_row();

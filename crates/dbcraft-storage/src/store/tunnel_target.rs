@@ -9,12 +9,13 @@
 //! they leave alone the columns they do not know, and the next start puts everything back.
 
 use dbcraft_core::{split_url_password, ConnectionConfig};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::AppStore;
 use crate::error::StorageError;
+use crate::secrets::SecretStore;
 use crate::ssh;
 
 #[cfg(test)]
@@ -98,7 +99,7 @@ fn account(id: Uuid) -> String {
 }
 
 /// What decides in which account the password of a saved connection is.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Stored {
     /// Saved with its real destination apart.
     has_target: bool,
@@ -107,79 +108,77 @@ pub(super) struct Stored {
 }
 
 impl Stored {
+    pub(super) fn new(has_tunnel: bool, has_target: bool, has_password: bool) -> Self {
+        Self {
+            has_target: has_tunnel && has_target,
+            has_tunnel,
+            has_password,
+        }
+    }
+
     pub(super) fn has_tunnel(&self) -> bool {
         self.has_tunnel
     }
 }
 
-impl AppStore {
-    pub(super) fn stored(&self, id: Uuid) -> Result<Option<Stored>, StorageError> {
-        let sql = "SELECT ssh_config IS NOT NULL, tunnel_target IS NOT NULL, has_password
-                   FROM connections WHERE id = ?1";
-        let row = self.conn.query_row(sql, params![id.to_string()], |row| {
-            let has_tunnel = row.get(0)?;
-            Ok(Stored {
-                has_target: has_tunnel && row.get(1)?,
-                has_tunnel,
-                has_password: row.get(2)?,
-            })
-        });
-        Ok(row.optional()?)
+/// The password of a connection, which depends on how it was saved.
+pub(super) fn load_password(
+    secrets: &dyn SecretStore,
+    id: Uuid,
+    stored: Option<Stored>,
+) -> Result<Option<String>, StorageError> {
+    if stored.is_some_and(|s| s.has_target) {
+        return secrets.get_secret(&account(id));
     }
-
-    pub(super) fn load_password(&self, id: Uuid) -> Result<Option<String>, StorageError> {
-        let stored = self.stored(id)?;
-        if stored.is_some_and(|s| s.has_target) {
-            return self.secrets.get_secret(&account(id));
-        }
-        let password = self.secrets.get_password(id)?;
-        // The application may have just moved it.
-        if password.is_none() && stored.is_some_and(|s| s.has_tunnel) {
-            return self.secrets.get_secret(&account(id));
-        }
-        Ok(password)
+    let password = secrets.get_password(id)?;
+    // The application may have just moved it.
+    if password.is_none() && stored.is_some_and(|s| s.has_tunnel) {
+        return secrets.get_secret(&account(id));
     }
+    Ok(password)
+}
 
-    /// Saves the password, or takes the stored one to where it belongs now. Goes before saving
-    /// the connection, and returns whether there is one.
-    pub(super) fn save_password(
-        &self,
-        config: &ConnectionConfig,
-        before: Option<Stored>,
-    ) -> Result<bool, StorageError> {
-        let id = config.id;
-        let has_tunnel = config.ssh.is_some();
-        let set = |password: &str| match has_tunnel {
-            true => self.secrets.set_secret(&account(id), password),
-            false => self.secrets.set_password(id, password),
+/// Saves the password, or takes the stored one to where it belongs now. Goes before saving the
+/// connection, and returns whether there is one.
+pub(super) fn save_password(
+    secrets: &dyn SecretStore,
+    config: &ConnectionConfig,
+    before: Option<Stored>,
+) -> Result<bool, StorageError> {
+    let id = config.id;
+    let has_tunnel = config.ssh.is_some();
+    let set = |password: &str| match has_tunnel {
+        true => secrets.set_secret(&account(id), password),
+        false => secrets.set_password(id, password),
+    };
+    if let Some(password) = config.password.as_deref().filter(|p| !p.is_empty()) {
+        set(password)?;
+        return Ok(true);
+    }
+    // Without a vault, connections that need no password can still be saved.
+    let Some(before) = before.filter(|b| b.has_target != has_tunnel) else {
+        let kept = match has_tunnel {
+            true => secrets.get_secret(&account(id)),
+            false => secrets.get_password(id),
         };
-        if let Some(password) = config.password.as_deref().filter(|p| !p.is_empty()) {
-            set(password)?;
-            return Ok(true);
-        }
-        // Without a vault, connections that need no password can still be saved.
-        let Some(before) = before.filter(|b| b.has_target != has_tunnel) else {
-            let kept = match has_tunnel {
-                true => self.secrets.get_secret(&account(id)),
-                false => self.secrets.get_password(id),
-            };
-            return Ok(kept.is_ok_and(|password| password.is_some()));
-        };
-        match self.load_password(id) {
-            Ok(Some(password)) => set(&password).map(|()| true),
-            Ok(None) => {
-                // One typed in an earlier version was never meant for this destination.
-                match has_tunnel {
-                    true => self.secrets.delete_secret(&account(id))?,
-                    false => self.secrets.delete_password(id)?,
-                }
-                Ok(false)
+        return Ok(kept.is_ok_and(|password| password.is_some()));
+    };
+    match load_password(secrets, id, Some(before)) {
+        Ok(Some(password)) => set(&password).map(|()| true),
+        Ok(None) => {
+            // One typed in an earlier version was never meant for this destination.
+            match has_tunnel {
+                true => secrets.delete_secret(&account(id))?,
+                false => secrets.delete_password(id)?,
             }
-            Err(err) if before.has_password || before.has_target => Err(err),
-            Err(_) => Ok(false),
+            Ok(false)
         }
+        Err(err) if before.has_password || before.has_target => Err(err),
+        Err(_) => Ok(false),
     }
+}
 
+impl AppStore {
     /// The password that a connection with a tunnel left where earlier versions look for it.
     /// `has_password` stays set until it is gone, so the next start tries again.
     pub(super) fn forget_direct_password(&self, id: Uuid) -> Result<(), StorageError> {

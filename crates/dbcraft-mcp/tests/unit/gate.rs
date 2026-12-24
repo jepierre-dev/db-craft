@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::thread::{sleep, spawn};
+use std::thread::{sleep as sleep_thread, spawn};
 use std::time::Duration;
 
 use dbcraft_storage::{MemorySecretStore, SecretStore};
 
 use super::*;
+
+const LIMIT: Duration = Duration::from_secs(15);
 
 type Act = Box<dyn FnOnce() + Send>;
 
@@ -23,7 +25,7 @@ impl SecretStore for Vault {
         self.inner.set_secret(account, secret)?;
         if let Some((saved, pause)) = self.pause_after_saving.lock().unwrap().take() {
             saved.send(()).unwrap();
-            sleep(pause);
+            sleep_thread(pause);
         }
         Ok(())
     }
@@ -77,7 +79,7 @@ impl Bench {
 
     async fn unlock(&self) -> Result<ConnectionConfig, CallError> {
         let gate = self.gate();
-        gate.unlock(&self.config, AgentAccess::Schema).await
+        gate.unlock(&self.config, AgentAccess::Schema, LIMIT).await
     }
 
     /// The connection as the user edits it for the time number `n`.
@@ -154,8 +156,73 @@ async fn a_connection_half_saved_is_waited_for() {
     let saving = spawn(move || app.save_connection(&config).unwrap());
     wait.recv().unwrap();
 
-    let error = gate.unlock(&bench.config, AgentAccess::Schema).await;
+    let error = gate.unlock(&bench.config, AgentAccess::Schema, LIMIT).await;
     let error = error.map(|ready| ready.password).unwrap_err();
     assert!(matches!(error, CallError::UnknownConnection), "{error}");
     saving.join().unwrap();
+}
+
+/// As when the system asks the user whether DB Craft may write in the vault.
+#[tokio::test]
+async fn a_save_that_waits_for_the_user_stops_nobody_else() {
+    let bench = Bench::new();
+    let gate = bench.gate();
+    let (saved, wait): (_, Receiver<()>) = channel();
+    let pause = SAVING_WAIT + Duration::from_secs(2);
+    *bench.vault.pause_after_saving.lock().unwrap() = Some((saved, pause));
+    let (app, config) = (bench.app(), bench.edited(2, |_| {}));
+    let saving = spawn(move || app.save_connection(&config).unwrap());
+    wait.recv().unwrap();
+
+    let begin = Instant::now();
+    assert_eq!(gate.connections().await.unwrap().len(), 1);
+    // The activity record is written, not only read.
+    let call = AgentCall {
+        client: None,
+        tool: "list_connections".to_string(),
+        connection: None,
+        sql: None,
+    };
+    let entry = gate.begin(call).await.unwrap();
+    gate.finish(entry, AgentOutcome::Completed, None, 1).await;
+    assert!(begin.elapsed() < Duration::from_secs(1));
+    let error = bench.unlock().await.unwrap_err();
+    assert!(matches!(error, CallError::BeingSaved), "{error}");
+    assert!(!saving.is_finished(), "nothing waited for it");
+
+    saving.join().unwrap();
+    let ready = bench.unlock().await.unwrap();
+    assert_eq!(ready.password.as_deref(), Some("clave-2"));
+}
+
+#[tokio::test]
+async fn starting_again_does_not_add_time() {
+    let bench = Bench::new();
+    let slow = (2..9).map(|n| {
+        let (app, config) = (bench.app(), bench.edited(n, |_| {}));
+        Box::new(move || {
+            sleep_thread(Duration::from_millis(300));
+            app.save_connection(&config).unwrap();
+        }) as Act
+    });
+    *bench.vault.before_reading.lock().unwrap() = slow.collect();
+    let begin = Instant::now();
+    let limit = Duration::from_millis(500);
+    let gate = bench.gate();
+    let result = gate.unlock(&bench.config, AgentAccess::Schema, limit).await;
+    assert!(matches!(result, Err(CallError::Vault)));
+    assert!(begin.elapsed() < Duration::from_millis(800));
+}
+
+#[test]
+fn the_agent_does_not_get_the_names_of_a_certificate() {
+    let config = ConnectionConfig::postgres("pg", "db.interna", 5432, "app", "ana", None);
+    let err = DbError::Certificate {
+        reason: "su certificado es de otro servidor".to_string(),
+        detail: "not valid for name db.interna, only for otra.interna".to_string(),
+    };
+    let CallError::Engine(text) = CallError::from_engine(err, &config) else {
+        panic!("it comes from the server");
+    };
+    assert_eq!(text, "su certificado es de otro servidor");
 }
