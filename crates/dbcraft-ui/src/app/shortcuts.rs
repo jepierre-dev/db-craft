@@ -74,6 +74,12 @@ impl DbCraftApp {
         if self.close_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
+        if !self.knows_what_is_saved() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            // Nobody is answering it any more.
+            self.cancel_confirmation();
+            return;
+        }
         // What is being typed in the diagram is a change too.
         if let Some(diagram) = &mut self.diagram {
             diagram.finish_draft();

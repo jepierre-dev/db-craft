@@ -422,6 +422,7 @@ impl eframe::App for DbCraftApp {
         self.process_events(ctx);
         self.process_console_events();
         self.process_agent_events();
+        self.close_when_saved();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);
         views::diagram::handle_shortcuts(self, ctx);

@@ -2,10 +2,12 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use dbcraft_storage::{AppStore, ConsoleBatch, ConsoleNotice, RestoredConsoles};
+use egui::ViewportCommand;
 use uuid::Uuid;
 
 use crate::app::editing::place_cursor;
 use crate::app::DbCraftApp;
+use crate::runtime::consoles::EXIT_WAIT;
 use crate::runtime::{ConsoleEvent, ConsoleRequest, ConsoleSaver};
 use crate::state::autosave::Debounce;
 use crate::state::{Level, MessageLog, QueryTab, TabMark};
@@ -22,6 +24,10 @@ pub(super) struct Autosave {
     seen_active: Option<Uuid>,
     pub(super) sent: HashMap<Uuid, TabMark>,
     withheld: Vec<Uuid>,
+    /// Saves sent whose result is not known yet.
+    pub(super) unanswered: usize,
+    /// When the user asked to close, if it waits for those results.
+    closing: Option<Instant>,
     pub(super) failing: bool,
     /// Saved consoles that can only be given up, because their key is lost.
     pub(super) discardable: usize,
@@ -70,12 +76,14 @@ impl DbCraftApp {
                     withheld,
                     discardable,
                 } => {
+                    self.autosave.unanswered = self.autosave.unanswered.saturating_sub(1);
                     self.autosave.failing = false;
                     self.autosave.discardable = discardable;
                     self.autosave.withheld = withheld;
                     self.show_console_notices(notices);
                 }
                 ConsoleEvent::SaveFailed(err) => {
+                    self.autosave.unanswered = self.autosave.unanswered.saturating_sub(1);
                     // Everything is sent again, without repeating the notice each time.
                     self.resend_consoles();
                     if !std::mem::replace(&mut self.autosave.failing, true) {
@@ -206,7 +214,46 @@ impl DbCraftApp {
             order: worth.iter().map(|t| t.id).collect(),
             active: self.active_tab().map(|t| t.id),
         }));
+        self.autosave.unanswered += 1;
         self.autosave.sent = sent;
+    }
+
+    /// Whether it is already known what would be lost by closing. Otherwise it saves what is
+    /// left, and `close_when_saved` asks to close again.
+    pub(super) fn knows_what_is_saved(&mut self) -> bool {
+        if self.autosave.saver.is_none() || !self.autosave.restored {
+            return true;
+        }
+        if self.autosave.closing.is_none() {
+            self.autosave_consoles();
+            if self.autosave.debounce.remaining(Instant::now()).is_some() {
+                self.send_consoles();
+            }
+            self.autosave.closing = Some(Instant::now());
+        }
+        let ready = self.stops_waiting_to_close();
+        if ready {
+            self.autosave.closing = None;
+            // The vault may be asking: until it answers, nothing is saved.
+            self.autosave.failing |= self.autosave.unanswered > 0;
+        }
+        ready
+    }
+
+    pub(super) fn close_when_saved(&self) {
+        if self.autosave.closing.is_none() {
+            return;
+        }
+        if self.stops_waiting_to_close() {
+            self.ctx.send_viewport_cmd(ViewportCommand::Close);
+        } else {
+            self.ctx.request_repaint_after(EXIT_WAIT);
+        }
+    }
+
+    fn stops_waiting_to_close(&self) -> bool {
+        let since = self.autosave.closing;
+        self.autosave.unanswered == 0 || since.is_none_or(|at| at.elapsed() >= EXIT_WAIT)
     }
 
     pub(super) fn save_consoles_and_finish(&mut self) {
