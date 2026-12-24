@@ -49,6 +49,14 @@ const TABLES: &str = r#"
         UPDATE agent_access SET production_read_confirmed = 0 WHERE connection_id = NEW.id;
     END;
 
+    -- Another user of the database can see other rows.
+    CREATE TRIGGER IF NOT EXISTS agent_access_forget_confirmation_of_user
+    AFTER UPDATE ON connections
+    WHEN OLD.username IS NOT NEW.username
+    BEGIN
+        UPDATE agent_access SET production_read_confirmed = 0 WHERE connection_id = NEW.id;
+    END;
+
     CREATE TRIGGER IF NOT EXISTS agent_access_forget_connection
     AFTER DELETE ON connections
     BEGIN
@@ -283,6 +291,37 @@ mod tests {
         store.save_connection(&cfg).unwrap();
         assert_eq!(access(&store), Some(AgentAccess::Read));
         cfg.ssh.as_mut().unwrap().port = 2222;
+        store.save_connection(&cfg).unwrap();
+        assert_eq!(access(&store), Some(AgentAccess::Schema));
+    }
+
+    #[test]
+    fn a_confirmation_does_not_follow_the_connection_to_another_user() {
+        let store = AppStore::open_in_memory().unwrap();
+        let mut cfg = ConnectionConfig::postgres("pg", "db", 5432, "app", "lectura", None);
+        cfg.color_tag = Some("prod".to_string());
+        store.save_connection(&cfg).unwrap();
+        store.set_agents_enabled(true).unwrap();
+        assert!(store.allow_production_read(cfg.id).unwrap());
+        store.save_connection(&cfg).unwrap();
+        assert_eq!(access(&store), Some(AgentAccess::Read));
+
+        for username in [Some("admin".to_string()), None] {
+            cfg.username = username;
+            store.save_connection(&cfg).unwrap();
+            assert_eq!(access(&store), Some(AgentAccess::Schema));
+            assert!(store.confirm_production_read(cfg.id).unwrap());
+        }
+        // The other side of a tunnel is kept apart, so it is watched apart.
+        cfg.ssh = Some(SshConfig {
+            host: "bastion".to_string(),
+            port: 22,
+            username: "ana".to_string(),
+            auth: SshAuthMethod::Agent,
+        });
+        store.save_connection(&cfg).unwrap();
+        assert!(store.confirm_production_read(cfg.id).unwrap());
+        cfg.host = Some("otra".to_string());
         store.save_connection(&cfg).unwrap();
         assert_eq!(access(&store), Some(AgentAccess::Schema));
     }
