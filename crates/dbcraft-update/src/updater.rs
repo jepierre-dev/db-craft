@@ -152,7 +152,7 @@ impl Updater {
         let watched = cancel.clone();
         let go_on = || go_on(&watched);
         let there = programs::version_of(&installation.app(), &go_on)?;
-        if there.is_some_and(|there| there >= *version) {
+        if there.as_ref().is_some_and(|there| there >= version) {
             return Ok(outcome(true));
         }
         let package = tokio::select! {
@@ -173,21 +173,19 @@ impl Updater {
         programs::check(&new, &names, version, &go_on)?;
         go_on()?;
         tell(Stage::Installing);
-        folder.replace(&names, version)?;
+        folder.replace(&names, there, version)?;
         Ok(outcome(false))
     }
 
     /// Puts in order what an earlier update left. Once the window is open: this version works.
     /// Without keys there cannot have been any.
-    pub fn tidy(&self) {
+    pub fn tidy(&self) -> Result<(), UpdateError> {
         if self.source.keys.is_empty() {
-            return;
+            return Ok(());
         }
-        let installation = self.program.as_deref().map(Installation::of);
-        if let Some(Ok(installation)) = installation {
-            if let Err(err) = UpdateFolder::tidy(&installation, &self.current) {
-                tracing::warn!("no se pudo ordenar la carpeta de actualizaciones: {err}");
-            }
+        match self.program.as_deref().map(Installation::of) {
+            Some(Ok(installation)) => UpdateFolder::tidy(&installation, &self.current),
+            _ => Ok(()),
         }
     }
 

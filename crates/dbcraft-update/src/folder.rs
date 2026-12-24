@@ -29,6 +29,8 @@ pub(crate) struct UpdateFolder {
     path: PathBuf,
     /// The version of this program, which is not always the installed one.
     current: Version,
+    /// A copy that should have gone back and is not what its note says.
+    bad_copy: Option<PathBuf>,
     lock: Option<File>,
 }
 
@@ -53,10 +55,11 @@ impl UpdateFolder {
             Err(TryLockError::WouldBlock) => return Err(UpdateError::Busy),
             Err(TryLockError::Error(err)) => return Err(err.into()),
         }
-        let folder = Self {
+        let mut folder = Self {
             programs,
             path,
             current: current.clone(),
+            bad_copy: None,
             lock: Some(lock),
         };
         folder.recover()?;
@@ -67,7 +70,10 @@ impl UpdateFolder {
     /// After starting: finishes or undoes what was left, and deletes what is no longer needed.
     pub fn tidy(installation: &Installation, current: &Version) -> Result<(), UpdateError> {
         if is_folder(&installation.folder().join(NAME)) {
-            Self::open(installation, current)?;
+            let mut folder = Self::open(installation, current)?;
+            if let Some(copy) = folder.bad_copy.take() {
+                return Err(UpdateError::BadCopy(copy));
+            }
         }
         Ok(())
     }
@@ -84,7 +90,13 @@ impl UpdateFolder {
     }
 
     /// Puts the new programs in place. If one fails, all of them are as before.
-    pub fn replace(&self, names: &[String], version: &Version) -> Result<(), UpdateError> {
+    /// `from` is the installed version, which may be later than that of this window.
+    pub fn replace(
+        &self,
+        names: &[String],
+        from: Option<Version>,
+        version: &Version,
+    ) -> Result<(), UpdateError> {
         let new = self.path.join("new");
         let sums = |name: &String| {
             let sum = |folder: &Path| {
@@ -98,7 +110,7 @@ impl UpdateFolder {
             })
         };
         let note = Note {
-            from: self.current.clone(),
+            from,
             to: version.clone(),
             programs: names.iter().map(sums).collect::<io::Result<_>>()?,
         };
@@ -117,7 +129,7 @@ impl UpdateFolder {
     }
 
     /// Without `done`, the programs could be of two different versions.
-    fn recover(&self) -> Result<(), UpdateError> {
+    fn recover(&mut self) -> Result<(), UpdateError> {
         for old in self.olds()? {
             if is_done(&old) {
                 continue;
@@ -139,19 +151,34 @@ impl UpdateFolder {
                 .any(|(p, sum)| sum.is_some_and(|sum| sum != p.old && sum != p.new))
             {
                 tracing::info!(
-                    "no se vuelve de la {} a la {}: se ha instalado otra a mano",
-                    note.to,
-                    note.from
+                    "no se deshace la actualización a la {}: se ha instalado otra a mano",
+                    note.to
                 );
                 close(&old)?;
             } else {
-                self.put_back(&old, &note)?;
+                match self.put_back(&old, &note) {
+                    // It stays as it is. Installing another version is what repairs it, so this
+                    // does not get in the way.
+                    Err(UpdateError::BadCopy(copy)) => self.bad_copy = Some(copy),
+                    result => result?,
+                }
             }
         }
         Ok(())
     }
 
     fn put_back(&self, old: &Path, note: &Note) -> Result<(), UpdateError> {
+        // All of them before moving any.
+        for program in &note.programs {
+            let installed = sum_of_file(&self.programs.join(&program.name))?;
+            let previous = old.join(&program.name);
+            if installed != Some(program.old)
+                && is_file(&previous)
+                && sum_of_file(&previous)? != Some(program.old)
+            {
+                return Err(UpdateError::BadCopy(previous));
+            }
+        }
         let restored = note.programs.iter().try_for_each(|program| {
             let (current, previous) = (self.programs.join(&program.name), old.join(&program.name));
             let installed = sum_of_file(&current)?;
@@ -359,7 +386,7 @@ mod tests {
                 new: sum(new.join(name)),
             });
             let note = Note {
-                from: OLD,
+                from: Some(OLD),
                 to: NEW,
                 programs: programs.collect(),
             };
@@ -388,7 +415,7 @@ mod tests {
     fn replaces_everything_and_keeps_the_previous_one_until_the_next_start() {
         let world = World::new();
         let folder = world.with_new();
-        folder.replace(&world.names, &NEW).unwrap();
+        folder.replace(&world.names, Some(OLD), &NEW).unwrap();
         drop(folder);
         assert_eq!(world.contents(), ["new", "new"]);
         let old = world.dir.0.join(NAME).join("old-1");
@@ -409,7 +436,7 @@ mod tests {
         let folder = world.with_new();
         // The server is replaced before the app fails.
         fs::remove_file(folder.path.join("new").join(&world.names[1])).unwrap();
-        assert!(folder.replace(&world.names, &NEW).is_err());
+        assert!(folder.replace(&world.names, Some(OLD), &NEW).is_err());
         assert_eq!(world.contents(), ["old", "old"]);
         drop(folder);
         world.tidy();
@@ -452,6 +479,30 @@ mod tests {
         world.tidy();
         assert_eq!(world.contents(), ["new", "old"]);
         assert!(world.is_clean());
+    }
+
+    #[test]
+    fn a_copy_that_is_not_what_the_note_says_does_not_come_back() {
+        let world = World::new();
+        let old = world.cut_after(1);
+        let copy = old.join(&world.names[0]);
+        fs::write(&copy, "damaged").unwrap();
+        // Neither the first time nor later, and it does not stop the next update.
+        for _ in 0..2 {
+            let result = UpdateFolder::tidy(&world.installation, &OLD);
+            assert!(matches!(result, Err(UpdateError::BadCopy(path)) if path == copy));
+            assert_eq!(world.contents(), ["new", "old"]);
+            assert_eq!(fs::read_to_string(&copy).unwrap(), "damaged");
+        }
+        let folder = world.with_new();
+        for name in &world.names {
+            fs::write(folder.path.join("new").join(name), "newer").unwrap();
+        }
+        folder.replace(&world.names, None, &NEW).unwrap();
+        drop(folder);
+        world.tidy();
+        assert_eq!(world.contents(), ["newer", "newer"]);
+        assert!(!copy.exists());
     }
 
     #[test]
@@ -507,7 +558,10 @@ mod tests {
         assert_eq!(world.contents(), ["old", "old"]);
         assert!(world.is_clean());
 
-        world.with_new().replace(&world.names, &NEW).unwrap();
+        world
+            .with_new()
+            .replace(&world.names, Some(OLD), &NEW)
+            .unwrap();
         world.tidy();
         world.tidy();
         assert_eq!(world.contents(), ["new", "new"]);

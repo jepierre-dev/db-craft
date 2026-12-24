@@ -29,7 +29,7 @@ fn install(updater: &Updater) -> Result<Outcome, UpdateError> {
 /// The first start of the new version.
 fn open_new(world: &World) {
     let app = Some(world.installed("dbcraft"));
-    Updater::new(NEW, app, world.source()).tidy();
+    Updater::new(NEW, app, world.source()).tidy().unwrap();
 }
 
 /// The update fails and leaves no trace.
@@ -441,13 +441,15 @@ fn without_a_key_what_is_in_the_folder_is_not_touched() {
         keys: Vec::new(),
         ..world.source()
     };
-    Updater::new(Version::new(0, 4, 0), Some(app), no_key).tidy();
+    Updater::new(Version::new(0, 4, 0), Some(app), no_key)
+        .tidy()
+        .unwrap();
     assert_eq!(world.installed_versions(), ["0.4.0", "0.4.0"]);
     assert_eq!(world.files().len(), 3);
     assert!(planted.exists());
 
     // With a key, nothing that is not one of the programs can come out of there.
-    world.updater().tidy();
+    world.updater().tidy().unwrap();
     assert_eq!(world.installed_versions(), ["0.4.0", "0.4.0"]);
     assert_eq!(world.files().len(), 2, "{:?}", world.files());
 }
@@ -460,7 +462,7 @@ fn the_previous_version_stays_until_the_new_one_has_opened() {
     // Another window of the old version: it asks for the same, and it also tidies after starting.
     install(&world.updater()).unwrap();
     assert!(world.kept().exists());
-    world.updater().tidy();
+    world.updater().tidy().unwrap();
     assert!(world.kept().exists());
     open_new(&world);
     assert_eq!(world.files().len(), 2, "{:?}", world.files());
@@ -529,20 +531,50 @@ fn started_with_other_capitals_it_is_the_same_program() {
 }
 
 #[test]
-fn a_download_that_never_ends_is_given_up() {
+fn a_download_that_advances_but_never_ends_is_given_up() {
     let world = World::new();
     world.publish_package(Answer {
-        stop_at: Some(100),
+        trickles: true,
         ..Answer::ok(world.good_package("0.5.0"))
     });
     let source = Source {
-        patience: Duration::from_secs(1),
+        patience: Duration::from_secs(2),
         ..world.source()
     };
     let app = Some(world.installed("dbcraft"));
-    let err = install(&Updater::new(Version::new(0, 4, 0), app, source)).unwrap_err();
+    let updater = Updater::new(Version::new(0, 4, 0), app, source);
+    let (_keep, cancel) = watch::channel(false);
+    let mut advances = 0;
+    let version = NEW;
+    let result = block_on(async {
+        let install = updater.install(&version, cancel, |stage| {
+            advances += usize::from(matches!(stage, Stage::Downloading { done, .. } if done > 0));
+        });
+        tokio::time::timeout(Duration::from_secs(30), install).await
+    });
+    let err = result.expect("it goes on for ever").unwrap_err();
     assert!(matches!(err, UpdateError::Network(_)), "{err:?}");
+    assert!(advances > 5, "it was advancing: {advances}");
     assert_eq!(world.installed_versions(), ["0.4.0", "0.4.0"]);
     assert_eq!(world.files().len(), 2, "{:?}", world.files());
     assert_eq!(Source::github().patience, Duration::from_secs(3_600));
+}
+
+/// From a window of the first version that nobody has closed.
+#[test]
+fn the_note_says_which_version_it_keeps() {
+    let mut world = World::new();
+    install(&world.updater()).unwrap();
+    world.version = "0.6.0".to_string();
+    world.publish(&world.good_package("0.6.0"));
+    let (_keep, cancel) = watch::channel(false);
+    let version = Version::new(0, 6, 0);
+    block_on(world.updater().install(&version, cancel, |_| {})).unwrap();
+    let first_line = |old: &str| {
+        let note = world.kept().with_file_name(old).join("note");
+        let note = std::fs::read_to_string(note).unwrap();
+        note.lines().next().unwrap().to_string()
+    };
+    assert_eq!(first_line("old-1"), "0.4.0 -> 0.5.0");
+    assert_eq!(first_line("old-2"), "0.5.0 -> 0.6.0");
 }

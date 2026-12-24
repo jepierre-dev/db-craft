@@ -16,13 +16,15 @@ use semver::Version;
 use crate::signature::{digits, hex};
 
 const NAME: &str = "note";
+const UNKNOWN: &str = "unknown";
 const MAX_SIZE: u64 = 4 * 1024;
 
 pub(crate) type Sum = [u8; 32];
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Note {
-    pub from: Version,
+    /// The one that is kept here. `None` if it did not say which one it was.
+    pub from: Option<Version>,
     pub to: Version,
     pub programs: Vec<Replaced>,
 }
@@ -36,7 +38,9 @@ pub(crate) struct Replaced {
 
 impl Note {
     pub fn write(&self, folder: &Path) -> io::Result<()> {
-        let mut text = format!("{} -> {}\n", self.from, self.to);
+        let from = self.from.as_ref().map(Version::to_string);
+        let from = from.as_deref().unwrap_or(UNKNOWN);
+        let mut text = format!("{from} -> {}\n", self.to);
         for program in &self.programs {
             let (old, new) = (digits(&program.old), digits(&program.new));
             text += &format!("{old} {new} {}\n", program.name);
@@ -67,10 +71,14 @@ impl Note {
                 name: parts.next()?.to_string(),
             })
         });
+        let from = match from {
+            UNKNOWN => None,
+            from => Some(Version::parse(from).ok()?),
+        };
         let mut programs = programs.collect::<Option<Vec<_>>>()?;
         programs.retain(|program| known.contains(&program.name));
         Some(Self {
-            from: Version::parse(from).ok()?,
+            from,
             to: Version::parse(to).ok()?,
             programs,
         })
@@ -125,13 +133,17 @@ mod tests {
             old: [0xa1; 32],
             new: [0x0b; 32],
         };
-        let note = Note {
-            from: Version::new(0, 4, 0),
+        let known = ["dbcraft-mcp".to_string(), "dbcraft".to_string()];
+        let mut note = Note {
+            from: None,
             to: Version::new(0, 5, 0),
             programs: vec![program("dbcraft-mcp"), program("dbcraft")],
         };
         note.write(&dir.0).unwrap();
-        let known = ["dbcraft-mcp".to_string(), "dbcraft".to_string()];
+        assert_eq!(Note::read(&dir.0, &known).as_ref(), Some(&note));
+        Note::delete(&dir.0);
+        note.from = Some(Version::new(0, 4, 0));
+        note.write(&dir.0).unwrap();
         assert_eq!(Note::read(&dir.0, &known), Some(note));
         assert!(Note::read(&dir.0, &[]).unwrap().programs.is_empty());
 

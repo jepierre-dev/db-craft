@@ -52,6 +52,19 @@ impl Desk {
         self.let_startup_pass();
     }
 
+    /// Time with the notice painted, without waiting for it.
+    fn read_notice_for(&mut self, seconds: u64) {
+        let start = Instant::now();
+        for second in 0..=seconds {
+            let at = start + Duration::from_secs(second);
+            self.h.app.count_notice_as_read(at);
+        }
+    }
+
+    fn is_told(&self) -> bool {
+        self.setting("update_told").is_some()
+    }
+
     fn next_check(&self) -> Duration {
         let next = self.h.app.updating.as_ref().unwrap().next_check;
         next.saturating_duration_since(Instant::now())
@@ -438,6 +451,7 @@ fn the_first_time_it_says_so_before_asking_anything() {
     assert!(!desk.h.sees(NOTICE));
     desk.let_startup_pass();
     assert!(desk.h.sees(NOTICE) && desk.h.sees("dirección IP"));
+    assert!(desk.h.sees("Puedes cambiarlo en «Actualizaciones»."));
     assert!(!desk.h.app.dialog_open(), "nothing gets in the way");
     // Closed at once, nobody can say that it was read.
     desk.open_again();
@@ -445,8 +459,7 @@ fn the_first_time_it_says_so_before_asking_anything() {
     assert!(desk.h.sees(NOTICE));
 
     // Not answered, but in sight for a while: the next start goes ahead, and this one does not.
-    let long_ago = Instant::now().checked_sub(Duration::from_secs(31));
-    desk.h.app.updating.as_mut().unwrap().noticed = long_ago;
+    desk.read_notice_for(31);
     desk.let_startup_pass();
     desk.h.pause(0.1);
     assert!(desk.h.sees(NOTICE));
@@ -597,4 +610,147 @@ fn if_it_cannot_open_again_there_is_something_to_tell() {
     assert!(text.contains(program.to_str().unwrap()), "{text}");
     std::fs::remove_file(&program).unwrap();
     assert!(desk.h.app.start_again().is_some());
+}
+
+/// A frame while another program has the keyboard.
+fn frame_behind(h: &mut Harness) {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, h.screen)),
+        focused: false,
+        ..egui::RawInput::default()
+    };
+    let (app, ctx) = (&mut h.app, h.ctx.clone());
+    let mut frame = eframe::Frame::_new_kittest();
+    let _ = ctx.run(input, |ctx| eframe::App::update(app, ctx, &mut frame));
+}
+
+#[test]
+fn only_the_time_in_use_counts_as_reading_the_notice() {
+    let mut desk = Desk::first_time();
+    desk.let_startup_pass();
+    desk.read_notice_for(20);
+    // Behind another program.
+    frame_behind(&mut desk.h);
+    desk.read_notice_for(60);
+    assert!(!desk.is_told());
+    // Under a dialog.
+    desk.h.frame(Vec::new(), Modifiers::NONE);
+    desk.h.app.open_command_palette();
+    desk.h.frame(Vec::new(), Modifiers::NONE);
+    desk.read_notice_for(60);
+    assert!(!desk.is_told());
+    desk.h.key(Modifiers::NONE, Key::Escape);
+    assert!(!desk.h.app.dialog_open());
+    // Without any frame for a long time: the computer was asleep.
+    let now = Instant::now();
+    desk.h.app.count_notice_as_read(now);
+    let later = now + Duration::from_secs(3_600);
+    desk.h.app.count_notice_as_read(later);
+    assert!(!desk.is_told());
+    // It goes on from where it was.
+    desk.h.app.updates.notice = true;
+    frame_behind(&mut desk.h);
+    desk.h.frame(Vec::new(), Modifiers::NONE);
+    desk.read_notice_for(5);
+    assert!(!desk.is_told());
+    desk.read_notice_for(6);
+    assert_eq!(desk.setting("update_told").as_deref(), Some("seen"));
+    assert_eq!(desk.checks(), 0);
+}
+
+#[test]
+fn what_is_answered_in_one_window_counts_in_the_others() {
+    const NOTICE: &str = "DB Craft buscará versiones nuevas en GitHub";
+    for (first, automatic) in [("No buscar", false), ("De acuerdo", true)] {
+        // The other window finds out by itself, or because it is answered before that.
+        for finds_out in [true, false] {
+            let mut desk = Desk::first_time();
+            let mut other = Desk::window(&desk.data, desk.world.updater());
+            for h in [&mut desk.h, &mut other] {
+                h.app.updating.as_mut().unwrap().next_check = Instant::now();
+                h.frame(Vec::new(), Modifiers::NONE);
+                assert!(h.sees(NOTICE));
+            }
+            desk.h.click(first);
+            desk.h.pause(0.1);
+            desk.wait_for_answer();
+            if finds_out {
+                std::thread::sleep(Duration::from_millis(1_100));
+                assert!(!other.sees(NOTICE));
+            } else {
+                other.app.answer_update_notice(true);
+                assert!(!other.app.updates.notice);
+                assert_eq!(other.sees("ya se desactivó en otra ventana"), !automatic);
+            }
+            other.pause(0.1);
+            assert_eq!(other.app.updates.automatic, automatic);
+            assert_eq!(other.app.updates.step, UpdateStep::Idle);
+            assert_eq!(desk.checks(), usize::from(automatic));
+        }
+    }
+}
+
+/// Another window is writing in the local database.
+#[test]
+fn if_turning_it_off_cannot_be_saved_it_says_so() {
+    for is_first_time in [true, false] {
+        let mut desk = Desk::first_time();
+        if is_first_time {
+            desk.let_startup_pass();
+        } else {
+            desk.h.app.remember("update_told", "answered");
+            desk.open();
+        }
+        let button = if is_first_time {
+            "No buscar"
+        } else {
+            "Buscar una vez al día"
+        };
+        let other = rusqlite::Connection::open(desk.data.0.join("db.sqlite")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        desk.h.click(button);
+        other.execute_batch("ROLLBACK").unwrap();
+        assert!(desk
+            .h
+            .sees("No se pudo guardar si se buscan versiones nuevas"));
+        assert!(!desk.h.sees("No se buscarán versiones nuevas."));
+        assert!(desk.h.app.updates.automatic, "as it is saved");
+        if is_first_time {
+            // It neither asks nor takes it for read.
+            desk.read_notice_for(60);
+            assert!(desk.h.app.updates.notice && !desk.is_told());
+        }
+        assert_eq!(desk.checks(), 0);
+        desk.h.click(button);
+        assert_eq!(desk.setting("update_check").as_deref(), Some("false"));
+        assert!(!desk.h.app.updates.notice && !desk.h.app.updates.automatic);
+    }
+}
+
+#[test]
+fn a_damaged_copy_is_told_when_it_opens() {
+    let mut desk = Desk::new();
+    desk.look();
+    desk.wait_until(UpdateStep::Offer);
+    desk.h.click("Actualizar");
+    desk.wait_until(UpdateStep::Ready);
+    // As if the power had failed before replacing the app, and its disk were not to be trusted.
+    let server = desk.world.installed("dbcraft-mcp");
+    let app = desk.world.installed("dbcraft");
+    let kept = desk.world.kept();
+    std::fs::remove_file(&app).unwrap();
+    std::fs::rename(kept.join(app.file_name().unwrap()), &app).unwrap();
+    std::fs::remove_file(kept.join("done")).unwrap();
+    let copy = kept.join(server.file_name().unwrap());
+    std::fs::write(&copy, "damaged").unwrap();
+
+    desk.open_again();
+    desk.let_startup_pass();
+    let started = Instant::now();
+    while !desk.h.sees("está dañada. Descarga DB Craft") {
+        assert!(started.elapsed().as_secs() < 20);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.5.0"]);
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), "damaged");
 }

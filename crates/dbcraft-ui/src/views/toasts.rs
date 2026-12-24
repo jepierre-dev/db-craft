@@ -66,6 +66,9 @@ pub fn render_toasts(app: &mut DbCraftApp, ctx: &egui::Context) {
                 agrees = frame.show(ui, |ui| update_notice(ui, &p)).inner;
             }
         });
+    if has_notice {
+        app.count_notice_as_read(Instant::now());
+    }
     if let Some(agrees) = agrees {
         app.answer_update_notice(agrees);
     }
@@ -86,7 +89,8 @@ fn card(p: &Palette, border: egui::Color32) -> egui::Frame {
 fn update_notice(ui: &mut egui::Ui, p: &Palette) -> Option<bool> {
     ui.set_width(360.0);
     let text = "DB Craft buscará versiones nuevas en GitHub una vez al día. GitHub verá tu \
-                dirección IP, como cualquier web, y nada más sobre ti ni tus conexiones.";
+                dirección IP, como cualquier web, y nada más sobre ti ni tus conexiones. Puedes \
+                cambiarlo en «Actualizaciones».";
     ui.add(Label::new(RichText::new(text).color(p.text_primary)).wrap());
     ui.add_space(6.0);
     theme::button_row(ui, |ui| {

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-/// Unless it is `NotRestored`, the installed version is as it was. The texts are for the user.
+/// Unless it is `NotRestored` or `BadCopy`, the installed version is as it was. The texts are for the user.
 #[derive(Debug, Error)]
 pub enum UpdateError {
     #[error("No se pudo conectar con GitHub: {0}")]
@@ -51,6 +51,13 @@ pub enum UpdateError {
         .0.display()
     )]
     NotRestored(PathBuf),
+    /// The two programs may be of different versions.
+    #[error(
+        "Una actualización quedó a medias, y la copia de la versión anterior que hay en «{}» está \
+         dañada. Descarga DB Craft e instálalo a mano.",
+        .0.display()
+    )]
+    BadCopy(PathBuf),
     #[error("Actualización cancelada.")]
     Cancelled,
     #[error("Desde aquí no se puede instalar.")]

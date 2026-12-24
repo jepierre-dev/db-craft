@@ -388,10 +388,16 @@ impl DbCraftApp {
         self.remember("explorer_open", &self.explorer_open.to_string());
     }
 
-    /// Persists a preference. Failing to do so is not worth interrupting the user.
-    pub(crate) fn remember(&self, key: &str, value: &str) {
-        if let Some(Err(err)) = self.store.as_ref().map(|s| s.set_setting(key, value)) {
-            tracing::warn!("no se pudo guardar la preferencia '{key}': {err}");
+    /// Persists a preference, and says whether it could. For most of them, failing is not worth
+    /// interrupting the user.
+    pub(crate) fn remember(&self, key: &str, value: &str) -> bool {
+        match self.store.as_ref().map(|s| s.set_setting(key, value)) {
+            Some(Ok(())) => true,
+            Some(Err(err)) => {
+                tracing::warn!("no se pudo guardar la preferencia '{key}': {err}");
+                false
+            }
+            None => false,
         }
     }
 

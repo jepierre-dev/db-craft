@@ -1,5 +1,6 @@
 //! New versions of DB Craft: when to look for them, and what to do when there is one.
 
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,9 @@ pub(super) const AUTOMATIC: &str = "update_check";
 pub(super) const SKIPPED: &str = "update_skipped";
 /// The user knows that it looks for versions, and has been able to turn it off.
 const TOLD: &str = "update_told";
+/// Values of `TOLD`. With the second one, the notice is of no use in any window.
+const SEEN: &str = "seen";
+const ANSWERED: &str = "answered";
 /// Not before this, in seconds since 1970.
 const NEXT_CHECK: &str = "update_next_check";
 
@@ -29,6 +33,9 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(60 * 60);
 /// In sight and with the window in use, for the notice to count as read.
 const TIME_TO_READ: Duration = Duration::from_secs(30);
+/// How often that time is added up, and the most that counts between two frames: nobody knows what
+/// happened in a longer one.
+const READING_STEP: Duration = Duration::from_secs(1);
 /// Startup is for the user.
 const AFTER_START: Duration = Duration::from_secs(20);
 
@@ -43,10 +50,24 @@ pub(super) struct Updates {
     pub(super) next_check: Instant,
     /// Checks in a row that GitHub has refused.
     refusals: u32,
-    /// Since when the notice is in sight.
-    pub(super) noticed: Option<Instant>,
+    notice: Notice,
+    /// What went wrong when putting in order what the last update left.
+    tidying: Option<Receiver<UpdateError>>,
     /// Open the program again once this one has closed.
     restart: bool,
+}
+
+/// About the notice of the first time.
+#[derive(Default)]
+struct Notice {
+    /// For how long it has been in sight with the window in use.
+    read_for: Duration,
+    /// The last frame of that time, if it still goes on.
+    seen_at: Option<Instant>,
+    /// When the settings were last read, in case it was answered in another window.
+    asked_at: Option<Instant>,
+    /// Refused, but it could not be saved: it will not count as read.
+    refused: bool,
 }
 
 impl Updates {
@@ -59,7 +80,8 @@ impl Updates {
             tidy_at: Some(start),
             next_check: start,
             refusals: 0,
-            noticed: None,
+            notice: Notice::default(),
+            tidying: None,
             restart: false,
         }
     }
@@ -125,27 +147,44 @@ impl DbCraftApp {
         self.updates.step = UpdateStep::Checking;
     }
 
-    pub(crate) fn set_automatic_updates(&mut self, automatic: bool) {
-        self.updates.automatic = automatic;
-        self.remember(AUTOMATIC, &automatic.to_string());
-        self.close_update_notice();
-    }
-
-    /// The answer to the notice of the first time.
-    pub(crate) fn answer_update_notice(&mut self, agrees: bool) {
-        if agrees {
-            self.close_update_notice();
-        } else {
-            self.set_automatic_updates(false);
-            let text = "No se buscarán versiones nuevas. Puedes cambiarlo en «Actualizaciones», \
-                        abajo a la izquierda.";
-            self.messages.notify(Level::Info, text);
+    /// If it cannot be saved, nothing changes: the next start would not know.
+    pub(crate) fn set_automatic_updates(&mut self, automatic: bool) -> bool {
+        if !self.remember(AUTOMATIC, &automatic.to_string()) {
+            let text = "No se pudo guardar si se buscan versiones nuevas, así que sigue como \
+                        estaba. Vuelve a intentarlo.";
+            self.messages.notify(Level::Error, text);
+            return false;
         }
+        self.updates.automatic = automatic;
+        self.remember(TOLD, ANSWERED);
+        self.updates.notice = false;
+        true
     }
 
-    fn close_update_notice(&mut self) {
-        self.updates.notice = false;
-        self.remember(TOLD, "true");
+    /// The answer to the notice of the first time. It stays if the answer cannot be saved.
+    pub(crate) fn answer_update_notice(&mut self, agrees: bool) {
+        const WHERE: &str = "Puedes cambiarlo en «Actualizaciones», abajo a la izquierda.";
+        // Another window may have been answered first.
+        let is_known = self.read_update_settings();
+        if !agrees {
+            let is_saved = self.set_automatic_updates(false);
+            if let Some(updating) = &mut self.updating {
+                updating.notice.refused = !is_saved;
+            }
+            if is_saved {
+                let text = format!("No se buscarán versiones nuevas. {WHERE}");
+                self.messages.notify(Level::Info, text);
+            }
+        } else if !is_known || !self.remember(TOLD, ANSWERED) {
+            let text = "No se pudo guardar la respuesta. Vuelve a intentarlo.";
+            self.messages.notify(Level::Error, text);
+        } else {
+            self.updates.notice = false;
+            if !self.updates.automatic {
+                let text = format!("La búsqueda ya se desactivó en otra ventana. {WHERE}");
+                self.messages.notify(Level::Info, text);
+            }
+        }
     }
 
     pub(crate) fn skip_update(&mut self) {
@@ -248,7 +287,21 @@ impl DbCraftApp {
                 self.show_end_without_answer();
             }
         }
+        self.tell_what_could_not_be_tidied();
         self.do_what_is_due(Instant::now());
+    }
+
+    fn tell_what_could_not_be_tidied(&mut self) {
+        let problems = self.updating.as_ref().and_then(|u| u.tidying.as_ref());
+        let Some(err) = problems.and_then(|problems| problems.try_recv().ok()) else {
+            return;
+        };
+        match err {
+            UpdateError::BadCopy(_) | UpdateError::NotRestored(_) => {
+                self.messages.notify(Level::Error, err.to_string());
+            }
+            err => tracing::warn!("no se pudo ordenar la carpeta de actualizaciones: {err}"),
+        }
     }
 
     fn show_end_without_answer(&mut self) {
@@ -274,7 +327,15 @@ impl DbCraftApp {
             Some(at) if at <= now => {
                 updating.tidy_at = None;
                 let updater = Arc::clone(&updating.updater);
-                std::thread::spawn(move || updater.tidy());
+                let (tx, problems) = channel();
+                updating.tidying = Some(problems);
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    if let Err(err) = updater.tidy() {
+                        let _ = tx.send(err);
+                        ctx.request_repaint();
+                    }
+                });
             }
             Some(at) => self.ctx.request_repaint_after(at - now),
             None => {}
@@ -308,7 +369,6 @@ impl DbCraftApp {
         }
         if !self.is_told() {
             self.updates.notice = true;
-            self.attend_notice(now);
             return;
         }
         // Another window, or this one yesterday, may have done it.
@@ -327,25 +387,51 @@ impl DbCraftApp {
         }
     }
 
-    fn is_told(&self) -> bool {
-        let told = self.store.as_ref().map(|s| s.get_setting(TOLD));
-        told.is_some_and(|told| matches!(told, Ok(Some(_))))
+    fn told(&self) -> Option<String> {
+        self.store.as_ref()?.get_setting(TOLD).ok()?
     }
 
-    /// It stays until it is answered, and meanwhile nothing is asked. Once there has been time to
-    /// read it, the next start goes ahead.
+    fn is_told(&self) -> bool {
+        self.told().is_some()
+    }
+
+    /// It stays until it is answered, here or in another window, and meanwhile nothing is asked.
     fn attend_notice(&mut self, now: Instant) {
         let Some(updating) = &mut self.updating else {
             return;
         };
-        if !self.ctx.input(|i| i.focused) {
+        let asked_at = &mut updating.notice.asked_at;
+        if asked_at.is_some_and(|at| now.saturating_duration_since(at) < READING_STEP) {
             return;
         }
-        let left = TIME_TO_READ.saturating_sub(now - *updating.noticed.get_or_insert(now));
-        if !left.is_zero() {
-            self.ctx.request_repaint_after(left);
+        *asked_at = Some(now);
+        if self.told().as_deref() == Some(ANSWERED) && self.read_update_settings() {
+            self.updates.notice = false;
+        }
+    }
+
+    /// To be called each time the notice is painted, and only then: whatever hides it also stops
+    /// this clock. Once there has been time to read it, the next start goes ahead.
+    pub(crate) fn count_notice_as_read(&mut self, now: Instant) {
+        let is_in_use = self.ctx.input(|i| i.focused) && !self.dialog_open();
+        let Some(updating) = &mut self.updating else {
+            return;
+        };
+        let notice = &mut updating.notice;
+        if !is_in_use || notice.refused {
+            notice.seen_at = None;
+            return;
+        }
+        if notice.read_for >= TIME_TO_READ {
+            return;
+        }
+        if let Some(last) = notice.seen_at.replace(now) {
+            notice.read_for += now.saturating_duration_since(last).min(READING_STEP);
+        }
+        if notice.read_for < TIME_TO_READ {
+            self.ctx.request_repaint_after(READING_STEP);
         } else if !self.is_told() {
-            self.remember(TOLD, "true");
+            self.remember(TOLD, SEEN);
         }
     }
 
@@ -414,7 +500,7 @@ impl DbCraftApp {
             }
             UpdateEvent::Finished(Err(err)) => {
                 let unchanged = match err {
-                    UpdateError::NotRestored(_) => "",
+                    UpdateError::NotRestored(_) | UpdateError::BadCopy(_) => "",
                     _ => " La versión instalada no ha cambiado.",
                 };
                 let text = format!("No se pudo actualizar. {err}{unchanged}");

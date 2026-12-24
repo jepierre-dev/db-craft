@@ -28,6 +28,8 @@ pub struct Answer {
     pub cut_at: Option<usize>,
     /// Stops sending after this many bytes, without hanging up.
     pub stop_at: Option<usize>,
+    /// Sends a few bytes at a time, for ever as far as anybody can wait.
+    pub trickles: bool,
 }
 
 impl Answer {
@@ -155,7 +157,12 @@ async fn attend(
         .cut_at
         .or(answer.stop_at)
         .unwrap_or(answer.body.len());
-    for piece in answer.body[..end].chunks(10_000) {
+    let size = if answer.trickles { 10 } else { 10_000 };
+    for piece in answer.body[..end].chunks(size) {
+        if answer.trickles {
+            stream.flush().await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         if answer.chunked {
             let size = format!("{:x}\r\n", piece.len());
             stream.write_all(size.as_bytes()).await?;
