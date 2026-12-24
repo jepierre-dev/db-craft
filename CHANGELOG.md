@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24
+
+### Added
+- The "Agentes de IA" panel also connects Antigravity and Gemini CLI. Antigravity, Antigravity IDE and their terminal program share one file, so they are one entry. An old Antigravity that uses another file is not changed: the app asks you to update it. Gemini CLI has only been checked against its documentation and source code.
+- The activity of the agents shows the name of the application for Antigravity and Gemini CLI, which introduce themselves with a technical one.
+
 ## [0.3.1] - 2026-12-24
 
 ### Security

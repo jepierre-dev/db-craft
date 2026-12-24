@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::app::DbCraftApp;
 use crate::runtime::agents::{AgentEvent, AgentRequest, AgentsWorker, FindApps};
-use crate::state::agents::{AccessFilter, AgentsTab, AppChange, AppNote, AppProposal};
+use crate::state::agents::{app_hint, AccessFilter, AgentsTab, AppChange, AppNote, AppProposal};
 use crate::state::{Confirmation, ConfirmedAction, Level};
 
 impl DbCraftApp {
@@ -90,13 +90,19 @@ impl DbCraftApp {
 
     fn applied_text(&self, kind: ClientKind, change: AppChange) -> String {
         let name = kind.label();
+        let (s, n) = match kind {
+            ClientKind::Antigravity => ("s", "n"),
+            _ => ("", ""),
+        };
         match change {
-            AppChange::Disconnect => format!("{name} desconectada. Reiníciala para que lo note."),
+            AppChange::Disconnect => {
+                format!("{name} desconectada{s}. Reiníciala{s} para que lo note{n}.")
+            }
             _ if self.agents.is_enabled() => {
-                format!("{name} conectada. Reiníciala para que lo note.")
+                format!("{name} conectada{s}. Reiníciala{s} para que lo note{n}.")
             }
             _ => format!(
-                "{name} conectada, pero el acceso de agentes está apagado. Enciéndelo en «Acceso» \
+                "{name} conectada{s}, pero el acceso de agentes está apagado. Enciéndelo en «Acceso» \
                  y reinicia {name}."
             ),
         }
@@ -223,8 +229,8 @@ fn ask_about(proposal: AppProposal) -> Confirmation {
             format!("¿Actualizar DB Craft en {name}?"),
             "Actualizar",
             format!(
-                "Se actualizará la entrada de DB Craft de este archivo, y se conserva lo que \
-                 hayas añadido tú en ella. {copy}"
+                "Se actualizará la entrada de DB Craft de este archivo. Se conserva lo que hayas \
+                 añadido tú en ella, salvo otra forma de iniciar el servidor. {copy}"
             ),
         ),
         AppChange::Disconnect => (
@@ -233,7 +239,8 @@ fn ask_about(proposal: AppProposal) -> Confirmation {
             format!("Se quitará la entrada «dbcraft» de este archivo. {copy}"),
         ),
     };
-    let reasons = vec![text, proposal.path.display().to_string()];
+    let mut reasons = vec![text, proposal.path.display().to_string()];
+    reasons.extend(app_hint(proposal.kind).map(str::to_string));
     Confirmation {
         title,
         reasons,
