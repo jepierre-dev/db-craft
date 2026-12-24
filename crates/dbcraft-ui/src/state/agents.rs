@@ -189,7 +189,10 @@ pub fn call_label(entry: &AgentActivityEntry) -> &str {
         return tool_label(&entry.tool);
     }
     match entry.sql.as_deref() {
-        Some(sql) if tries_to_write(sql) => "Intentó escribir",
+        // The entry does not say the engine.
+        Some(sql) if EngineKind::all().iter().any(|e| tries_to_write(sql, *e)) => {
+            "Intentó escribir"
+        }
         _ => "Intentó algo no permitido",
     }
 }

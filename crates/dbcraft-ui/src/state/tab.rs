@@ -261,9 +261,9 @@ impl QueryTab {
         reasons
     }
 
-    pub fn statements_to_run(&self, scope: RunScope) -> Vec<String> {
+    pub fn statements_to_run(&self, scope: RunScope, engine: EngineKind) -> Vec<String> {
         let owned = |sql: &str| {
-            split_statements(sql)
+            split_statements(sql, engine)
                 .iter()
                 .map(|s| s.sql.to_string())
                 .collect::<Vec<_>>()
@@ -275,7 +275,7 @@ impl QueryTab {
                 if !selected.is_empty() {
                     return selected;
                 }
-                statement_at_offset(&self.sql, self.valid_cursor())
+                statement_at_offset(&self.sql, self.valid_cursor(), engine)
                     .map(|s| s.sql.to_string())
                     .into_iter()
                     .collect()
@@ -284,8 +284,8 @@ impl QueryTab {
     }
 
     /// Byte range of the statement `Ctrl+Enter` would run.
-    pub fn current_statement(&self) -> Option<Range<usize>> {
-        statement_at_offset(&self.sql, self.valid_cursor()).map(|s| s.start..s.end)
+    pub fn current_statement(&self, engine: EngineKind) -> Option<Range<usize>> {
+        statement_at_offset(&self.sql, self.valid_cursor(), engine).map(|s| s.start..s.end)
     }
 
     pub fn insert_at_cursor(&mut self, snippet: &str) {
@@ -360,13 +360,19 @@ mod tests {
     fn runs_the_statement_under_the_cursor_not_the_last_one() {
         let mut t = tab("SELECT 1;\nDELETE FROM users;");
         t.cursor = 3;
-        assert_eq!(t.statements_to_run(RunScope::Current), ["SELECT 1"]);
+        assert_eq!(
+            t.statements_to_run(RunScope::Current, EngineKind::Sqlite),
+            ["SELECT 1"]
+        );
         t.cursor = 15;
         assert_eq!(
-            t.statements_to_run(RunScope::Current),
+            t.statements_to_run(RunScope::Current, EngineKind::Sqlite),
             ["DELETE FROM users"]
         );
-        assert_eq!(t.statements_to_run(RunScope::All).len(), 2);
+        assert_eq!(
+            t.statements_to_run(RunScope::All, EngineKind::Sqlite).len(),
+            2
+        );
     }
 
     #[test]
@@ -374,7 +380,7 @@ mod tests {
         let mut t = tab("SELECT 1;\nSELECT 2;\nSELECT 3;");
         t.selection = 0..19;
         assert_eq!(
-            t.statements_to_run(RunScope::Current),
+            t.statements_to_run(RunScope::Current, EngineKind::Sqlite),
             ["SELECT 1", "SELECT 2"]
         );
     }
@@ -386,7 +392,9 @@ mod tests {
         t.insert_at_cursor("x");
         assert_eq!(t.sql, "xñ");
         t.cursor = 900;
-        assert!(!t.statements_to_run(RunScope::Current).is_empty());
+        assert!(!t
+            .statements_to_run(RunScope::Current, EngineKind::Sqlite)
+            .is_empty());
     }
 
     #[test]

@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{ConnectionConfig, DbValue, DriverRegistry, ExecutionOutcome, RowPool};
+use dbcraft_core::{
+    ConnectionConfig, DbValue, DriverRegistry, EngineKind, ExecutionOutcome, RowPool,
+};
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
 use dbcraft_storage::{AppStore, MemorySecretStore};
@@ -231,6 +233,26 @@ fn searching_selects_and_replacing_all_is_one_undo_step() {
     assert_eq!(h.sql(), "x dos x");
     h.key(Modifiers::COMMAND, Key::Z);
     assert_eq!(h.sql(), "uno dos uno");
+}
+
+#[test]
+fn what_the_engine_does_not_take_for_a_comment_is_asked_about() {
+    let mut h = Harness::in_memory();
+    h.connect();
+    for sql in [
+        "WITH x AS (SELECT 1) /* /* */ DELETE FROM t -- */",
+        "WITH [a'b] AS (SELECT 1) DELETE FROM t --'",
+        "SELECT 1 /* /* */; DROP TABLE t -- */",
+    ] {
+        h.write(sql);
+        h.app.run_active_tab(RunScope::All);
+        assert!(h.app.confirmation.take().is_some(), "{sql}");
+        assert!(!h.app.tabs[0].is_running());
+    }
+    // For SQLite a carriage return does not end the comment.
+    h.write("SELECT 1 -- a\r; DROP TABLE t");
+    h.app.run_active_tab(RunScope::All);
+    assert!(h.app.confirmation.is_none());
 }
 
 #[test]
@@ -474,7 +496,7 @@ fn frame_times_with_long_scripts() {
             let _ = highlight_sql(&tab.sql, font, &palette, 1_000.0);
             highlight.push(start.elapsed());
             let start = Instant::now();
-            let _ = tab.current_statement();
+            let _ = tab.current_statement(EngineKind::Sqlite);
             statement.push(start.elapsed());
         }
         println!(

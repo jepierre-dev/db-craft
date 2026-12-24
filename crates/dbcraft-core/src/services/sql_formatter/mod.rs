@@ -7,13 +7,14 @@ mod pieces;
 
 use std::ops::Range;
 
+use crate::domain::EngineKind;
 use crate::services::sql_splitter::split_statements;
 use layout::layout_statement;
 use pieces::{scan, Piece, PieceKind};
 
 /// Formats a whole script. `None` means that it could not be done without risk.
-pub fn format_sql(sql: &str) -> Option<String> {
-    let pieces = scan(sql)?;
+pub fn format_sql(sql: &str, engine: EngineKind) -> Option<String> {
+    let pieces = scan(sql, engine)?;
     let mut out = String::with_capacity(sql.len() + sql.len() / 4);
 
     for statement in pieces.split_inclusive(|p| p.is_symbol(";")) {
@@ -31,19 +32,23 @@ pub fn format_sql(sql: &str) -> Option<String> {
     if sql[end..].contains('\n') {
         out.push('\n');
     }
-    same_code(sql, &out).then_some(out)
+    same_code(sql, &out, engine).then_some(out)
 }
 
 /// Formats the statements that `range` touches, and returns the bytes to replace with the result.
-pub fn format_statements_in(sql: &str, range: Range<usize>) -> Option<(Range<usize>, String)> {
-    let statements = split_statements(sql);
+pub fn format_statements_in(
+    sql: &str,
+    range: Range<usize>,
+    engine: EngineKind,
+) -> Option<(Range<usize>, String)> {
+    let statements = split_statements(sql, engine);
     let touched = || {
         statements
             .iter()
             .filter(|s| s.start < range.end && range.start < s.end)
     };
     let whole = touched().next()?.start..touched().next_back()?.end;
-    let formatted = format_sql(&sql[whole.clone()])?;
+    let formatted = format_sql(&sql[whole.clone()], engine)?;
     Some((whole, formatted))
 }
 
@@ -61,8 +66,8 @@ fn is_query(statement: &[Piece<'_>]) -> bool {
 }
 
 /// The same tokens and comments, glued or apart just as they were.
-fn same_code(before: &str, after: &str) -> bool {
-    let (Some(a), Some(b)) = (scan(before), scan(after)) else {
+fn same_code(before: &str, after: &str, engine: EngineKind) -> bool {
+    let (Some(a), Some(b)) = (scan(before, engine), scan(after, engine)) else {
         return false;
     };
     let same_text = |x: &Piece<'_>, y: &Piece<'_>| {

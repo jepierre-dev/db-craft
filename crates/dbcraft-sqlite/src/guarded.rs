@@ -80,7 +80,9 @@ impl GuardedSession for GuardedSqlite {
     }
 
     async fn read(self: Box<Self>, request: GuardedRequest) -> Result<GuardedRows, DbError> {
-        let read = move || run(*self, &request).map_err(|e| e.or_blocked_write(&request.sql));
+        let read = move || {
+            run(*self, &request).map_err(|e| e.or_blocked_write(&request.sql, EngineKind::Sqlite))
+        };
         tokio::task::spawn_blocking(read)
             .await
             .map_err(|e| DbError::Internal(e.to_string()))?

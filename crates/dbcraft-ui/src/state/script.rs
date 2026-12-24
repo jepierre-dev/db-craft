@@ -1,6 +1,6 @@
 //! What became of the statements that a script had already run when one of them fails.
 
-use dbcraft_core::{leading_keywords, tokenize, DbError, TokenKind, TxState};
+use dbcraft_core::{leading_keywords, tokenize_for, DbError, EngineKind, TokenKind, TxState};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fate {
@@ -49,8 +49,8 @@ impl Script {
     }
 
     /// Notes a statement that went well and the state it left.
-    pub fn done(&mut self, sql: &str, after: TxState) {
-        let words = leading_keywords(sql);
+    pub fn done(&mut self, sql: &str, engine: EngineKind, after: TxState) {
+        let words = leading_keywords(sql, engine);
         let has = |word: &str| words.iter().any(|w| w == word);
         let first = words.first().map(String::as_str);
         let last = self.fates.len();
@@ -73,13 +73,13 @@ impl Script {
             self.savepoints.clear();
             self.opened = last + 1;
         } else if first == Some("SAVEPOINT") {
-            self.savepoints.push((last_name(sql), last + 1));
+            self.savepoints.push((last_name(sql, engine), last + 1));
         } else if first == Some("RELEASE") {
-            if let Some(found) = self.find_savepoint(sql) {
+            if let Some(found) = self.find_savepoint(sql, engine) {
                 self.savepoints.truncate(found);
             }
         } else if rolls_back {
-            let found = self.find_savepoint(sql);
+            let found = self.find_savepoint(sql, engine);
             // One that is not here was set before the script.
             let from = found.map_or(self.opened, |found| self.savepoints[found].1);
             self.settle(from, Fate::Undone);
@@ -119,8 +119,8 @@ impl Script {
         settle(&mut self.fates[from..], fate);
     }
 
-    fn find_savepoint(&self, sql: &str) -> Option<usize> {
-        let name = last_name(sql);
+    fn find_savepoint(&self, sql: &str, engine: EngineKind) -> Option<usize> {
+        let name = last_name(sql, engine);
         self.savepoints.iter().rposition(|(n, _)| *n == name)
     }
 }
@@ -132,11 +132,11 @@ fn settle(fates: &mut [Fate], fate: Fate) {
 }
 
 /// The name that ends the statement, as the engines compare it.
-fn last_name(sql: &str) -> String {
-    let tokens = tokenize(sql);
+fn last_name(sql: &str, engine: EngineKind) -> String {
+    let tokens = tokenize_for(sql, engine);
     let name = tokens.iter().rev().find(|t| t.kind != TokenKind::Symbol);
     name.map_or_else(String::new, |t| match t.kind {
-        TokenKind::QuotedIdent => t.text(sql).trim_matches('"').to_string(),
+        TokenKind::QuotedIdent => t.text(sql).trim_matches(['"', '`', '[', ']']).to_string(),
         _ => t.text(sql).to_lowercase(),
     })
 }
@@ -165,7 +165,7 @@ mod tests {
     fn told(start: TxState, steps: &[(&str, TxState)], error: DbError, after: TxState) -> String {
         let mut script = Script::start(start);
         for (sql, state) in steps {
-            script.done(sql, *state);
+            script.done(sql, EngineKind::Postgres, *state);
         }
         let text = script.failed(steps.len() + 1, &error, after);
         let lines: Vec<&str> = text.lines().collect();
@@ -209,7 +209,7 @@ mod tests {
             let mut script = Script::start(InTransaction);
             steps
                 .iter()
-                .for_each(|(sql, state)| script.done(sql, *state));
+                .for_each(|(sql, state)| script.done(sql, EngineKind::Postgres, *state));
             let text = script.failed(3, &error, after);
             assert_eq!(text.lines().nth(1), Some(expected));
         }

@@ -7,9 +7,9 @@ use dbcraft_core::domain::schema::{
 };
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
-    escapes_read_only, leading_keywords, tokenize, CancelHandle, ColumnMeta, DatabaseSession,
-    DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage,
-    RowStoreBuilder, ServerInfo, TableDetails, TxState,
+    escapes_read_only, leading_keywords, tokenize_for, CancelHandle, ColumnMeta, DatabaseSession,
+    DbError, EngineKind, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet,
+    RowPage, RowStoreBuilder, ServerInfo, TableDetails, TxState,
 };
 use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
@@ -219,7 +219,7 @@ fn column_metadata(stmt: &Statement) -> Vec<ColumnMeta> {
 
 /// Whether `sql` asks to save the transaction and close it, even if it is rejected.
 fn ends_transaction(sql: &str) -> bool {
-    let words = leading_keywords(sql);
+    let words = leading_keywords(sql, EngineKind::Postgres);
     let first = words.first().map(String::as_str);
     matches!(first, Some("COMMIT" | "END" | "PREPARE"))
 }
@@ -233,7 +233,7 @@ fn next_tx_state(current: TxState, sql: &str, succeeded: bool) -> TxState {
             _ => TxState::FailedTransaction,
         };
     }
-    let words = leading_keywords(sql);
+    let words = leading_keywords(sql, EngineKind::Postgres);
     let has = |w: &str| words.iter().any(|x| x == w);
     let chains = has("CHAIN") && !has("NO");
     match words.first().map(String::as_str) {
@@ -248,7 +248,7 @@ fn next_tx_state(current: TxState, sql: &str, succeeded: bool) -> TxState {
 
 /// Whether what `sql` does, or the transaction it ends, is saved as soon as it finishes.
 fn saves_when_it_ends(current: TxState, sql: &str) -> bool {
-    let words = leading_keywords(sql);
+    let words = leading_keywords(sql, EngineKind::Postgres);
     let second = words.get(1).map(String::as_str);
     match (current, words.first().map(String::as_str)) {
         (TxState::Idle, Some("COMMIT" | "END" | "ROLLBACK" | "ABORT")) => {
@@ -262,7 +262,7 @@ fn saves_when_it_ends(current: TxState, sql: &str) -> bool {
             ),
         ) => false,
         // With `ANALYZE` it runs what it explains, unless told otherwise.
-        (TxState::Idle, Some("EXPLAIN")) => tokenize(sql)
+        (TxState::Idle, Some("EXPLAIN")) => tokenize_for(sql, EngineKind::Postgres)
             .iter()
             .any(|t| t.is_word(sql, "ANALYZE") || t.is_word(sql, "ANALYSE")),
         (TxState::Idle, _) => true,

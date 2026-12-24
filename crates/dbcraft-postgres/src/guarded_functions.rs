@@ -1,4 +1,5 @@
-use dbcraft_core::services::sql_lexer::{tokenize, TokenKind};
+use dbcraft_core::services::sql_lexer::{tokenize_for, TokenKind};
+use dbcraft_core::EngineKind;
 
 /// Functions whose effects a read-only transaction does not stop, or that run SQL received as
 /// text. Entries ending in `*` cover every function that starts that way.
@@ -55,7 +56,7 @@ const FORBIDDEN: &[&str] = &[
 /// wraps one of these goes unnoticed. The engine is what prevents writing in this database; for
 /// the rest there is nothing like a role without permissions.
 pub(crate) fn forbidden_call(sql: &str) -> Option<String> {
-    let tokens = tokenize(sql);
+    let tokens = tokenize_for(sql, EngineKind::Postgres);
     for (index, token) in tokens.iter().enumerate() {
         let text = token.text(sql);
         let name = match token.kind {
@@ -100,6 +101,8 @@ mod tests {
             "SELECT * FROM public.DBLINK_EXEC ('x')",
             "SELECT \"set_config\"('role', 'none', true)",
             "SELECT pg_catalog . pg_terminate_backend /* x */ (1)",
+            "SELECT 1 -- x\r, pg_terminate_backend(1)",
+            "SELECT E'a'\n'\\'', pg_terminate_backend(1) --'",
             "SELECT query_to_xml('select 1', true, true, '')",
             "SELECT U&\"\\0064blink\"('x')",
             "SELECT u&\"d\\0062link\"('x')",

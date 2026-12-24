@@ -86,7 +86,7 @@ pub fn set_default(model: &mut SchemaModel, column: &ObjectId, default: Option<&
     }
     refuse_generated(column)?;
     if let Some(text) = default {
-        check_fragment(text, "El valor por defecto")?;
+        check_fragment(text, "El valor por defecto", model.engine)?;
         if column.identity.is_some() {
             return Err(EditError::refused(format!(
                 "«{}» se numera sola: no puede tener otro valor por defecto.",

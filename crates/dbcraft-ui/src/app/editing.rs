@@ -134,7 +134,8 @@ impl DbCraftApp {
         } else {
             tab.valid_selection()
         };
-        let Some((range, text)) = format_statements_in(&tab.sql, range) else {
+        let Some((range, text)) = format_statements_in(&tab.sql, range, self.active_engine())
+        else {
             self.messages.notify(
                 Level::Warning,
                 "No se formateó: hay texto que no se puede interpretar sin riesgo, por ejemplo \
