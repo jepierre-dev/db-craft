@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dbcraft_core::{ConnectionConfig, WriteTarget};
+use dbcraft_core::{AgentAccess, ConnectionConfig};
 use dbcraft_storage::{
     AppStore, MemorySecretStore, ProposalAnswer, ProposalContent, ProposalStatus, SentProposal,
 };
@@ -34,7 +34,9 @@ impl World {
         config.color_tag = Some("dev".to_string());
         store.save_connection(&config).unwrap();
         store.set_agents_enabled(true).unwrap();
-        assert!(store.allow_agent_writes(&WriteTarget::of(&config)).unwrap());
+        store
+            .set_agent_access(config.id, AgentAccess::Write)
+            .unwrap();
         let mut window = Harness::new(open());
         window.app = window.app.with_agent_writes();
         Self {

@@ -27,8 +27,10 @@ user decided is in [section 11](#11-decisions-of-the-user).
   connection were changed meanwhile.
 - Whatever lowers a level is one `UPDATE` with the levels above it in its `WHERE`
   (`lower_agent_access`), so it can never raise one that another window has just taken away. A choice in
-  the panel says which level was on screen (`change_agent_access`): raising it needs that one to be the
-  stored one still, and lowering it always works.
+  the panel says which connection and level were on screen (`change_agent_access`), and so do the answers
+  to the questions about writing and about reading production. Raising needs both to be the stored ones
+  still, compared in one Immediate transaction (`grant_as_shown`): if not, nothing is given and the user
+  is told why. Lowering always works.
 - `effective()` never returns `Write` in production. There, `Write` counts as an unconfirmed `Read`,
   which is «Solo esquema». No confirmation can raise it.
 - `Write` is lowered to `read` on disk when the engine, host, port, database, URL, user, TLS, SSH or
@@ -314,7 +316,7 @@ Un agente quiere cambiar datos
   can order on a button does not approve: with a screen reader, the way is Tab and Space.
 - Page Up, Page Down, Home and End move the text: the mouse is not needed to get to the end.
 - The connection and the time left are always in sight. If the window is so small, or the zoom so big,
-  that the dialog does not fit, it says so and cannot be approved.
+  that the dialog does not fit, it says so at the top and cannot be approved. All of it can be scrolled.
 - What the agent wrote, and the warnings, scroll with the SQL, because they can be long. The client and
   the reason go in a block with a background and a bar of its own, so a reason that breaks its lines to
   look like «Base …» stays inside. 300 characters of each are shown, and how many are missing.
@@ -339,8 +341,10 @@ interruption: while the text slides, each one is there for an instant. It does n
 moves: End leaves the middle unseen, and so does dragging the bar.
 
 - Whatever is painted over the dialog hides the rows below it. Notifications are not painted while it is
-  open: they wait, and their time does not pass.
-- With the window behind another program nothing is seen.
+  open: they wait, and their time does not pass. Then the last four are shown, and how many more are in
+  «Mensajes».
+- While another program has the keyboard nothing is seen. DB Craft cannot know which part of its own
+  window is covered by another one or out of the monitor: that part counts as seen.
 - It starts from nothing if the size of the window, the zoom, the width of the text or the theme change,
   and also when the dialog is put off and opened again.
 - The rows are measured when that changes, and not in each frame. A frame only touches what is on screen.

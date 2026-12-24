@@ -282,6 +282,31 @@ fn proposing_changes_needs_its_own_yes() {
     assert!(!panel.sees("También podrán consultar sus filas"));
 }
 
+/// The answer arrives when another window has already taken the permission away.
+#[test]
+fn an_open_question_gives_nothing_back() {
+    for (tag, option, accept) in [
+        ("prod", "Lectura", "Permitir la lectura"),
+        ("dev", "Escritura", "Permitir proponer cambios"),
+    ] {
+        let config = connection("ventas", tag);
+        let mut panel = Panel::open(&[&config]);
+        let schema = AgentAccess::Schema;
+        panel.store.set_agent_access(config.id, schema).unwrap();
+        panel.wait_for_grant(config.id, schema);
+        panel.click(option);
+        let none = AgentAccess::None;
+        panel.store.set_agent_access(config.id, none).unwrap();
+        panel.click(accept);
+        let notice = "El permiso de esta conexión cambió mientras tanto";
+        panel.h.wait_for("aviso", |app| {
+            let mut messages = app.messages.entries().iter();
+            messages.any(|m| m.text.starts_with(notice))
+        });
+        assert_eq!(panel.grant(config.id), AgentGrant::default(), "{tag}");
+    }
+}
+
 #[test]
 fn where_changes_cannot_be_proposed_it_says_why() {
     let mut read_only = connection("ventas", "dev");

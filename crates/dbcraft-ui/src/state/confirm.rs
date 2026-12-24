@@ -26,12 +26,16 @@ pub enum ConfirmedAction {
     ClearHistory,
     /// Lets agents read rows of a production connection. Declining leaves what it had.
     AllowAgentRead {
-        id: Uuid,
+        shown: Box<WriteTarget>,
+        level_shown: AgentAccess,
         /// What agents can do with it now.
         current: AgentAccess,
     },
     /// Lets agents propose changes in the connection that was shown, and in no other.
-    AllowAgentWrite(Box<WriteTarget>),
+    AllowAgentWrite {
+        shown: Box<WriteTarget>,
+        level_shown: AgentAccess,
+    },
     ClearAgentActivity,
     /// Writes in the file of an application the change that was shown.
     ChangeAgentApp {

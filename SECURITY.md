@@ -36,7 +36,7 @@ The project is maintained by volunteers and does not guarantee response times. T
   - The app does not show what triggers, rules, functions and views do because of the SQL. The rows that they change, and the ones that change in cascade, count for the limit of rows. `TRUNCATE` and `DROP` have no limit. In PostgreSQL, a trigger that writes in another server is not undone there.
   - Production connections never accept proposals, but only if they are marked as production.
   - When an approved change fails, the agent reads the message of the database engine, which can contain values of your rows.
-  - If you go back to 0.3, agents have no access to the connections with "Escritura". It is not deleted: with 0.4.0 again, they can propose changes again, unless you chose another level or changed the connection meanwhile.
+  - If you go back to 0.3.x, agents have no access to the connections with "Escritura". It is not deleted: with 0.4.0 again, they can propose changes again, unless you chose another level or changed the connection meanwhile.
   - The proposal waits in the local database encrypted with a key that only the open app has. The history of activity keeps its SQL readable, with recognized passwords redacted.
   - Details: [docs/MCP.md](./docs/MCP.md#de-qué-protege-la-aprobación).
 - The activity of agents is stored unencrypted in the local application database, with the SQL they sent and its recognized passwords redacted, but never the data returned.

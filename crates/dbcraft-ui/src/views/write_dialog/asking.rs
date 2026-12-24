@@ -20,13 +20,24 @@ const MARGIN: f32 = 70.0;
 /// With less than this for the SQL, the dialog does not fit and its edges are out of the window.
 const MIN_ROOM: f32 = 60.0;
 
-/// The question, or the same without anything to approve when it is too late.
+/// The question, in a window where its top is always in sight: what does not fit is scrolled.
 pub fn render(
     dialog: &mut WriteDialog,
     ui: &mut Ui,
     p: &Palette,
     moment: Moment,
 ) -> Option<Choice> {
+    let height = ui.ctx().screen_rect().height() - MARGIN + 20.0;
+    ScrollArea::vertical()
+        .id_salt("whole_question")
+        .max_height(height)
+        .min_scrolled_height(height)
+        .show(ui, |ui| question(dialog, ui, p, moment))
+        .inner
+}
+
+/// The question, or the same without anything to approve when it is too late.
+fn question(dialog: &mut WriteDialog, ui: &mut Ui, p: &Palette, moment: Moment) -> Option<Choice> {
     let WriteDialog {
         stage,
         reading,
@@ -46,6 +57,17 @@ pub fn render(
         Box::new(ui.fonts(|f| ShownProposal::new(proposal, |c| f.has_glyph(&font(), c))))
     });
 
+    // Measured in the last frame. Its own height does not count, or it would never go away.
+    let warning = ui.id().with("does_not_fit");
+    let is_warned = ui.data(|d| d.get_temp(warning)).unwrap_or(false);
+    let warning_height = is_warned.then(|| {
+        let text = "No cabe todo: agranda la ventana o reduce el zoom para poder aprobar.";
+        let banner = ui.scope(|ui| {
+            theme::status_banner(ui, text, p.warning, p.warning_bg, p.warning);
+            ui.add_space(8.0);
+        });
+        banner.response.rect.height() + ui.spacing().item_spacing.y
+    });
     title(ui, p.text_primary, "Un agente quiere cambiar datos");
     // What the user wrote stays in sight. What the agent did, which can be long, goes with the SQL.
     target(ui, p, proposal, shown);
@@ -63,9 +85,15 @@ pub fn render(
 
     let footer = ui.id().with("footer");
     let footer_height: f32 = ui.data(|d| d.get_temp(footer)).unwrap_or(130.0);
-    let room = ui.ctx().screen_rect().height() - MARGIN - ui.min_rect().height() - footer_height;
+    let above = ui.min_rect().height() - warning_height.unwrap_or_default();
+    let room = ui.ctx().screen_rect().height() - MARGIN - above - footer_height;
     // The connection could be what is out of sight.
     let fits = room >= MIN_ROOM;
+    let warns = stale.is_none() && !fits;
+    if warns != is_warned {
+        ui.data_mut(|d| d.insert_temp(warning, warns));
+        ui.ctx().request_repaint();
+    }
     let memory = Memory {
         reading,
         page,
@@ -100,7 +128,7 @@ pub fn render(
             let close = theme::button_row(ui, |ui| safe_button(ui, p, "Cerrar", moment));
             close.then_some(Choice::Close)
         } else {
-            *goes_to_unseen |= what_is_left(ui, p, reading, fits);
+            *goes_to_unseen |= what_is_left(ui, p, reading);
             ui.add_space(8.0);
             buttons(ui, p, fits && reading.is_complete(), moment)
         }
@@ -196,14 +224,9 @@ fn said_by_agent(ui: &mut Ui, p: &Palette, shown: &ShownProposal) {
 
 /// What is missing to be able to approve. Always as tall, so that nothing moves under the pointer.
 /// Returns whether the user wants to see it.
-fn what_is_left(ui: &mut Ui, p: &Palette, reading: &Reading, fits: bool) -> bool {
+fn what_is_left(ui: &mut Ui, p: &Palette, reading: &Reading) -> bool {
     ui.horizontal(|ui| {
         ui.set_min_height(26.0);
-        if !fits {
-            let text = "No cabe todo: agranda la ventana o reduce el zoom para poder aprobar.";
-            ui.label(RichText::new(text).color(p.warning));
-            return false;
-        }
         if reading.is_complete() {
             let text = "Todas las líneas han estado en pantalla.";
             ui.label(RichText::new(text).color(p.text_secondary));

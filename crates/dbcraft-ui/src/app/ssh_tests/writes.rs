@@ -1,5 +1,5 @@
 //! A change of an agent, in another process, that runs through the SSH server.
-use dbcraft_core::WriteTarget;
+use dbcraft_core::AgentAccess;
 use dbcraft_postgres::PostgresDriver;
 
 use super::support::server::Setup;
@@ -19,7 +19,9 @@ fn postgres_runs_what_was_approved_through_the_tunnel() {
     store.save_connection(&config).unwrap();
     store.set_agents_enabled(true).unwrap();
     let saved = store.list_connections().unwrap().remove(0);
-    assert!(store.allow_agent_writes(&WriteTarget::of(&saved)).unwrap());
+    store
+        .set_agent_access(saved.id, AgentAccess::Write)
+        .unwrap();
     w.h.app = w.h.app.with_agent_writes();
     let mut agent = Agent::start(&w._dir.0.join("db.sqlite"));
     let schema = format!("dbc_test_{}", uuid::Uuid::new_v4().simple());

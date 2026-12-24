@@ -9,8 +9,7 @@ use dbcraft_core::{AgentAccess, WriteTarget};
 use dbcraft_mcp::clients::{
     self, AppliedChange, ClientConfigError, ClientKind, ClientPaths, ConfigChange, ServerEntry,
 };
-use dbcraft_storage::{AgentActivityEntry, AppStore, ConsoleSource, StorageError};
-use uuid::Uuid;
+use dbcraft_storage::{AgentActivityEntry, AppStore, ConsoleSource, GrantAnswer, StorageError};
 
 use crate::state::agents::{
     AccessView, AgentConnection, AppChange, AppProposal, AppView, AppsView,
@@ -36,15 +35,20 @@ pub enum AgentRequest {
     Watch(bool),
     SetEnabled(bool),
     SetAccess {
-        id: Uuid,
-        /// The level that the user had in front.
-        shown: AgentAccess,
+        shown: Box<WriteTarget>,
+        level_shown: AgentAccess,
         level: AgentAccess,
     },
     /// Sent only after the user accepts, in its own dialog, that agents read this production.
-    AllowProductionRead(Uuid),
+    AllowProductionRead {
+        shown: Box<WriteTarget>,
+        level_shown: AgentAccess,
+    },
     /// The same, that agents propose changes in the connection as it was in the question.
-    AllowWrites(Box<WriteTarget>),
+    AllowWrites {
+        shown: Box<WriteTarget>,
+        level_shown: AgentAccess,
+    },
     ClearActivity,
     ReadApps,
     /// Calculates a change and keeps it until it is applied, forgotten or replaced.
@@ -62,8 +66,8 @@ pub enum AgentEvent {
     Proposed(ClientKind, Result<Option<AppProposal>, String>),
     Applied(ClientKind, AppChange, Result<(), String>),
     Undone(ClientKind, Result<(), String>),
-    /// The connection is no longer the one the user accepted.
-    NotConfirmed,
+    /// Nothing was given: it is no longer what the user accepted. With the reason.
+    NotConfirmed(&'static str),
     Failed(String),
 }
 
@@ -177,16 +181,20 @@ impl<E: Fn(AgentEvent)> Desk<E> {
         let result = match request {
             AgentRequest::Watch(_) => Ok(()),
             AgentRequest::SetEnabled(enabled) => self.store.set_agents_enabled(enabled),
-            AgentRequest::SetAccess { id, shown, level } => {
-                let done = self.store.change_agent_access(id, shown, level);
+            AgentRequest::SetAccess {
+                shown,
+                level_shown,
+                level,
+            } => {
+                let done = self.store.change_agent_access(&shown, level_shown, level);
                 self.tell_if_not(done)
             }
-            AgentRequest::AllowProductionRead(id) => {
-                let allowed = self.store.allow_production_read(id);
+            AgentRequest::AllowProductionRead { shown, level_shown } => {
+                let allowed = self.store.allow_production_read(&shown, level_shown);
                 self.tell_if_not(allowed)
             }
-            AgentRequest::AllowWrites(shown) => {
-                let allowed = self.store.allow_agent_writes(&shown);
+            AgentRequest::AllowWrites { shown, level_shown } => {
+                let allowed = self.store.allow_agent_writes(&shown, level_shown);
                 self.tell_if_not(allowed)
             }
             AgentRequest::ClearActivity => self.store.clear_agent_activity(),
@@ -221,10 +229,16 @@ impl<E: Fn(AgentEvent)> Desk<E> {
         }
     }
 
-    fn tell_if_not(&self, allowed: Result<bool, StorageError>) -> Result<(), StorageError> {
-        if !allowed? {
-            (self.emit)(AgentEvent::NotConfirmed);
-        }
+    fn tell_if_not(&self, answer: Result<GrantAnswer, StorageError>) -> Result<(), StorageError> {
+        let why = match answer? {
+            GrantAnswer::Done => return Ok(()),
+            GrantAnswer::ConnectionChanged => "La conexión ha cambiado. Revisa su permiso.",
+            GrantAnswer::LevelChanged => {
+                "El permiso de esta conexión cambió mientras tanto, así que se queda como está. \
+                 Revísalo antes de cambiarlo."
+            }
+        };
+        (self.emit)(AgentEvent::NotConfirmed(why));
         Ok(())
     }
 

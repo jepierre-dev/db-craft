@@ -417,7 +417,8 @@ fn another_question_over_it_makes_it_start_again() {
         sql: None,
         accept_label: "Sí",
         action: ConfirmedAction::AllowAgentRead {
-            id: uuid::Uuid::new_v4(),
+            shown: Box::new(crate::state::write_review::samples::target()),
+            level_shown: AgentAccess::None,
             current: AgentAccess::None,
         },
     });

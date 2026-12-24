@@ -32,9 +32,9 @@ de la izquierda, en la pestaña «Acceso». Hay un interruptor general y un nive
   lectura o sin entorno; el panel dice por qué y qué hacer.
 - «Escritura» baja a «Lectura» si cambia algo de la conexión: motor, servidor, puerto, base, usuario,
   cifrado, SSH, entorno o la marca de solo lectura. Recuperar el valor de antes no la devuelve.
-- Si vuelves a una versión 0.3, esa versión no conoce «Escritura» y no da ningún acceso a esas
+- Si vuelves a una versión 0.3.x, esa versión no conoce «Escritura» y no da ningún acceso a esas
   conexiones. El nivel sigue guardado: al regresar a la 0.4.0 **vuelve a valer sin preguntar**, salvo que
-  mientras tanto hayas elegido otro o cambiado la conexión. Si no lo quieres, quítalo antes. La 0.3
+  mientras tanto hayas elegido otro o cambiado la conexión. Si no lo quieres, quítalo antes. La 0.3.x
   tampoco sabe nada del sitio aparte de los cambios aprobados y puede borrarlos del registro.
 
 ### Cómo activar «Escritura»
@@ -94,7 +94,8 @@ que la enseña y, si la apruebas, la ejecuta.
    segundo, también las que ocupan varias filas. Mientras, dice cuántas faltan y «Ir a la primera» te
    lleva a ellas. Si cambias el tamaño de la ventana, el zoom o el tema, se empieza de nuevo. Vale el
    ratón o la barra espaciadora; Enter nunca aprueba. Escape la deja para después, y al volver a
-   abrirla también se empieza de nuevo.
+   abrirla también se empieza de nuevo. «En pantalla» quiere decir dentro de la ventana de DB Craft: una
+   parte tapada por otro programa o fuera del monitor cuenta como vista.
 5. Se ejecuta lo mismo que has visto, en una sola transacción y una sola vez. Si algo falla, si cambia
    más filas del máximo o si pulsas «Detener» a tiempo, se deshace todo.
 

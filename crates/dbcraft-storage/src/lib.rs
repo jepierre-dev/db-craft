@@ -12,6 +12,7 @@ pub mod spill;
 mod ssh;
 pub mod store;
 
+pub use agent_access::GrantAnswer;
 pub use agent_activity::{AgentActivityEntry, AgentCall, AgentOutcome};
 pub use connection_secrets::SecretReader;
 pub use consoles::{ConsoleSource, ConsoleStore};
