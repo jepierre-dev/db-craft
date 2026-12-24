@@ -111,6 +111,7 @@ jobs:
           DBCRAFT_TEST_PG_URL: postgres://dbcraft:dbcraft_test@127.0.0.1:5432/dbcraft?sslmode=disable
         run: cargo test --locked -p dbcraft-postgres --tests -- --ignored
       # After the others and not at the same time: those create and drop thousands of tables.
+      # `live_names_tests.rs` checks that no test that needs PostgreSQL has another name.
       - name: Run the tests of the interface against PostgreSQL
         env:
           DBCRAFT_TEST_PG_URL: postgres://dbcraft:dbcraft_test@127.0.0.1:5432/dbcraft?sslmode=disable

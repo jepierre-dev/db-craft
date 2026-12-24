@@ -165,7 +165,7 @@ fn the_background_gives_way_to_applying_and_reads_what_it_left() {
 /// `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-ui -- --ignored late_request`
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
-fn counting_goes_on_after_a_late_request_to_cancel() {
+fn postgres_counting_goes_on_after_a_late_request_to_cancel() {
     use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 

@@ -5,6 +5,8 @@ mod app;
 #[cfg(test)]
 #[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
 mod full_speed;
+#[cfg(test)]
+mod live_names_tests;
 mod runtime;
 mod state;
 mod theme;
