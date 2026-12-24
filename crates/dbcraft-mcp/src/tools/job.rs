@@ -126,8 +126,7 @@ impl<'a> Job<'a> {
     ) -> Result<(ConnectionConfig, Instant), CallError> {
         let gate = &self.server.gate;
         // It may have waited for its turn.
-        gate.check_again(&granted.config, granted.access).await?;
-        let config = gate.unlock(granted.config.clone()).await?;
+        let config = gate.unlock(&granted.config, granted.access).await?;
         Ok((config, Instant::now() + time))
     }
 

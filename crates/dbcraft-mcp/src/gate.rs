@@ -7,6 +7,9 @@ use uuid::Uuid;
 
 use crate::ssh_errors::explain;
 
+/// Nobody saves a connection this many times in a row while it is being opened.
+const UNLOCK_ATTEMPTS: usize = 3;
+
 /// Why a call ends without a result. The text is for the agent.
 #[derive(Debug, Error)]
 pub(crate) enum CallError {
@@ -161,22 +164,45 @@ impl Gate {
         config: &ConnectionConfig,
         needed: AgentAccess,
     ) -> Result<(), CallError> {
+        self.current(config, needed).await.map(|_| ())
+    }
+
+    async fn current(
+        &self,
+        config: &ConnectionConfig,
+        needed: AgentAccess,
+    ) -> Result<ConnectionConfig, CallError> {
         let now = self.find(&config.id.to_string(), needed).await?;
         if config.same_destination(&now) {
-            Ok(())
+            Ok(now)
         } else {
             Err(CallError::UnknownConnection)
         }
     }
 
-    /// Adds the password, right before connecting.
-    pub async fn unlock(&self, config: ConnectionConfig) -> Result<ConnectionConfig, CallError> {
-        if config.engine == EngineKind::Sqlite {
-            // A file has no password, and the vault may not even exist.
-            return Ok(config);
+    /// Checks it again and adds the password, right before connecting. Both belong to the same
+    /// version of the connection: if the user saves it halfway, everything is checked again.
+    pub async fn unlock(
+        &self,
+        config: &ConnectionConfig,
+        needed: AgentAccess,
+    ) -> Result<ConnectionConfig, CallError> {
+        let id = config.id;
+        for _ in 0..UNLOCK_ATTEMPTS {
+            let checked = self.with(move |store| store.connection_version(id)).await?;
+            let now = self.current(config, needed).await?;
+            if now.engine == EngineKind::Sqlite {
+                // A file has no password, and the vault may not even exist.
+                return Ok(now);
+            }
+            let ready = self.with(move |store| store.resolve_with_secret(&now));
+            let ready = ready.await?;
+            let settled = self.with(move |store| store.settled_connection_version(id));
+            if settled.await? == checked {
+                return Ok(ready);
+            }
         }
-        self.with(move |store| store.resolve_with_secret(&config))
-            .await
+        Err(CallError::UnknownConnection)
     }
 
     pub async fn begin(&self, call: AgentCall) -> Result<i64, CallError> {
@@ -189,3 +215,8 @@ impl Gate {
         let _ = work.await;
     }
 }
+
+#[cfg(test)]
+// Out of `src`, where nothing may open the local data as the application does.
+#[path = "../tests/unit/gate.rs"]
+mod tests;

@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{redact_sql_secrets, ConnectionConfig, EngineKind, TlsMode};
 use directories::ProjectDirs;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
 use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
@@ -226,12 +226,16 @@ impl AppStore {
         MigrationGuard::connection_saved(config);
         let mut config = config.clone();
         config.move_url_password_to_secret();
-        ssh::save_secret(&self.conn, self.secrets.as_ref(), &config)?;
         self.write_connection(&config)
     }
 
-    /// The row and the password of the database, which must not be in the URL any more.
+    /// The row and its secrets. The password must not be in the URL any more.
+    ///
+    /// The vault changes with the database already locked: whoever reads a secret and then waits
+    /// for that lock knows whether it belongs to the row it had seen.
     fn write_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
+        let tx = self.lock_for_saving()?;
+        ssh::save_secret(&tx, self.secrets.as_ref(), config)?;
         let now = Utc::now().to_rfc3339();
         let before = self.stored(config.id)?;
         let mut has_password = self.save_password(config, before)?;
@@ -284,6 +288,8 @@ impl AppStore {
                 now,
             ],
         )?;
+        tx.commit()?;
+        // Only now: until the row is saved, this is where it says that the password is.
         match (before, config.ssh.is_some()) {
             // If the vault fails, the next start tries again.
             (Some(_), true) => drop(self.forget_direct_password(config.id)),
@@ -293,6 +299,27 @@ impl AppStore {
             _ => {}
         }
         Ok(())
+    }
+
+    fn lock_for_saving(&self) -> Result<Transaction<'_>, StorageError> {
+        let behavior = TransactionBehavior::Immediate;
+        Ok(Transaction::new_unchecked(&self.conn, behavior)?)
+    }
+
+    /// Changes each time the connection is saved, by any version. `None` if it does not exist.
+    pub fn connection_version(&self, id: Uuid) -> Result<Option<String>, StorageError> {
+        let sql = "SELECT updated_at FROM connections WHERE id = ?1";
+        let version = self
+            .conn
+            .query_row(sql, params![id.to_string()], |row| row.get(0));
+        Ok(version.optional()?)
+    }
+
+    /// The same, once whoever is saving something has finished. If it is still the version read
+    /// before the secrets, they are the ones of that connection.
+    pub fn settled_connection_version(&self, id: Uuid) -> Result<Option<String>, StorageError> {
+        let _nobody_is_saving = self.lock_for_saving()?;
+        self.connection_version(id)
     }
 
     /// Lists all saved connections (without loading passwords from the OS keyring).
