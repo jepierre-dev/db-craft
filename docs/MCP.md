@@ -73,11 +73,19 @@ de confianza y su contraseña, o la frase de la clave, está en el llavero.
 |---|---|---|
 | Filas | 100 | 1.000 |
 | Tiempo de una consulta | 15 s | 30 s |
+| Espera al llavero del sistema | — | 15 s |
 | Datos por respuesta | — | 64 KiB |
 | Valor de una celda | — | 4 KiB |
 | Texto del SQL | — | 64 KiB |
 | Tablas en un diagrama | 40 | 150 |
 | Operaciones a la vez | — | 4 |
+
+Si el llavero pregunta algo al usuario, las demás operaciones siguen, y cancelar o retirar el permiso
+deja de esperarlo. Una pregunta sin contestar no se repite por muchas veces que lo intente el agente.
+
+Una conexión SQLite cuya ruta no está completa se rechaza: el cliente inicia el servidor en cualquier
+carpeta, y ahí podría haber otro archivo con ese nombre. Basta con abrir la conexión y guardarla en
+DB Craft.
 
 Si algo se recorta, la respuesta lo dice. Cancelar en el cliente cancela en la base de datos.
 

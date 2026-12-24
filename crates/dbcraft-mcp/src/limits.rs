@@ -12,6 +12,8 @@ pub struct Limits {
     pub max_timeout: Duration,
     /// Reading the structure of a database, connecting included.
     pub schema_timeout: Duration,
+    /// How long a call waits for the credential vault, which may be asking the user.
+    pub vault_timeout: Duration,
     pub max_sql_bytes: usize,
     /// Calls that use a database at the same time.
     pub max_running: usize,
@@ -31,9 +33,10 @@ impl Default for Limits {
             max_cell_bytes: 4 * 1024,
             max_response_bytes: 64 * 1024,
             default_timeout: Duration::from_secs(15),
-            // Under the 60 seconds that some clients wait for a tool.
+            // With the vault and the queue, under the 60 seconds that some clients wait.
             max_timeout: Duration::from_secs(30),
             schema_timeout: Duration::from_secs(30),
+            vault_timeout: Duration::from_secs(15),
             max_sql_bytes: 64 * 1024,
             max_running: 4,
             queue_timeout: Duration::from_secs(10),

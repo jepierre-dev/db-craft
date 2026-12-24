@@ -16,6 +16,7 @@ mod ssh_errors;
 mod supervise;
 mod tools;
 mod tunnels;
+mod vault;
 
 pub use engines::Engines;
 pub use limits::Limits;

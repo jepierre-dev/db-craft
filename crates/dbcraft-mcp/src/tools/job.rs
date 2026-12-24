@@ -6,7 +6,7 @@ use dbcraft_storage::AgentCall;
 use tokio::sync::SemaphorePermit;
 use tokio::time::{timeout, Instant};
 
-use crate::gate::CallError;
+use crate::gate::{CallError, Gate};
 use crate::limits::Limits;
 use crate::server::Server;
 use crate::supervise::{cancelled, CancelSignal, Supervisor};
@@ -61,14 +61,14 @@ impl<'a> Job<'a> {
             ..self.template.clone()
         };
         self.entries.push(self.server.gate.begin(call).await?);
+        Gate::check_path(&config)?;
         Ok(Granted { config, access })
     }
 
     pub async fn read_schema(&self, granted: &Granted) -> Result<SchemaModel, CallError> {
-        let _turn = self.turn().await?;
-        let (config, deadline) = self
-            .prepare(granted, self.server.limits.schema_timeout)
-            .await?;
+        let config = self.unlock(granted).await?;
+        let _turn = self.turn(granted).await?;
+        let deadline = Instant::now() + self.server.limits.schema_timeout;
         let supervisor = self.supervisor(&config, granted, deadline);
         let engines = &self.server.engines;
         let mut session = supervisor
@@ -96,8 +96,9 @@ impl<'a> Job<'a> {
         action: GuardedAction,
         limits: ReadLimits,
     ) -> Result<GuardedRows, CallError> {
-        let _turn = self.turn().await?;
-        let (config, deadline) = self.prepare(granted, limits.timeout).await?;
+        let config = self.unlock(granted).await?;
+        let _turn = self.turn(granted).await?;
+        let deadline = Instant::now() + limits.timeout;
         let supervisor = self.supervisor(&config, granted, deadline);
         let engines = &self.server.engines;
         let session = supervisor.run(engines.open_guarded(&config), None).await?;
@@ -119,16 +120,13 @@ impl<'a> Job<'a> {
         Ok(rows)
     }
 
-    async fn prepare(
-        &self,
-        granted: &Granted,
-        time: std::time::Duration,
-    ) -> Result<(ConnectionConfig, Instant), CallError> {
-        let gate = &self.server.gate;
-        // It may have waited for its turn.
-        gate.check_again(&granted.config, granted.access).await?;
-        let config = gate.unlock(granted.config.clone()).await?;
-        Ok((config, Instant::now() + time))
+    /// Before taking a turn: a vault waiting for the user must not leave the others without one.
+    async fn unlock(&self, granted: &Granted) -> Result<ConnectionConfig, CallError> {
+        let limit = self.server.limits.vault_timeout;
+        let work = self.server.gate.unlock(granted.config.clone(), limit);
+        self.supervisor(&granted.config, granted, Instant::now() + limit)
+            .wait(work)
+            .await
     }
 
     fn supervisor<'s>(
@@ -146,17 +144,22 @@ impl<'a> Job<'a> {
         }
     }
 
-    async fn turn(&self) -> Result<SemaphorePermit<'_>, CallError> {
+    /// Waits for a turn and checks the permission again: the vault and the queue take time, and
+    /// the secret may already be the one of another server.
+    async fn turn(&self, granted: &Granted) -> Result<SemaphorePermit<'_>, CallError> {
         let wait = timeout(
             self.server.limits.queue_timeout,
             self.server.turns.acquire(),
         );
-        tokio::select! {
+        let turn = tokio::select! {
             turn = wait => match turn {
-                Ok(Ok(turn)) => Ok(turn),
-                _ => Err(CallError::Busy),
+                Ok(Ok(turn)) => turn,
+                _ => return Err(CallError::Busy),
             },
-            () = cancelled(self.signal.clone()) => Err(CallError::Cancelled),
-        }
+            () = cancelled(self.signal.clone()) => return Err(CallError::Cancelled),
+        };
+        let gate = &self.server.gate;
+        gate.check_again(&granted.config, granted.access).await?;
+        Ok(turn)
     }
 }

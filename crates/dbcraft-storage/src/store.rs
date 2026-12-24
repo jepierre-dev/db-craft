@@ -358,19 +358,12 @@ impl AppStore {
         &self,
         config: &ConnectionConfig,
     ) -> Result<ConnectionConfig, StorageError> {
-        let mut hydrated = config.clone();
-        // It is still in the URL until the application can move it. Here it is only told apart,
-        // so that it is treated as a password: never shown, nor quoted in an error.
-        if hydrated.move_url_password_to_secret() && hydrated.password.as_deref() == Some("") {
-            hydrated.password = None;
-        }
-        if hydrated.password.is_none() {
-            hydrated.password = self.secrets.get_password(config.id)?;
-        }
-        if hydrated.ssh_secret.is_none() {
-            hydrated.ssh_secret = ssh::load_secret(self.secrets.as_ref(), config)?;
-        }
-        Ok(hydrated)
+        self.secret_reader().resolve(config)
+    }
+
+    /// To read secrets without holding the store: the vault may take as long as the user does.
+    pub fn secret_reader(&self) -> SecretReader {
+        SecretReader(Arc::clone(&self.secrets))
     }
 
     /// Deletes a saved connection and purges its stored secrets from the OS keyring.
@@ -520,6 +513,29 @@ impl AppStore {
     pub fn clear_history(&self) -> Result<(), StorageError> {
         self.conn.execute("DELETE FROM query_history", [])?;
         Ok(())
+    }
+}
+
+/// Reads the secrets of the connections, and nothing else.
+#[derive(Clone)]
+pub struct SecretReader(Arc<dyn SecretStore>);
+
+impl SecretReader {
+    /// See [`AppStore::resolve_with_secret`].
+    pub fn resolve(&self, config: &ConnectionConfig) -> Result<ConnectionConfig, StorageError> {
+        let mut hydrated = config.clone();
+        // It is still in the URL until the application can move it. Here it is only told apart,
+        // so that it is treated as a password: never shown, nor quoted in an error.
+        if hydrated.move_url_password_to_secret() && hydrated.password.as_deref() == Some("") {
+            hydrated.password = None;
+        }
+        if hydrated.password.is_none() {
+            hydrated.password = self.0.get_password(config.id)?;
+        }
+        if hydrated.ssh_secret.is_none() {
+            hydrated.ssh_secret = ssh::load_secret(self.0.as_ref(), config)?;
+        }
+        Ok(hydrated)
     }
 }
 
