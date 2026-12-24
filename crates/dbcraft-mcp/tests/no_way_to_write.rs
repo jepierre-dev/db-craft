@@ -40,6 +40,8 @@ const FORBIDDEN: &[&str] = &[
     "WriteSession",
     "begin_agent_write",
     "allow_agent_writes",
+    "allow_production_read",
+    "change_agent_access",
     "set_agent_access",
     "set_agents_enabled",
 ];

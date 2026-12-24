@@ -50,7 +50,9 @@ impl Scene {
         config.color_tag = Some("dev".to_string());
         store.save_connection(&config).unwrap();
         store.set_agents_enabled(true).unwrap();
-        assert!(store.allow_agent_writes(&WriteTarget::of(&config)).unwrap());
+        store
+            .set_agent_access(config.id, AgentAccess::Write)
+            .unwrap();
         let mut scene = Self {
             desk: None,
             runtime: tokio::runtime::Builder::new_multi_thread()
@@ -294,7 +296,11 @@ fn what_changes_before_the_click_is_not_run() {
     // The connection, and the click arrives before the poll sees it.
     let last = scene.session();
     let target = WriteTarget::of(&scene.config);
-    assert!(scene.store.allow_agent_writes(&target).unwrap());
+    let write = AgentAccess::Write;
+    scene
+        .store
+        .set_agent_access(target.connection_id, write)
+        .unwrap();
     scene.wait_for_another_approver(&last);
     let mut sent = scene.propose("DELETE FROM t", 9);
     let proposal = scene.received();
@@ -648,7 +654,11 @@ fn postgres_saves_what_was_approved_and_undoes_what_was_stopped() {
     config.color_tag = Some("dev".to_string());
     scene.store.save_connection(&config).unwrap();
     let target = WriteTarget::of(&config);
-    assert!(scene.store.allow_agent_writes(&target).unwrap());
+    let write = AgentAccess::Write;
+    scene
+        .store
+        .set_agent_access(target.connection_id, write)
+        .unwrap();
     scene.config = config;
     let table = format!("desk_{}", Uuid::new_v4().simple());
 

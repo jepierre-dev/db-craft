@@ -183,7 +183,9 @@ fn permissions_apply_at_once_and_hide_what_is_not_allowed() {
     describe(&mut client, "shop").ok();
     let list = client.call("list_connections", json!({})).ok();
     assert_eq!(list.data["connections"][0]["access"], "schema");
-    assert!(store.confirm_production_read(shop.id).unwrap());
+    let shown = dbcraft_core::WriteTarget::of(&shop);
+    let answer = store.allow_production_read(&shown, AgentAccess::Read);
+    assert_eq!(answer.unwrap(), dbcraft_storage::GrantAnswer::Done);
     query(&mut client, "shop").ok();
     // The confirmation does not survive leaving and returning to production.
     for tag in ["dev", "prod"] {

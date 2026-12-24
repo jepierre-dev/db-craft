@@ -27,8 +27,10 @@ user decided is in [section 11](#11-decisions-of-the-user).
   connection were changed meanwhile.
 - Whatever lowers a level is one `UPDATE` with the levels above it in its `WHERE`
   (`lower_agent_access`), so it can never raise one that another window has just taken away. A choice in
-  the panel says which level was on screen (`change_agent_access`): raising it needs that one to be the
-  stored one still, and lowering it always works.
+  the panel says which connection and level were on screen (`change_agent_access`), and so do the answers
+  to the questions about writing and about reading production. Raising needs both to be the stored ones
+  still, compared in one Immediate transaction (`grant_as_shown`): if not, nothing is given and the user
+  is told why. Lowering always works.
 - `effective()` never returns `Write` in production. There, `Write` counts as an unconfirmed `Read`,
   which is «Solo esquema». No confirmation can raise it.
 - `Write` is lowered to `read` on disk when the engine, host, port, database, URL, user, TLS, SSH or

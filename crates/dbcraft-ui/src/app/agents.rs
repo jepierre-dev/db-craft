@@ -85,10 +85,7 @@ impl DbCraftApp {
                     let done = "Deshecho: el archivo está como antes.".to_string();
                     self.note_app(kind, result.map(|()| done));
                 }
-                AgentEvent::NotConfirmed => self.messages.notify(
-                    Level::Warning,
-                    "La conexión ha cambiado. Revisa su permiso.",
-                ),
+                AgentEvent::NotConfirmed(why) => self.messages.notify(Level::Warning, why),
                 AgentEvent::Failed(err) => self.messages.notify(
                     Level::Error,
                     format!("No se pudo guardar el cambio de los agentes de IA: {err}"),
@@ -148,9 +145,14 @@ impl DbCraftApp {
             }
             return;
         }
+        let shown = Box::new(connection.target.clone());
+        let level_shown = connection.grant.level;
         if level != AgentAccess::Read || !connection.is_production {
-            let shown = connection.grant.level;
-            self.ask_agents(AgentRequest::SetAccess { id, shown, level });
+            self.ask_agents(AgentRequest::SetAccess {
+                shown,
+                level_shown,
+                level,
+            });
             return;
         }
         let current = connection.effective();
@@ -169,7 +171,11 @@ impl DbCraftApp {
             ],
             sql: None,
             accept_label: "Permitir la lectura",
-            action: ConfirmedAction::AllowAgentRead { id, current },
+            action: ConfirmedAction::AllowAgentRead {
+                shown,
+                level_shown,
+                current,
+            },
         });
     }
 
@@ -253,7 +259,10 @@ fn ask_about_writes(connection: &AgentConnection) -> Confirmation {
         reasons,
         sql: None,
         accept_label: "Permitir proponer cambios",
-        action: ConfirmedAction::AllowAgentWrite(Box::new(connection.target.clone())),
+        action: ConfirmedAction::AllowAgentWrite {
+            shown: Box::new(connection.target.clone()),
+            level_shown: connection.grant.level,
+        },
     }
 }
 

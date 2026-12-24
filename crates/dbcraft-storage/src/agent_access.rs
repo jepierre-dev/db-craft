@@ -87,6 +87,17 @@ const TABLES: &str = r#"
     END;
 "#;
 
+/// What became of a permission that the user gave over what was on screen.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantAnswer {
+    Done,
+    /// Nothing was given: the connection is another one, or it does not admit it any more.
+    ConnectionChanged,
+    /// Nothing was given: its level is not the one that was shown.
+    LevelChanged,
+}
+
 impl AppStore {
     pub(crate) fn init_agent_tables(&self) -> Result<(), StorageError> {
         self.conn.execute_batch(TABLES)?;
@@ -139,27 +150,46 @@ impl AppStore {
         Ok(())
     }
 
-    /// What the user chose where the panel said that the level was `shown`. Another window may have
-    /// changed it since: choosing less never ends in more than there is now, and choosing more
-    /// needs it to be as it was shown. Returns `false`, changing nothing, if it is not.
+    /// What the user chose where the panel said that the level was `level_shown`. Choosing less
+    /// never ends in more than there is now; choosing more needs all to be as it was shown.
     pub fn change_agent_access(
         &self,
-        connection_id: Uuid,
-        shown: AgentAccess,
+        shown: &WriteTarget,
+        level_shown: AgentAccess,
         level: AgentAccess,
-    ) -> Result<bool, StorageError> {
-        if level <= shown {
-            self.lower_agent_access(connection_id, level)?;
-            return Ok(true);
+    ) -> Result<GrantAnswer, StorageError> {
+        if level <= level_shown {
+            self.lower_agent_access(shown.connection_id, level)?;
+            return Ok(GrantAnswer::Done);
         }
-        // It takes the write lock first, so nobody can change the level after it is read.
+        self.grant_as_shown(shown, level_shown, |_| {
+            self.store_agent_access(shown.connection_id, level)?;
+            Ok(true)
+        })
+    }
+
+    /// The only way to give more after the user has looked at something: another window may have
+    /// changed the connection or taken the permission away since. `give` says whether it could.
+    fn grant_as_shown(
+        &self,
+        shown: &WriteTarget,
+        level_shown: AgentAccess,
+        give: impl FnOnce(&ConnectionConfig) -> Result<bool, StorageError>,
+    ) -> Result<GrantAnswer, StorageError> {
+        // It takes the write lock first, so nobody can change anything after it is read.
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let is_as_shown = self.agent_grant(connection_id)?.level == shown;
-        if is_as_shown {
-            self.store_agent_access(connection_id, level)?;
-            tx.commit()?;
+        let now = self.connection_for_agents(shown.connection_id)?;
+        let Some(config) = now.filter(|config| WriteTarget::of(config) == *shown) else {
+            return Ok(GrantAnswer::ConnectionChanged);
+        };
+        if self.agent_grant(shown.connection_id)?.level != level_shown {
+            return Ok(GrantAnswer::LevelChanged);
         }
-        Ok(is_as_shown)
+        if !give(&config)? {
+            return Ok(GrantAnswer::ConnectionChanged);
+        }
+        tx.commit()?;
+        Ok(GrantAnswer::Done)
     }
 
     /// Leaves the level at `most`, or below it if it already was. One statement: whatever another
@@ -183,18 +213,19 @@ impl AppStore {
     }
 
     /// Lets agents propose changes in the connection that was `shown` to the user, once they
-    /// accepted it. Returns `false`, changing nothing, if it is not like that any more.
-    pub fn allow_agent_writes(&self, shown: &WriteTarget) -> Result<bool, StorageError> {
-        let tx = self.conn.unchecked_transaction()?;
-        let now = self.connection_for_agents(shown.connection_id)?;
-        let allowed = now.is_some_and(|config| {
-            WriteTarget::of(&config) == *shown && config.refuses_agent_writes().is_none()
-        });
-        if allowed {
+    /// accepted it. Nothing changes if it, or the level it had, is not like that any more.
+    pub fn allow_agent_writes(
+        &self,
+        shown: &WriteTarget,
+        level_shown: AgentAccess,
+    ) -> Result<GrantAnswer, StorageError> {
+        self.grant_as_shown(shown, level_shown, |config| {
+            if config.refuses_agent_writes().is_some() {
+                return Ok(false);
+            }
             self.store_agent_access(shown.connection_id, AgentAccess::Write)?;
-            tx.commit()?;
-        }
-        Ok(allowed)
+            Ok(true)
+        })
     }
 
     fn connection_for_agents(&self, id: Uuid) -> Result<Option<ConnectionConfig>, StorageError> {
@@ -223,22 +254,22 @@ impl AppStore {
         Ok(())
     }
 
-    /// Lets agents read rows of a production connection, once the user accepted it knowingly.
-    /// Returns `false`, changing nothing, if it is not the production of the question any more.
-    pub fn allow_production_read(&self, connection_id: Uuid) -> Result<bool, StorageError> {
-        // One transaction, so nothing can read rows between the permission and its check.
-        let tx = self.conn.unchecked_transaction()?;
-        self.set_agent_access(connection_id, AgentAccess::Read)?;
-        let confirmed = self.confirm_production_read(connection_id)?;
-        if confirmed {
-            tx.commit()?;
-        }
-        Ok(confirmed)
+    /// Lets agents read rows of the production connection that was `shown`, once the user accepted
+    /// it knowingly. Nothing changes if it, or the level it had, is not like that any more.
+    pub fn allow_production_read(
+        &self,
+        shown: &WriteTarget,
+        level_shown: AgentAccess,
+    ) -> Result<GrantAnswer, StorageError> {
+        self.grant_as_shown(shown, level_shown, |_| {
+            self.store_agent_access(shown.connection_id, AgentAccess::Read)?;
+            self.confirm_production_read(shown.connection_id)
+        })
     }
 
     /// Records that the user accepted, knowingly, that agents read rows of this production
     /// connection. Returns `false`, changing nothing, unless it is production with `Read`.
-    pub fn confirm_production_read(&self, connection_id: Uuid) -> Result<bool, StorageError> {
+    fn confirm_production_read(&self, connection_id: Uuid) -> Result<bool, StorageError> {
         let is_production = self
             .list_connections()?
             .iter()
@@ -326,6 +357,12 @@ mod tests {
         all.first().map(|(_, access)| *access)
     }
 
+    fn allow_read(store: &AppStore, cfg: &ConnectionConfig) {
+        let level = store.agent_grant(cfg.id).unwrap().level;
+        let answer = store.allow_production_read(&WriteTarget::of(cfg), level);
+        assert_eq!(answer.unwrap(), GrantAnswer::Done);
+    }
+
     #[test]
     fn everything_starts_off() {
         let store = AppStore::open_in_memory().unwrap();
@@ -406,7 +443,7 @@ mod tests {
         cfg.color_tag = Some("prod".to_string());
         store.save_connection(&cfg).unwrap();
         store.set_agents_enabled(true).unwrap();
-        assert!(store.allow_production_read(cfg.id).unwrap());
+        allow_read(&store, &cfg);
         store.save_connection(&cfg).unwrap();
         assert_eq!(access(&store), Some(AgentAccess::Read));
 
@@ -449,17 +486,20 @@ mod tests {
     #[test]
     fn accepting_production_changes_everything_or_nothing() {
         let (store, mut cfg) = store_with("prod");
-        assert!(store.allow_production_read(cfg.id).unwrap());
+        allow_read(&store, &cfg);
         assert_eq!(access(&store), Some(AgentAccess::Read));
 
         cfg.color_tag = Some("dev".to_string());
         store.save_connection(&cfg).unwrap();
         for level in [AgentAccess::None, AgentAccess::Schema] {
             store.set_agent_access(cfg.id, level).unwrap();
-            assert!(!store.allow_production_read(cfg.id).unwrap());
+            let answer = store.allow_production_read(&WriteTarget::of(&cfg), level);
+            assert_eq!(answer.unwrap(), GrantAnswer::ConnectionChanged);
             assert_eq!(store.agent_grant(cfg.id).unwrap().level, level);
         }
-        assert!(!store.allow_production_read(Uuid::new_v4()).unwrap());
+        cfg.id = Uuid::new_v4();
+        let answer = store.allow_production_read(&WriteTarget::of(&cfg), AgentAccess::None);
+        assert_eq!(answer.unwrap(), GrantAnswer::ConnectionChanged);
     }
 
     #[test]
@@ -611,7 +651,8 @@ mod tests {
             let result = store.set_agent_access(cfg.id, AgentAccess::Write);
             let refused = matches!(result, Err(StorageError::WritesRefused(r)) if r == expected);
             assert!(refused, "{expected}");
-            assert!(!store.allow_agent_writes(&WriteTarget::of(&cfg)).unwrap());
+            let answer = store.allow_agent_writes(&WriteTarget::of(&cfg), AgentAccess::Schema);
+            assert_eq!(answer.unwrap(), GrantAnswer::ConnectionChanged);
             let level = store.agent_grant(cfg.id).unwrap().level;
             assert_eq!(level, AgentAccess::Schema);
 
@@ -652,7 +693,8 @@ mod tests {
                 {
                     let (store, cfg) = store_with("dev");
                     store.set_agent_access(cfg.id, now).unwrap();
-                    let done = store.change_agent_access(cfg.id, shown, chosen).unwrap();
+                    let done = store.change_agent_access(&WriteTarget::of(&cfg), shown, chosen);
+                    let done = done.unwrap() == GrantAnswer::Done;
                     let level = store.agent_grant(cfg.id).unwrap().level;
                     let expected = match chosen > shown {
                         true if now == shown => chosen,
@@ -672,14 +714,68 @@ mod tests {
         let shown = WriteTarget::of(&cfg);
         cfg.name = "otra".to_string();
         store.save_connection(&cfg).unwrap();
-        assert!(!store.allow_agent_writes(&shown).unwrap());
+        let none = AgentAccess::None;
+        let answer = store.allow_agent_writes(&shown, none).unwrap();
+        assert_eq!(answer, GrantAnswer::ConnectionChanged);
         assert_eq!(access(&store), None);
-        assert!(store.allow_agent_writes(&WriteTarget::of(&cfg)).unwrap());
+        let shown = WriteTarget::of(&cfg);
+        let answer = store.allow_agent_writes(&shown, none).unwrap();
+        assert_eq!(answer, GrantAnswer::Done);
         assert_eq!(access(&store), Some(AgentAccess::Write));
 
         store.delete_connection(cfg.id).unwrap();
-        assert!(!store.allow_agent_writes(&WriteTarget::of(&cfg)).unwrap());
+        let answer = store.allow_agent_writes(&shown, none).unwrap();
+        assert_eq!(answer, GrantAnswer::ConnectionChanged);
         store.save_connection(&cfg).unwrap();
         assert_eq!(access(&store), None);
+    }
+
+    /// The question is open in one window, and another one changes things.
+    #[test]
+    fn an_open_question_does_not_give_back_what_another_window_took_away() {
+        type Allow = fn(&AppStore, &WriteTarget, AgentAccess) -> Result<GrantAnswer, StorageError>;
+        let cases: [(&str, Allow); 3] = [
+            ("prod", AppStore::allow_production_read),
+            ("dev", AppStore::allow_agent_writes),
+            ("dev", |store, shown, level| {
+                store.change_agent_access(shown, level, AgentAccess::Read)
+            }),
+        ];
+        for (tag, allow) in cases {
+            let dir = std::env::temp_dir().join(format!("dbcraft-grant-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let open = || {
+                let vault = std::sync::Arc::new(crate::MemorySecretStore::new());
+                AppStore::open_at_path(&dir.join("app.sqlite"), vault).unwrap()
+            };
+            let (one, other) = (open(), open());
+            let mut cfg = ConnectionConfig::postgres("a", "uno", 5432, "app", "ana", None);
+            cfg.color_tag = Some(tag.to_string());
+            one.save_connection(&cfg).unwrap();
+            let level = AgentAccess::Schema;
+            one.set_agent_access(cfg.id, level).unwrap();
+            let shown = WriteTarget::of(&cfg);
+
+            let taken = other.change_agent_access(&shown, level, AgentAccess::None);
+            assert_eq!(taken.unwrap(), GrantAnswer::Done);
+            let answer = allow(&one, &shown, level).unwrap();
+            assert_eq!(answer, GrantAnswer::LevelChanged);
+            assert_eq!(one.agent_grant(cfg.id).unwrap(), AgentGrant::default());
+
+            // The same level, but it leads to another server.
+            other.set_agent_access(cfg.id, level).unwrap();
+            cfg.host = Some("dos".to_string());
+            other.save_connection(&cfg).unwrap();
+            let answer = allow(&one, &shown, level).unwrap();
+            assert_eq!(answer, GrantAnswer::ConnectionChanged);
+            assert_eq!(one.agent_grant(cfg.id).unwrap().level, level);
+
+            // Asked again, over what there is now.
+            let answer = allow(&one, &WriteTarget::of(&cfg), level).unwrap();
+            assert_eq!(answer, GrantAnswer::Done);
+            assert!(one.agent_grant(cfg.id).unwrap().level > level);
+            drop((one, other));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }

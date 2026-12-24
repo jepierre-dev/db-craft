@@ -8,7 +8,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{AgentAccess, ConnectionConfig, WriteTarget};
+use dbcraft_core::{AgentAccess, ConnectionConfig};
 use dbcraft_mcp::{serve, Engines, Limits, Server};
 use dbcraft_storage::{AppStore, MemorySecretStore};
 use serde_json::{json, Value};
@@ -307,9 +307,8 @@ fn production_only_gives_the_script_back() {
     production.color_tag = Some("prod".to_string());
     let store = world.window().app.store.as_ref().unwrap();
     store.save_connection(&production).unwrap();
-    assert!(!store
-        .allow_agent_writes(&WriteTarget::of(&production))
-        .unwrap());
+    let write = AgentAccess::Write;
+    assert!(store.set_agent_access(production.id, write).is_err());
     let said = world.agent.end_of(&id);
     assert!(said.starts_with("Estado: void."), "{said}");
     let said = world.agent.try_to_propose("ventas", "DELETE FROM t", 9);
