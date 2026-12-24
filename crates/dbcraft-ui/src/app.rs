@@ -12,6 +12,8 @@ mod files;
 mod held_input;
 #[cfg(test)]
 mod held_input_tests;
+#[cfg(test)]
+mod parameter_keys_tests;
 mod parameters;
 mod queries;
 pub(crate) mod results;
