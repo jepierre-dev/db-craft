@@ -14,6 +14,8 @@ pub(crate) struct Cancellation {
 struct Current {
     operation: Arc<()>,
     state: State,
+    /// Somebody wanted to cancel it while it was closing.
+    is_late: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +40,7 @@ impl Cancellation {
         *self.lock() = Some(Current {
             operation: Arc::clone(&operation),
             state: State::Cancellable,
+            is_late: false,
         });
         Operation {
             cancellation: Arc::clone(self),
@@ -52,11 +55,21 @@ impl Cancellation {
         // the interruption would fall on the next one.
         let mut current = self.lock();
         match current.as_mut() {
-            Some(current) if current.state == State::Closing => return,
+            Some(current) if current.state == State::Closing => {
+                current.is_late = true;
+                return;
+            }
             Some(current) => current.state = State::Cancelled,
             None => {}
         }
         self.interrupt.interrupt();
+    }
+
+    pub(crate) fn is_requested(&self) -> bool {
+        let current = self.lock();
+        current
+            .as_ref()
+            .is_some_and(|c| c.state == State::Cancelled)
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Current>> {
@@ -112,11 +125,30 @@ impl Operation {
         }
     }
 
+    /// After `close`, if it could not confirm its changes yet and is going to wait.
+    pub(crate) fn reopen(&self) -> Result<(), Cancelled> {
+        match self.own(&mut self.cancellation.lock()) {
+            Some(current) if current.is_late => {
+                current.state = State::Cancelled;
+                Err(Cancelled)
+            }
+            Some(current) => {
+                current.state = State::Cancellable;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
     /// For undoing what was done, cancelled or not.
     pub(crate) fn force_close(&self) {
         if let Some(current) = self.own(&mut self.cancellation.lock()) {
             current.state = State::Closing;
         }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.state() == Some(State::Cancelled)
     }
 
     fn state(&self) -> Option<State> {

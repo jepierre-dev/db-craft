@@ -221,6 +221,11 @@ impl Run<'_> {
     }
 
     fn failure(&self, step: Option<usize>, reason: String) -> MigrationError {
+        // SQLite does not always say it with its code, as when it was reading an index again.
+        let reason = match self.operation.is_cancelled() {
+            true if !reason.starts_with(CANCELLED) => CANCELLED.to_string(),
+            _ => reason,
+        };
         let explanation = step.map(|i| self.request.plan.steps[i].explanation.as_str());
         let reason = match explanation {
             Some(explanation) => format!("Falló «{explanation}»: {reason}"),

@@ -6,12 +6,13 @@ use async_trait::async_trait;
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
     split_url_param, ConnectionConfig, ConnectionMode, DatabaseDriver, DatabaseSession, DbError,
-    EngineCapabilities, EngineKind, ServerInfo, StreamConnector,
+    EngineCapabilities, EngineKind, ServerInfo, StreamConnector, WriteSession,
 };
 use tokio::task::JoinHandle;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Config};
 
+use crate::approved_write::open_writer;
 use crate::route::Route;
 use crate::session::PostgresSession;
 use crate::tls;
@@ -234,6 +235,21 @@ impl DatabaseDriver for PostgresDriver {
         tunnel: Arc<dyn StreamConnector>,
     ) -> Result<Box<dyn DatabaseSession>, DbError> {
         open(config, Some(tunnel)).await
+    }
+
+    async fn open_writer(
+        &self,
+        config: &ConnectionConfig,
+    ) -> Result<Box<dyn WriteSession>, DbError> {
+        open_writer(config, None).await
+    }
+
+    async fn open_writer_through(
+        &self,
+        config: &ConnectionConfig,
+        tunnel: Arc<dyn StreamConnector>,
+    ) -> Result<Box<dyn WriteSession>, DbError> {
+        open_writer(config, Some(tunnel)).await
     }
 }
 

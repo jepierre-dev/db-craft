@@ -1,0 +1,364 @@
+//! Runs a change that the user has approved, on a connection used only for it. The review of the
+//! text is repeated here, but what counts is PostgreSQL: each statement is prepared, which admits
+//! only one, and the transaction has to be the same from beginning to end.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use dbcraft_core::services::postgres_functions::forbidden_in_write;
+use dbcraft_core::services::write_review::WriteKind;
+use dbcraft_core::{
+    review_write, tokenize_for, ApprovedWrite, CancelHandle, CommitPermit, ConnectionConfig,
+    DbError, EngineKind, StreamConnector, WriteError, WriteReport, WriteSession,
+};
+use futures_util::{pin_mut, StreamExt};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+use tokio_postgres::error::SqlState;
+use tokio_postgres::types::ToSql;
+use tokio_postgres::{Client, Error};
+
+use crate::doubt::may_be_done;
+use crate::driver::{connect_client, map_pg_err};
+use crate::session::PostgresCancelHandle;
+
+/// Without it, closing the connection undoes everything as well, only later.
+const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(2);
+/// The server applies none of its limits to a `COMMIT`.
+const COMMIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct PostgresWriter {
+    client: Client,
+    server: Server,
+    cancel: Arc<Canceller>,
+}
+
+/// The server does not notice that nobody listens until it ends the statement, so whoever leaves
+/// halfway has to cancel it.
+struct Server {
+    conn_task: JoinHandle<()>,
+    cancel: Arc<PostgresCancelHandle>,
+    is_working: bool,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.conn_task.abort();
+        if let (true, Ok(runtime)) = (self.is_working, tokio::runtime::Handle::try_current()) {
+            let cancel = Arc::clone(&self.cancel);
+            runtime.spawn(async move { cancel.cancel().await });
+        }
+    }
+}
+
+/// The server forgets what arrives between two statements, so there is a mark as well.
+struct Canceller {
+    server: Arc<PostgresCancelHandle>,
+    is_requested: watch::Sender<bool>,
+}
+
+#[async_trait]
+impl CancelHandle for Canceller {
+    async fn cancel(&self) -> Result<(), DbError> {
+        self.is_requested.send_replace(true);
+        self.server.cancel().await
+    }
+}
+
+pub(crate) async fn open_writer(
+    config: &ConnectionConfig,
+    tunnel: Option<Arc<dyn StreamConnector>>,
+) -> Result<Box<dyn WriteSession>, DbError> {
+    if let Some(refusal) = config.refuses_agent_writes() {
+        return Err(DbError::Blocked(refusal.to_string()));
+    }
+    let (client, conn_task, _, route) = connect_client(config, tunnel).await?;
+    let server = Arc::new(PostgresCancelHandle::new(&client, route));
+    Ok(Box::new(PostgresWriter {
+        client,
+        server: Server {
+            conn_task,
+            cancel: Arc::clone(&server),
+            is_working: false,
+        },
+        cancel: Arc::new(Canceller {
+            server,
+            is_requested: watch::Sender::new(false),
+        }),
+    }))
+}
+
+#[async_trait]
+impl WriteSession for PostgresWriter {
+    fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
+        Arc::clone(&self.cancel) as Arc<dyn CancelHandle>
+    }
+
+    async fn write(
+        self: Box<Self>,
+        change: ApprovedWrite,
+        permit: Arc<dyn CommitPermit>,
+    ) -> Result<WriteReport, WriteError> {
+        let Self {
+            client,
+            mut server,
+            cancel,
+        } = *self;
+        let kinds = review(&change)?;
+        let mut cancelled = cancel.is_requested.subscribe();
+        let total = change.limits().total_timeout;
+
+        server.is_working = true;
+        // Which statement is running, if any, for when it does not end by itself.
+        let mut at = None;
+        let result = {
+            let prepare = prepare(&client, &change, &kinds, permit, &mut at);
+            tokio::select! {
+                // First, so that nothing goes on once it is cancelled.
+                biased;
+                _ = cancelled.wait_for(|is_requested| *is_requested) => None,
+                result = timeout(total, prepare) => Some(result),
+            }
+        };
+        let (error, is_running) = match result {
+            Some(Ok(Ok(report))) => {
+                server.is_working = false;
+                return commit(&client).await.map(|()| report);
+            }
+            // What got out of the transaction is not undone by cancelling.
+            Some(Ok(Err(error @ WriteError::Unknown(_)))) => (error, false),
+            // The server may say that it was cancelled before the mark is seen here.
+            Some(Ok(Err(error))) if !*cancel.is_requested.borrow() => (error, false),
+            Some(Err(_)) => (undone(at, too_long()), true),
+            _ => (undone(at, DbError::Cancelled), true),
+        };
+        let undo = async {
+            if is_running {
+                let _ = server.cancel.cancel().await;
+            }
+            client.batch_execute("ROLLBACK").await
+        };
+        let result = timeout(ROLLBACK_TIMEOUT, undo).await;
+        server.is_working = !matches!(result, Ok(Ok(())));
+        Err(error)
+    }
+}
+
+/// From here on there is no way back.
+async fn commit(client: &Client) -> Result<(), WriteError> {
+    match timeout(COMMIT_TIMEOUT, client.batch_execute("COMMIT")).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) if may_be_done(&error) => {
+            Err(WriteError::Unknown(map_pg_err(error).to_string()))
+        }
+        Ok(Err(error)) => Err(undone(None, map_pg_err(error))),
+        Err(_) => Err(WriteError::Unknown("el servidor no respondió".to_string())),
+    }
+}
+
+/// What each statement does, or the first reason not to run any.
+fn review(change: &ApprovedWrite) -> Result<Vec<WriteKind>, WriteError> {
+    let mut kinds = Vec::new();
+    for (i, sql) in change.statements().enumerate() {
+        let refused = |reason| undone(Some(i), DbError::Blocked(reason));
+        let review = review_write(sql, EngineKind::Postgres)
+            .map_err(|refusal| refused(refusal.reason.to_string()))?;
+        if let Some(name) = forbidden_in_write(sql) {
+            return Err(refused(format!("«{name}» no está permitido a los agentes")));
+        }
+        // One, because it has to be prepared as one.
+        kinds.push(review.statements[0].kind);
+    }
+    if kinds.contains(&WriteKind::Rows) && change.limits().max_rows.is_none() {
+        let reason = "falta el máximo de filas".to_string();
+        return Err(undone(None, DbError::Blocked(reason)));
+    }
+    Ok(kinds)
+}
+
+/// Everything but the `COMMIT`, which can only be the next thing.
+async fn prepare(
+    client: &Client,
+    change: &ApprovedWrite,
+    kinds: &[WriteKind],
+    permit: Arc<dyn CommitPermit>,
+    at: &mut Option<usize>,
+) -> Result<WriteReport, WriteError> {
+    let failed = |statement| move |error| undone(statement, explain(error));
+    let limits = change.limits();
+    let begin = format!(
+        "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;
+         SET LOCAL lock_timeout = {};
+         SET LOCAL statement_timeout = {};
+         SET LOCAL idle_in_transaction_session_timeout = {};
+         SET LOCAL standard_conforming_strings = on;",
+        millis(limits.lock_timeout),
+        millis(limits.statement_timeout),
+        millis(limits.total_timeout),
+    );
+    client.batch_execute(&begin).await.map_err(failed(None))?;
+    let identity = identity(client).await.map_err(failed(None))?;
+
+    let mut report = WriteReport::default();
+    let mut total = 0u64;
+    for (i, (sql, kind)) in change.statements().zip(kinds).enumerate() {
+        *at = Some(i);
+        let affected = match kind {
+            WriteKind::Rows if has_with(sql) => Some(run_counting(client, sql, i).await?),
+            WriteKind::Rows => Some(run(client, sql, i).await?),
+            WriteKind::Truncate | WriteKind::Structure => {
+                run(client, sql, i).await.map(|_| None)?
+            }
+        };
+        report.affected.push(affected);
+        total = total.saturating_add(affected.unwrap_or(0));
+        let max = limits.max_rows.unwrap_or(0);
+        if total > max {
+            return Err(WriteError::TooManyRows {
+                affected: total,
+                max,
+            });
+        }
+    }
+    *at = None;
+    // What was left for the end is checked now, while there are limits and it can be cancelled,
+    // so that nothing keeps the `COMMIT` waiting once it is allowed.
+    client
+        .batch_execute("SET CONSTRAINTS ALL IMMEDIATE")
+        .await
+        .map_err(failed(None))?;
+    if self::identity(client).await.map_err(failed(None))? != identity {
+        return Err(WriteError::Unknown(
+            "una sentencia terminó la transacción por su cuenta".to_string(),
+        ));
+    }
+    tokio::task::spawn_blocking(move || permit.authorize_commit())
+        .await
+        .map_err(|e| undone(None, DbError::Internal(e.to_string())))?
+        .map_err(WriteError::Withdrawn)?;
+    Ok(report)
+}
+
+/// Outside a transaction, or in another one, it is never the same.
+async fn identity(client: &Client) -> Result<i64, Error> {
+    let row = client
+        .query_one("SELECT pg_catalog.txid_current()", &[])
+        .await?;
+    Ok(row.get(0))
+}
+
+/// Runs a single statement and returns the rows that the server says it affected.
+async fn run(client: &Client, sql: &str, at: usize) -> Result<u64, WriteError> {
+    let failed = |error| undone(Some(at), explain(error));
+    let statement = client.prepare(sql).await.map_err(failed)?;
+    if !statement.params().is_empty() {
+        let reason = "la sentencia tiene parámetros ($1) sin valor".to_string();
+        return Err(undone(Some(at), DbError::Blocked(reason)));
+    }
+    let no_params: [&(dyn ToSql + Sync); 0] = [];
+    let rows = client
+        .query_raw(&statement, no_params)
+        .await
+        .map_err(failed)?;
+    pin_mut!(rows);
+    // To the end: with `RETURNING`, the rows are not for the agent, but it may fail in the last.
+    while let Some(row) = rows.next().await {
+        row.map_err(failed)?;
+    }
+    Ok(rows.rows_affected().unwrap_or(0))
+}
+
+/// The answer of the server only counts the last part: `WITH x AS (DELETE …) SELECT count(*)`
+/// says one row. Its statistics have them all, also those of triggers, so they can only be too
+/// many.
+async fn run_counting(client: &Client, sql: &str, at: usize) -> Result<u64, WriteError> {
+    let before = written(client, at).await?;
+    let told = run(client, sql, at).await?;
+    let rows = written(client, at).await?.saturating_sub(before);
+    Ok(match reads_at_the_end(sql) {
+        true => rows,
+        false => rows.max(told),
+    })
+}
+
+async fn written(client: &Client, at: usize) -> Result<u64, WriteError> {
+    let sql = "SELECT pg_catalog.current_setting('track_counts')::bool,
+                      coalesce(pg_catalog.sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint
+               FROM pg_catalog.pg_stat_xact_user_tables";
+    let row = client.query_one(sql, &[]).await;
+    let row = row.map_err(|error| undone(Some(at), explain(error)))?;
+    if !row.get::<_, bool>(0) {
+        let reason = "con «track_counts» desactivado no se pueden contar las filas de un WITH";
+        return Err(undone(Some(at), DbError::Blocked(reason.to_string())));
+    }
+    Ok(u64::try_from(row.get::<_, i64>(1)).unwrap_or(0))
+}
+
+fn has_with(sql: &str) -> bool {
+    let tokens = tokenize_for(sql, EngineKind::Postgres);
+    tokens.iter().any(|token| token.is_word(sql, "WITH"))
+}
+
+/// Whether what comes after the `WITH` is a query, whose rows are not changes.
+fn reads_at_the_end(sql: &str) -> bool {
+    let mut depth = 0usize;
+    for token in tokenize_for(sql, EngineKind::Postgres) {
+        if token.is_symbol(sql, "(") {
+            depth += 1;
+        } else if token.is_symbol(sql, ")") {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 {
+            let is_any = |words: &[&str]| words.iter().any(|word| token.is_word(sql, word));
+            if is_any(&["INSERT", "UPDATE", "DELETE", "MERGE"]) {
+                return false;
+            }
+            if is_any(&["SELECT", "TABLE", "VALUES"]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// For the server zero means without limit.
+fn millis(limit: Duration) -> u128 {
+    limit.as_millis().max(1)
+}
+
+fn explain(error: Error) -> DbError {
+    match error.code() {
+        // Cancelling has its own mark, so this is the limit.
+        Some(&SqlState::QUERY_CANCELED) => too_long(),
+        Some(&SqlState::LOCK_NOT_AVAILABLE) => {
+            DbError::Query("Otra sesión está usando esos datos y no los soltó a tiempo".to_string())
+        }
+        _ => map_pg_err(error),
+    }
+}
+
+fn undone(statement: Option<usize>, error: DbError) -> WriteError {
+    WriteError::Undone { statement, error }
+}
+
+fn too_long() -> DbError {
+    DbError::Query("tardó más de lo permitido".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_queries_read_at_the_end() {
+        for (sql, expected) in [
+            ("WITH a AS (DELETE FROM t RETURNING 1) SELECT 1", true),
+            ("WITH a AS (DELETE FROM t RETURNING 1) TABLE a", true),
+            ("WITH a AS (SELECT 1) DELETE FROM t", false),
+            ("INSERT INTO t WITH a AS (SELECT 1) SELECT * FROM a", false),
+        ] {
+            assert_eq!(reads_at_the_end(sql), expected, "{sql}");
+        }
+    }
+}

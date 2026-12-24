@@ -146,6 +146,12 @@ impl Statement<'_> {
                 return Err(RefusalReason::RunsCode);
             }
         }
+        // `CREATE TABLE … AS WITH x AS (DELETE …)`: rows that nobody would count.
+        // The words before tell it from a column called `delete`.
+        let is_query = |i: usize| i > 1 && (self.is(i - 2, "AS") || self.is(i - 2, "MATERIALIZED"));
+        if self.is(0, "CREATE") && self.writes().any(is_query) {
+            return Err(RefusalReason::NotAdmitted);
+        }
         // `CREATE SCHEMA` can carry other statements inside, such as `GRANT` or `CREATE TRIGGER`.
         if self.is(0, "CREATE") && self.is(object, "SCHEMA") {
             if self.has(&["AUTHORIZATION"]) || self.has(&["GRANT"]) {

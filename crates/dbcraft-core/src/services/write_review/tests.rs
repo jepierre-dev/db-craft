@@ -33,7 +33,7 @@ fn rows_and_structure_are_admitted() {
             WriteKind::Structure,
         ),
         (
-            "CREATE TABLE t (role text, \"grant\" text)",
+            "CREATE TABLE t (delete bool, role text, \"grant\" text)",
             WriteKind::Structure,
         ),
         (
@@ -129,6 +129,14 @@ fn the_rest_is_refused_for_what_it_is() {
         ("DROP OWNED BY r", Permissions),
         ("CREATE SCHEMA s GRANT ALL ON t TO r", Permissions),
         ("CREATE SCHEMA s CREATE TABLE t (a int)", NotAdmitted),
+        (
+            "CREATE TABLE u AS WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+            NotAdmitted,
+        ),
+        (
+            "CREATE TABLE u AS WITH d AS NOT MATERIALIZED (UPDATE t SET a = 1 RETURNING a) TABLE d",
+            NotAdmitted,
+        ),
         (
             "UPDATE pg_authid SET rolsuper = true WHERE true",
             SystemTable,
