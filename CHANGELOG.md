@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.3.0] - release date pending
+## [0.3.0] - 2026-12-24
 
 ### Added
 - AI agents can read the connections you choose, through a local MCP server that ships with the app. Everything is off by default, passwords are never shared and agents cannot write to your databases. Reading rows of a production connection needs its own confirmation, which is withdrawn if its user, its destination or its environment changes. See [docs/MCP.md](./docs/MCP.md) for what is guaranteed and what is not.
