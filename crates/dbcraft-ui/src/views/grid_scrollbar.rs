@@ -99,10 +99,12 @@ impl Bar {
             return None;
         }
         // Grabbing the thumb keeps it under the pointer; pressing elsewhere centers it there.
+        // Read before `data_mut`, which holds the lock of the context: asking again inside it
+        // would wait for ever.
+        let press = ui.input(|i| i.pointer.press_start_time());
+        let press = press.unwrap_or_default();
         let grab = ui.data_mut(|data| {
             let grab = data.get_temp_mut_or_insert_with(id, || (f64::NAN, thumb / 2.0));
-            let pressed_at = ui.ctx().input(|i| i.pointer.press_start_time());
-            let press = pressed_at.unwrap_or_default();
             if grab.0 != press {
                 let inside = along(pointer.to_vec2()) - self.start - offset;
                 let on_thumb = (0.0..=thumb).contains(&inside);
