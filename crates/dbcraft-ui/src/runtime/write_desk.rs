@@ -34,6 +34,8 @@ const MAX_REMEMBERED: usize = 16;
 
 const CHANGED: &str = "La conexión o su permiso cambió desde que se propuso.";
 const GONE: &str = "Ya no espera respuesta: el agente la retiró, o alguien la alteró.";
+/// The user answered another proposal of the same change.
+const REJECTED_WITH_ANOTHER: &str = "Rechazaste este mismo cambio en otra propuesta.";
 
 pub enum DeskEvent {
     Received(Box<WriteProposal>),
@@ -459,6 +461,16 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             },
         };
         let connection = asked.target.connection_id;
+        // The answer is for the change: the same one proposed again does not ask twice.
+        let (same, others) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|other| {
+                other.target.connection_id == connection && other.fingerprint == asked.fingerprint
+            });
+        self.waiting = others;
+        for other in same {
+            self.give_up(other, &ProposalAnswer::Rejected, REJECTED_WITH_ANOTHER);
+        }
         self.limits
             .reject(connection, asked.fingerprint, Instant::now());
         if withdraw_permission {
