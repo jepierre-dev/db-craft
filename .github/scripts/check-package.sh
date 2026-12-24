@@ -63,6 +63,16 @@ for file in "$binary" "$server"; do
 done
 report "contains the two executables, the licenses and the changelog"
 
+# --- Version ----------------------------------------------------------------------------------
+# An installed app asks this before replacing itself, and refuses the package without an answer.
+version=${name#dbcraft-v}
+version=${version%-*-*}
+for file in "$binary" "$server"; do
+  answer=$("$app/$file" --version | tr -d '\r') || fail "$file --version ended with an error"
+  [[ "$answer" == "${file%.exe} $version" ]] || fail "$file says it is '$answer', not $version"
+done
+report "both executables say they are $version"
+
 if [[ $os == windows ]]; then
   for file in "$binary" "$server"; do
     dlls=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-dlls.ps1")" \
