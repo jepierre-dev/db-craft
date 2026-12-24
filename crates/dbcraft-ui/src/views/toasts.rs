@@ -61,7 +61,8 @@ pub fn render_toasts(app: &mut DbCraftApp, ctx: &egui::Context) {
                 });
             }
             if has_notice {
-                let frame = card(&p, p.border).shadow(shadow);
+                // As in a dialog, for its buttons to stand out.
+                let frame = card(&p, p.border).fill(p.bg_panel).shadow(shadow);
                 agrees = frame.show(ui, |ui| update_notice(ui, &p)).inner;
             }
         });
