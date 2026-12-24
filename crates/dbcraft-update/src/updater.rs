@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::{ClientConfig, RootCertStore};
@@ -30,6 +30,9 @@ const PACKAGE_LIMIT: u64 = 200 * 1024 * 1024;
 const CHECK_WAIT: Duration = Duration::from_secs(60);
 /// Enough for less than 10 KB each second.
 const DOWNLOAD_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// What it takes the system to say that a program cannot start.
+const START_WAIT: Duration = Duration::from_millis(500);
 
 /// Turns `true` when the user cancels. Losing the other end also cancels.
 pub type Cancel = watch::Receiver<bool>;
@@ -188,12 +191,27 @@ impl Updater {
         }
     }
 
-    /// Opens the program that is now under the name of this one.
+    /// Where this program is, to tell the user.
+    pub fn program(&self) -> Option<String> {
+        self.program.as_ref().map(|path| path.display().to_string())
+    }
+
+    /// Opens the program that is now under the name of this one. It is also an error if it fails
+    /// at once, as when it lacks something of the system.
     pub fn start_installed(&self) -> io::Result<()> {
         let program = self.program.as_ref().ok_or(io::ErrorKind::NotFound)?;
         let mut command = Command::new(program);
         let nothing = command.stdin(Stdio::null()).stdout(Stdio::null());
-        nothing.stderr(Stdio::null()).spawn().map(drop)
+        let mut child = nothing.stderr(Stdio::null()).spawn()?;
+        let deadline = Instant::now() + START_WAIT;
+        while Instant::now() < deadline {
+            match child.try_wait()? {
+                None => std::thread::sleep(Duration::from_millis(20)),
+                Some(status) if status.success() => break,
+                Some(status) => return Err(io::Error::other(format!("se ha cerrado ({status})"))),
+            }
+        }
+        Ok(())
     }
 
     fn installable(&self) -> Result<Installation, Obstacle> {

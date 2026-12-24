@@ -44,8 +44,9 @@ pub fn render_updates_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
             theme::hairline(ui, p.border_subtle);
             ui.add_space(8.0);
             theme::checkbox(ui, &p, &mut automatic, "Buscar una vez al día");
-            let text = "Solo se pregunta a GitHub por las versiones publicadas, sin enviar nada \
-                        sobre ti, tu equipo o tus conexiones.";
+            let text = "Solo se pregunta a GitHub por las versiones publicadas. GitHub ve tu \
+                        dirección IP, como cualquier web, y nada más sobre ti, tu equipo o tus \
+                        conexiones.";
             ui.label(RichText::new(text).color(p.text_muted).small());
             ui.add_space(12.0);
             theme::button_row(ui, |ui| {
@@ -95,7 +96,12 @@ fn buttons(step: &UpdateStep, found: Option<&Found>) -> Vec<(&'static str, Press
                 Way::Install => ("Actualizar", Press::Update),
                 Way::Page(_) => PAGE,
             };
-            vec![update, ("Saltar esta versión", Press::Skip), CLOSE]
+            vec![
+                update,
+                ("Saltar esta versión", Press::Skip),
+                ("Buscar ahora", Press::Check),
+                CLOSE,
+            ]
         }
         (UpdateStep::Downloading { .. } | UpdateStep::Trying, _) => {
             vec![
@@ -107,10 +113,8 @@ fn buttons(step: &UpdateStep, found: Option<&Found>) -> Vec<(&'static str, Press
             ("Reiniciar ahora", Press::Restart),
             ("Más tarde", Press::Close),
         ],
-        (UpdateStep::Failed(_), Some(found)) if found.way == Way::Install => {
-            vec![("Reintentar", Press::Update), PAGE, CLOSE]
-        }
-        (UpdateStep::Failed(_), _) => vec![("Reintentar", Press::Check), PAGE, CLOSE],
+        (UpdateStep::Failed(_), _) => vec![("Reintentar", Press::Update), PAGE, CLOSE],
+        (UpdateStep::CheckFailed(_), _) => vec![("Reintentar", Press::Check), PAGE, CLOSE],
         (UpdateStep::Idle | UpdateStep::UpToDate, _) => {
             vec![("Buscar ahora", Press::Check), CLOSE]
         }
@@ -126,7 +130,10 @@ fn show_step(ui: &mut egui::Ui, p: &Palette, updates: &UpdatesState) {
     let version = found.map(|found| found.release.version.to_string());
     let version = version.unwrap_or_default();
     match &updates.step {
-        UpdateStep::Idle => line(ui, "Puedes comprobar si hay una versión más nueva."),
+        UpdateStep::Idle => line(
+            ui,
+            "Pulsa «Buscar ahora» para saber si hay una versión más nueva.",
+        ),
         UpdateStep::Checking => {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -183,7 +190,7 @@ fn show_step(ui: &mut egui::Ui, p: &Palette, updates: &UpdatesState) {
             }
             ui.label(RichText::new(text).color(p.text_secondary));
         }
-        UpdateStep::Failed(text) => {
+        UpdateStep::Failed(text) | UpdateStep::CheckFailed(text) => {
             theme::status_banner(ui, text, p.danger, p.danger_bg, p.danger_border);
         }
     }

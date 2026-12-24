@@ -28,10 +28,38 @@ struct Desk {
 }
 
 impl Desk {
+    /// Of somebody who already knows that it looks for new versions.
     fn new() -> Self {
+        let desk = Self::first_time();
+        desk.h.app.remember("update_told", "true");
+        desk
+    }
+
+    fn first_time() -> Self {
         let (world, data) = (World::new(), TempDir::new());
         let h = Self::window(&data, world.updater());
         Self { h, world, data }
+    }
+
+    /// The same data in a new window, as when it is opened again.
+    fn open_again(&mut self) {
+        self.h = Self::window(&self.data, self.world.updater());
+    }
+
+    /// As if the time to wait had passed.
+    fn a_day_later(&mut self) {
+        self.h.app.remember("update_next_check", "0");
+        self.let_startup_pass();
+    }
+
+    fn next_check(&self) -> Duration {
+        let next = self.h.app.updating.as_ref().unwrap().next_check;
+        next.saturating_duration_since(Instant::now())
+    }
+
+    fn look(&mut self) {
+        self.open();
+        self.h.click("Buscar ahora");
     }
 
     fn window(data: &TempDir, updater: Updater) -> Harness {
@@ -62,6 +90,10 @@ impl Desk {
             unreachable!();
         };
         text.clone()
+    }
+
+    fn wait_for_answer(&mut self) {
+        self.h.wait_for("respuesta", |app| !app.updates.is_busy());
     }
 
     fn open(&mut self) {
@@ -103,20 +135,21 @@ fn the_daily_check_tells_only_the_news_and_only_once() {
     assert!(desk.h.sees("DB Craft 0.5.0 está disponible"));
 
     // Another window, or this one opened again the same day.
-    desk.h = Desk::window(&desk.data, desk.world.updater());
+    desk.open_again();
     desk.let_startup_pass();
     desk.h.pause(0.1);
     assert_eq!(desk.h.app.updates.step, UpdateStep::Idle);
     assert_eq!(desk.checks(), 1);
 
     // The day after, or with a clock that was wrong.
-    for last in [0, i64::MAX] {
-        desk.h.app.remember("update_last_check", &last.to_string());
+    for next in [0, i64::MIN, i64::MAX] {
+        let next = next.to_string();
+        desk.h.app.remember("update_next_check", &next);
         desk.h.app.updates.step = UpdateStep::Idle;
         desk.let_startup_pass();
         desk.wait_until(UpdateStep::Offer);
     }
-    assert_eq!(desk.checks(), 3);
+    assert_eq!(desk.checks(), 4);
 }
 
 #[test]
@@ -136,9 +169,10 @@ fn without_network_it_only_complains_to_who_asked() {
     assert!(next > Instant::now() + Duration::from_secs(3_000));
     assert!(!h.sees("GitHub"));
     let store = h.app.store.as_ref().unwrap();
-    assert_eq!(store.get_setting("update_last_check").unwrap(), None);
+    assert_eq!(store.get_setting("update_next_check").unwrap(), None);
 
     h.app.open_updates();
+    h.click("Buscar ahora");
     h.wait_for("fallo", |app| !app.updates.is_busy());
     assert!(h.sees("No se pudo conectar con GitHub"));
     assert!(h.sees("Abrir página de descarga"));
@@ -147,32 +181,29 @@ fn without_network_it_only_complains_to_who_asked() {
 #[test]
 fn it_can_be_turned_off_and_a_version_skipped() {
     let mut desk = Desk::new();
-    desk.open();
+    desk.look();
     desk.wait_until(UpdateStep::Offer);
     assert!(desk.h.sees("Novedades") && desk.h.sees("• Algo nuevo"));
     desk.h.click("Saltar esta versión");
     assert!(!desk.h.app.updates.open && !desk.h.app.updates.has_news());
     assert_eq!(desk.setting("update_skipped").as_deref(), Some("0.5.0"));
 
-    desk.h = Desk::window(&desk.data, desk.world.updater());
-    desk.h.app.remember("update_last_check", "0");
-    desk.let_startup_pass();
-    desk.h
-        .wait_for("comprobación", |app| !app.updates.is_busy());
+    desk.open_again();
+    desk.a_day_later();
+    desk.wait_for_answer();
     assert!(!desk.h.app.updates.has_news());
     assert!(!desk.h.sees("0.5.0"));
     // It is still there for whoever asks.
-    desk.open();
+    desk.look();
     desk.wait_until(UpdateStep::Offer);
     assert!(desk.h.sees("Actualizar"));
 
     desk.h.click("Buscar una vez al día");
     assert_eq!(desk.setting("update_check").as_deref(), Some("false"));
     let checks = desk.checks();
-    desk.h = Desk::window(&desk.data, desk.world.updater());
+    desk.open_again();
     assert!(!desk.h.app.updates.automatic);
-    desk.h.app.remember("update_last_check", "0");
-    desk.let_startup_pass();
+    desk.a_day_later();
     desk.h.pause(0.1);
     assert_eq!(desk.checks(), checks);
 }
@@ -181,7 +212,7 @@ fn it_can_be_turned_off_and_a_version_skipped() {
 fn updates_and_restarts_only_after_the_usual_questions() {
     let mut desk = Desk::new();
     desk.h.connect();
-    desk.open();
+    desk.look();
     desk.wait_until(UpdateStep::Offer);
     // A reflex Enter does nothing: the keyboard starts in «Cerrar».
     desk.h.texts();
@@ -239,7 +270,7 @@ fn a_bad_signature_is_told_and_nothing_changes() {
     let signature = desk.world.asset("SHA256SUMS.txt.sig");
     let other = common::sign(b"something else");
     desk.world.answer(&signature, Answer::ok(other));
-    desk.open();
+    desk.look();
     desk.wait_until(UpdateStep::Offer);
     desk.h.click("Actualizar");
     let text = desk.wait_for_failure();
@@ -259,7 +290,7 @@ fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
         stop_at: Some(1_000),
         ..Answer::ok(desk.world.good_package("0.5.0"))
     });
-    desk.open();
+    desk.look();
     desk.wait_until(UpdateStep::Offer);
     desk.h.click("Actualizar");
     let advances = |step: &UpdateStep| matches!(step, UpdateStep::Downloading { total, .. } if total.is_some());
@@ -289,7 +320,7 @@ fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
 fn trying_the_new_programs_can_be_cancelled_and_does_not_delay_closing() {
     let mut desk = Desk::new();
     desk.world.publish(&desk.world.good_package(HANGS));
-    desk.open();
+    desk.look();
     desk.wait_until(UpdateStep::Offer);
     desk.h.click("Actualizar");
     desk.wait_until(UpdateStep::Trying);
@@ -313,7 +344,7 @@ fn the_apps_of_ai_are_only_mentioned_if_their_server_was_replaced() {
         if !has_server {
             std::fs::remove_file(desk.world.installed("dbcraft-mcp")).unwrap();
         }
-        desk.open();
+        desk.look();
         desk.wait_until(UpdateStep::Offer);
         desk.h.click("Actualizar");
         desk.wait_until(UpdateStep::Ready);
@@ -331,7 +362,7 @@ fn closing_does_not_wait_for_a_check() {
             ..Answer::ok("[]")
         },
     );
-    desk.open();
+    desk.look();
     desk.h
         .wait_for("pregunta", |app| app.updates.step == UpdateStep::Checking);
     while desk.checks() == 0 {
@@ -354,6 +385,7 @@ fn without_a_release_key_it_only_opens_the_page() {
     let updater = Updater::new(Version::new(0, 4, 0), Some(app), source);
     let mut h = Desk::window(&desk.data, updater);
     h.app.open_updates();
+    h.click("Buscar ahora");
     h.wait_for("oferta", |app| app.updates.step == UpdateStep::Offer);
     let found = h.app.updates.found.as_ref().unwrap();
     assert_eq!(found.way, Way::Page(Obstacle::NoKey));
@@ -374,8 +406,11 @@ fn it_is_in_the_palette_and_in_the_side_bar() {
     desk.h.type_text("actualiz");
     desk.h.key(Modifiers::NONE, Key::Enter);
     assert!(desk.h.app.updates.open);
+    assert_eq!(desk.checks(), 0, "nobody has asked for it yet");
     desk.world.answer(LIST, Answer::ok("[]"));
-    desk.h.wait_for("respuesta", |app| !app.updates.is_busy());
+    desk.h.click("Buscar ahora");
+    desk.wait_until(UpdateStep::UpToDate);
+    assert!(desk.h.sees("Es la última versión publicada."));
     assert!(desk.h.sees(TITLE) && desk.h.sees("Tienes DB Craft 0.4.0."));
     let output = desk.h.frame(Vec::new(), Modifiers::NONE);
     assert!(!asked_to_close(&output));
@@ -394,4 +429,172 @@ fn it_is_in_the_palette_and_in_the_side_bar() {
         }
     }
     panic!("no button opens it");
+}
+
+#[test]
+fn the_first_time_it_says_so_before_asking_anything() {
+    const NOTICE: &str = "DB Craft buscará versiones nuevas en GitHub";
+    let mut desk = Desk::first_time();
+    assert!(!desk.h.sees(NOTICE));
+    desk.let_startup_pass();
+    assert!(desk.h.sees(NOTICE) && desk.h.sees("dirección IP"));
+    assert!(!desk.h.app.dialog_open(), "nothing gets in the way");
+    // Closed at once, nobody can say that it was read.
+    desk.open_again();
+    desk.let_startup_pass();
+    assert!(desk.h.sees(NOTICE));
+
+    // Not answered, but in sight for a while: the next start goes ahead, and this one does not.
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(31));
+    desk.h.app.updating.as_mut().unwrap().noticed = long_ago;
+    desk.let_startup_pass();
+    desk.h.pause(0.1);
+    assert!(desk.h.sees(NOTICE));
+    assert_eq!(desk.checks(), 0);
+    desk.open_again();
+    desk.let_startup_pass();
+    desk.wait_until(UpdateStep::Offer);
+    assert!(!desk.h.sees(NOTICE));
+    assert_eq!(desk.checks(), 1);
+}
+
+#[test]
+fn the_notice_can_be_accepted_or_refused() {
+    let mut desk = Desk::first_time();
+    desk.let_startup_pass();
+    desk.h.click("De acuerdo");
+    desk.wait_until(UpdateStep::Offer);
+    assert_eq!(desk.checks(), 1);
+
+    let mut desk = Desk::first_time();
+    desk.let_startup_pass();
+    desk.h.click("No buscar");
+    assert!(desk.h.sees("No se buscarán versiones nuevas."));
+    assert_eq!(desk.setting("update_check").as_deref(), Some("false"));
+    for _ in 0..2 {
+        desk.a_day_later();
+        desk.h.pause(0.1);
+        assert!(!desk.h.app.updates.notice && !desk.h.app.updates.automatic);
+        desk.open_again();
+    }
+    assert_eq!(desk.checks(), 0);
+}
+
+#[test]
+fn opening_the_dialog_asks_nothing_and_turning_it_off_counts_in_every_window() {
+    let mut desk = Desk::new();
+    let mut other = Desk::window(&desk.data, desk.world.updater());
+    desk.open();
+    desk.h.pause(0.1);
+    assert_eq!(desk.h.app.updates.step, UpdateStep::Idle);
+    desk.h.click("Buscar una vez al día");
+    assert_eq!(desk.checks(), 0);
+
+    assert!(other.app.updates.automatic, "it does not know yet");
+    other.app.updating.as_mut().unwrap().next_check = Instant::now();
+    other.frame(Vec::new(), Modifiers::NONE);
+    other.pause(0.1);
+    assert_eq!(other.app.updates.step, UpdateStep::Idle);
+    assert!(!other.app.updates.automatic);
+    assert_eq!(desk.checks(), 0);
+}
+
+#[test]
+fn an_offer_is_replaced_by_a_newer_one() {
+    let mut desk = Desk::new();
+    desk.let_startup_pass();
+    desk.wait_until(UpdateStep::Offer);
+    let list = r#"[{"tag_name":"v0.6.0"},{"tag_name":"v0.5.0"}]"#;
+    desk.world.answer(LIST, Answer::ok(list));
+    desk.a_day_later();
+    desk.wait_for_answer();
+    assert!(desk.h.sees("DB Craft 0.6.0 está disponible. Mírala"));
+    assert_eq!(desk.checks(), 2);
+
+    // Without an answer, what was known is still there. Whoever asked is told.
+    desk.world.answer(LIST, Answer::status(500));
+    desk.a_day_later();
+    desk.wait_for_answer();
+    assert_eq!(desk.h.app.updates.step, UpdateStep::Offer);
+    desk.look();
+    desk.wait_for_answer();
+    assert!(desk.h.sees("GitHub ha respondido con el error 500"));
+    desk.h.click("Cerrar");
+    desk.open();
+    assert!(desk.h.sees("DB Craft 0.6.0 está disponible"));
+}
+
+#[test]
+fn a_refusal_is_not_the_check_of_the_day() {
+    const HOUR: u64 = 3_600;
+    let mut desk = Desk::new();
+    let about = |time: Duration, hours: u64| (hours * HOUR).abs_diff(time.as_secs()) < 60;
+    for (status, retry_after, hours) in [
+        (403, None, 1),
+        (429, Some(5 * HOUR), 5),
+        (503, Some(1), 4),
+        (500, None, 8),
+        (500, Some(1_000_000), 24),
+    ] {
+        let refusal = Answer {
+            retry_after,
+            ..Answer::status(status)
+        };
+        desk.world.answer(LIST, refusal);
+        desk.a_day_later();
+        desk.wait_for_answer();
+        assert!(about(desk.next_check(), hours), "{:?}", desk.next_check());
+    }
+    let checks = desk.checks();
+    // Neither does another start insist.
+    desk.open_again();
+    desk.let_startup_pass();
+    desk.h.pause(0.1);
+    assert_eq!(desk.checks(), checks);
+    assert!(about(desk.next_check(), 24));
+
+    desk.world.answer(LIST, Answer::ok("[]"));
+    desk.a_day_later();
+    desk.wait_for_answer();
+    desk.world.answer(LIST, Answer::status(403));
+    desk.a_day_later();
+    desk.wait_for_answer();
+    assert!(about(desk.next_check(), 1), "it starts again");
+}
+
+/// Cancelling stands for whatever ends the thread without an answer.
+#[test]
+fn a_check_that_dies_waits_an_hour() {
+    let mut desk = Desk::new();
+    let never = Answer {
+        stop_at: Some(1),
+        ..Answer::ok("[]")
+    };
+    desk.world.answer(LIST, never);
+    desk.let_startup_pass();
+    desk.h.app.cancel_update();
+    desk.wait_until(UpdateStep::Idle);
+    assert!(desk.next_check() > Duration::from_secs(3_500));
+    desk.look();
+    desk.h.app.cancel_update();
+    desk.wait_for_answer();
+    assert!(desk.h.sees("Se ha detenido por un error interno."));
+}
+
+#[test]
+fn if_it_cannot_open_again_there_is_something_to_tell() {
+    let mut desk = Desk::new();
+    desk.look();
+    desk.wait_until(UpdateStep::Offer);
+    desk.h.click("Actualizar");
+    desk.wait_until(UpdateStep::Ready);
+    assert_eq!(desk.h.app.start_again(), None, "nobody asked to restart");
+    desk.h.app.restart_to_update();
+    assert_eq!(desk.h.app.start_again(), None);
+    let program = desk.world.installed("dbcraft");
+    std::fs::write(&program, "not a program").unwrap();
+    let text = desk.h.app.start_again().unwrap();
+    assert!(text.contains(program.to_str().unwrap()), "{text}");
+    std::fs::remove_file(&program).unwrap();
+    assert!(desk.h.app.start_again().is_some());
 }

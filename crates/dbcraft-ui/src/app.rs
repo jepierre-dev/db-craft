@@ -286,7 +286,7 @@ impl DbCraftApp {
             .unwrap_or(1_000);
         let completes_as_typed = setting(completion::AUTOMATIC).as_deref() != Some("false");
         let updates = UpdatesState {
-            automatic: setting(updates::AUTOMATIC).as_deref() != Some("false"),
+            automatic: updates::is_automatic(setting(updates::AUTOMATIC).as_deref()),
             skipped: setting(updates::SKIPPED),
             ..UpdatesState::default()
         };
@@ -493,6 +493,15 @@ impl eframe::App for DbCraftApp {
         }
         self.finish_vault_changes();
         self.save_consoles_and_finish();
-        self.start_again();
+        // After everything that this process holds has been let go.
+        if let Some(problem) = self.start_again() {
+            tracing::error!("{problem}");
+            // There is no window left where it could be told.
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("DB Craft")
+                .set_description(problem)
+                .show();
+        }
     }
 }

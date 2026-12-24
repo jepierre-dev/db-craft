@@ -6,6 +6,8 @@ pub struct UpdatesState {
     pub open: bool,
     /// Look for them once a day without being asked.
     pub automatic: bool,
+    /// The user is being told, before the first time, that it is going to look for them.
+    pub notice: bool,
     /// A version that the user does not want to hear about.
     pub skipped: Option<String>,
     pub found: Option<Found>,
@@ -26,6 +28,7 @@ pub enum UpdateStep {
     #[default]
     Idle,
     Checking,
+    CheckFailed(String),
     UpToDate,
     /// There is a newer version, in `found`.
     Offer,
@@ -39,6 +42,7 @@ pub enum UpdateStep {
     Installing,
     /// The new version is in its place and will be the one that opens next time.
     Ready,
+    /// To install what is in `found`.
     Failed(String),
 }
 
@@ -52,6 +56,14 @@ impl UpdatesState {
                 .as_ref()
                 .is_some_and(|found| !self.is_skipped(&found.release)),
         }
+    }
+
+    /// What there is to show when nothing is going on.
+    pub fn rest(&mut self) {
+        self.step = match self.found {
+            Some(_) => UpdateStep::Offer,
+            None => UpdateStep::Idle,
+        };
     }
 
     pub fn is_skipped(&self, release: &Release) -> bool {
