@@ -166,7 +166,7 @@ fn same_columns(table: &Table, expected: &[String]) -> bool {
 }
 
 fn table_kind(sql: &str) -> OpaqueKind {
-    let words = dbcraft_core::services::leading_keywords(sql);
+    let words = dbcraft_core::services::leading_keywords(sql, EngineKind::Sqlite);
     if words.get(1).is_some_and(|w| w == "VIRTUAL") {
         OpaqueKind::VirtualTable
     } else {

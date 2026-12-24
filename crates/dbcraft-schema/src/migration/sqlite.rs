@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use dbcraft_core::domain::schema::{Column, ObjectId, QualifiedName, Risk, Table};
-use dbcraft_core::services::sql_lexer::{tokenize, TokenKind};
+use dbcraft_core::services::sql_lexer::{tokenize_for, TokenKind};
+use dbcraft_core::EngineKind;
 use dbcraft_core::EngineKind::Sqlite;
 
 use super::lookup::Object;
@@ -151,7 +152,7 @@ fn can_be_added(column: &Column) -> bool {
 }
 
 fn is_constant(default: &str) -> bool {
-    let tokens = tokenize(default);
+    let tokens = tokenize_for(default, EngineKind::Sqlite);
     let mut tokens = tokens.iter().peekable();
     tokens.next_if(|t| t.is_symbol(default, "-") || t.is_symbol(default, "+"));
     let is_literal = |text: &str| {

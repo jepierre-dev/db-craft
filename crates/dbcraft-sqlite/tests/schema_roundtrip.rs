@@ -222,5 +222,8 @@ async fn renames_made_in_the_database_never_look_like_drops() {
 async fn a_script_shown_to_the_user_can_be_split_back_into_statements() {
     let script = generate_ddl(&read(&SHOP[..6]).await, EngineKind::Sqlite);
     let sql = script.to_sql();
-    assert_eq!(split_statements(&sql).len(), script.statements.len());
+    assert_eq!(
+        split_statements(&sql, EngineKind::Sqlite).len(),
+        script.statements.len()
+    );
 }

@@ -1,11 +1,13 @@
+use crate::domain::EngineKind;
+
 /// Lexical category of a SQL token. Comments and whitespace are never emitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     /// Keyword, bare identifier or number.
     Word,
-    /// `'...'`, `E'...'` or `$tag$...$tag$`.
+    /// `'...'` in any engine; `E'...'` and `$tag$...$tag$` in PostgreSQL.
     StringLiteral,
-    /// `"..."` identifier.
+    /// `"..."` in any engine; `` `...` `` and `[...]` in SQLite.
     QuotedIdent,
     /// Any other single character (`;`, `(`, `=`...).
     Symbol,
@@ -35,39 +37,56 @@ impl Token {
 
 /// Single source of truth for reading SQL text. Every service that needs to know whether a
 /// character is code, string or comment goes through here, so they can never disagree.
-pub fn tokenize(sql: &str) -> Vec<Token> {
-    tokens(sql).collect()
+///
+/// Engines do disagree on where a comment ends, and code taken for a comment runs without anybody
+/// noticing. So whatever is going to run is read with the rules of the engine that runs it.
+pub fn tokenize_for(sql: &str, engine: EngineKind) -> Vec<Token> {
+    tokens(sql, engine).collect()
 }
 
-/// The same as `tokenize`, one by one, for those that do not need to keep them all.
-pub fn tokens(sql: &str) -> impl Iterator<Item = Token> + '_ {
+/// For text that does not run, or whose engine is not known. It reads it as PostgreSQL does.
+pub fn tokenize(sql: &str) -> Vec<Token> {
+    tokenize_for(sql, EngineKind::Postgres)
+}
+
+/// The same as `tokenize_for`, one by one, for those that do not need to keep them all.
+pub fn tokens(sql: &str, engine: EngineKind) -> impl Iterator<Item = Token> + '_ {
+    // SQLite reads nothing after a NUL, not even the end of a comment. PostgreSQL refuses it all.
+    let read = match engine {
+        EngineKind::Sqlite => sql.find('\0').unwrap_or(sql.len()),
+        EngineKind::Postgres => sql.len(),
+    };
+    let sql = &sql[..read];
     let mut position = 0;
     std::iter::from_fn(move || {
-        let token = next_token(sql, position)?;
+        let token = next_token(sql, position, engine)?;
         position = token.end;
         Some(token)
     })
 }
 
-fn next_token(sql: &str, mut i: usize) -> Option<Token> {
+fn next_token(sql: &str, mut i: usize, engine: EngineKind) -> Option<Token> {
     let bytes = sql.as_bytes();
     let len = bytes.len();
+    let postgres = engine == EngineKind::Postgres;
 
     while i < len {
         let start = i;
         let kind = match bytes[i] {
-            b if b.is_ascii_whitespace() => {
+            b if is_space(b) => {
                 i += 1;
                 continue;
             }
+            _ if !postgres && bytes[i..].starts_with(BYTE_ORDER_MARK) => {
+                i += BYTE_ORDER_MARK.len();
+                continue;
+            }
             b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                while i < len && bytes[i] != b'\n' {
-                    i += 1;
-                }
+                i = skip_line_comment(bytes, i, engine);
                 continue;
             }
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = skip_block_comment(bytes, i);
+                i = skip_block_comment(bytes, i, engine);
                 continue;
             }
             b'\'' => {
@@ -78,11 +97,20 @@ fn next_token(sql: &str, mut i: usize) -> Option<Token> {
                 i = skip_quoted(bytes, i, b'"', false);
                 TokenKind::QuotedIdent
             }
-            b'E' | b'e' if bytes.get(i + 1) == Some(&b'\'') => {
-                i = skip_quoted(bytes, i + 1, b'\'', true);
+            b'`' if !postgres => {
+                i = skip_quoted(bytes, i, b'`', false);
+                TokenKind::QuotedIdent
+            }
+            b'[' if !postgres => {
+                let close = bytes[i..].iter().position(|b| *b == b']');
+                i = close.map_or(len, |close| i + close + 1);
+                TokenKind::QuotedIdent
+            }
+            b'E' | b'e' if postgres && bytes.get(i + 1) == Some(&b'\'') => {
+                i = skip_escape_string(bytes, i + 1);
                 TokenKind::StringLiteral
             }
-            b'$' => match dollar_tag_end(bytes, i) {
+            b'$' if postgres => match dollar_tag_end(bytes, i) {
                 Some(after_open) => {
                     let tag = &sql[i..after_open];
                     i = sql[after_open..]
@@ -96,7 +124,9 @@ fn next_token(sql: &str, mut i: usize) -> Option<Token> {
                 }
             },
             b if is_word_byte(b) => {
-                while i < len && (is_word_byte(bytes[i]) || bytes[i] == b'$') {
+                // `1$$a$$` is a number and a string.
+                let is_name = !b.is_ascii_digit();
+                while i < len && (is_word_byte(bytes[i]) || is_name && bytes[i] == b'$') {
                     i += 1;
                 }
                 TokenKind::Word
@@ -117,8 +147,8 @@ fn next_token(sql: &str, mut i: usize) -> Option<Token> {
 }
 
 /// Bare words that open the statement, in uppercase and ignoring any comments before them.
-pub fn leading_keywords(sql: &str) -> Vec<String> {
-    tokenize(sql)
+pub fn leading_keywords(sql: &str, engine: EngineKind) -> Vec<String> {
+    tokenize_for(sql, engine)
         .iter()
         .take_while(|t| t.kind == TokenKind::Word)
         .map(|t| t.text(sql).to_ascii_uppercase())
@@ -133,6 +163,13 @@ pub fn ends_in_code(prefix: &str) -> bool {
     tokenize(&probe)
         .last()
         .is_some_and(|t| t.kind == TokenKind::Symbol && t.start == prefix.len())
+}
+
+const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
+
+/// The standard library leaves out the vertical tab, which both engines take for a space.
+fn is_space(b: u8) -> bool {
+    b.is_ascii_whitespace() || b == b'\x0b'
 }
 
 fn is_word_byte(b: u8) -> bool {
@@ -157,12 +194,52 @@ fn skip_quoted(bytes: &[u8], open: usize, quote: u8, backslash_escapes: bool) ->
     bytes.len()
 }
 
-pub(crate) fn skip_block_comment(bytes: &[u8], open: usize) -> usize {
+/// The end of `E'...'`, whose quote is at `open`. A string can go on after a line break, with
+/// another quote, and the backslashes still escape there.
+fn skip_escape_string(bytes: &[u8], mut open: usize) -> usize {
+    loop {
+        let end = skip_quoted(bytes, open, b'\'', true);
+        match continuation(bytes, end) {
+            Some(quote) => open = quote,
+            None => return end,
+        }
+    }
+}
+
+/// The quote that continues the string closed right before `i`: between them there are only
+/// blanks and line comments, with at least one line break.
+fn continuation(bytes: &[u8], mut i: usize) -> Option<usize> {
+    let mut has_break = false;
+    loop {
+        match *bytes.get(i)? {
+            b'\'' => return has_break.then_some(i),
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                i = skip_line_comment(bytes, i, EngineKind::Postgres);
+            }
+            b if is_space(b) => {
+                has_break |= matches!(b, b'\n' | b'\r');
+                i += 1;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// PostgreSQL ends the comment at any end of line, even a lone carriage return. SQLite only at a
+/// line feed. What ends it is not part of it.
+pub(crate) fn skip_line_comment(bytes: &[u8], open: usize, engine: EngineKind) -> usize {
+    let ends = |b: &u8| *b == b'\n' || (*b == b'\r' && engine == EngineKind::Postgres);
+    let length = bytes[open..].iter().position(ends);
+    length.map_or(bytes.len(), |length| open + length)
+}
+
+/// A comment inside another only counts in PostgreSQL. In SQLite the first `*/` ends it.
+pub(crate) fn skip_block_comment(bytes: &[u8], open: usize, engine: EngineKind) -> usize {
     let mut i = open + 2;
     let mut depth = 1usize;
     while i < bytes.len() && depth > 0 {
         match (bytes[i], bytes.get(i + 1)) {
-            (b'/', Some(b'*')) => {
+            (b'/', Some(b'*')) if engine == EngineKind::Postgres => {
                 depth += 1;
                 i += 2;
             }
@@ -244,11 +321,86 @@ mod tests {
     }
 
     #[test]
+    fn each_engine_ends_its_comments_in_its_own_way() {
+        use EngineKind::{Postgres, Sqlite};
+        for (sql, engine, code) in [
+            ("a -- b\rc", Postgres, "a c"),
+            ("a -- b\rc", Sqlite, "a"),
+            ("a -- b\r\nc", Postgres, "a c"),
+            ("a -- b\r\nc", Sqlite, "a c"),
+            ("a -- b\x0b\x0cc", Postgres, "a"),
+            ("a /* /* */ b */ c", Postgres, "a c"),
+            ("a /* /* */ b -- */ c", Sqlite, "a b"),
+            ("a /*/ b */ c", Sqlite, "a c"),
+            ("a /* b", Sqlite, "a"),
+            // After a NUL there is nothing, not even the line where the comment would end.
+            ("a -- b\0\nc", Sqlite, "a"),
+            ("a \0 b", Sqlite, "a"),
+        ] {
+            let words: Vec<_> = tokenize_for(sql, engine)
+                .iter()
+                .map(|t| t.text(sql))
+                .collect();
+            assert_eq!(words.join(" "), code, "{engine}: {sql:?}");
+        }
+    }
+
+    #[test]
+    fn each_engine_has_its_own_quotes() {
+        use EngineKind::{Postgres, Sqlite};
+        for (sql, engine, code) in [
+            ("[a'b] c -- '", Sqlite, "[a'b]|c"),
+            ("[a;\nb]c]", Sqlite, "[a;\nb]|c|]"),
+            ("`a``'b`c", Sqlite, "`a``'b`|c"),
+            ("a[1] b", Postgres, "a|[|1|]|b"),
+            ("e'\\' c", Sqlite, "e|'\\'|c"),
+            ("$a$ ; $a$", Sqlite, "$|a$|;|$|a$"),
+            ("$a$ ; $a$", Postgres, "$a$ ; $a$"),
+            ("a$$ ; $$", Postgres, "a$$|;|$$"),
+            ("1$$ ; $$", Postgres, "1|$$ ; $$"),
+            ("n'\\' b", Postgres, "n|'\\'|b"),
+            ("u&'\\' b", Postgres, "u|&|'\\'|b"),
+        ] {
+            let words: Vec<_> = tokenize_for(sql, engine)
+                .iter()
+                .map(|t| t.text(sql))
+                .collect();
+            assert_eq!(words.join("|"), code, "{engine}: {sql:?}");
+        }
+    }
+
+    #[test]
+    fn a_string_with_escapes_goes_on_after_a_line_break() {
+        for between in ["\n", "\r", " \x0b\n\x0c", " -- c\n", "\n -- c\r\n-- d\n\t"] {
+            let sql = format!("E'a'{between}'\\'' b");
+            assert_eq!(texts(&sql).len(), 2, "{sql:?}");
+            // Without escapes, the backslash is one more character.
+            assert_eq!(texts(&format!("'a'{between}'\\' b")).len(), 3);
+        }
+        for between in ["", " ", " /* c */\n", "\n/* c */", " x\n"] {
+            let sql = format!("E'a' {between}'\\'");
+            assert!(texts(&sql).len() > 1, "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn whatever_an_engine_takes_for_a_space_is_one() {
+        for engine in [EngineKind::Postgres, EngineKind::Sqlite] {
+            assert_eq!(tokenize_for("a \x0b\x0cb", engine).len(), 2);
+        }
+        let mark = "\u{feff}drop";
+        assert_eq!(leading_keywords(mark, EngineKind::Sqlite), ["DROP"]);
+        // For PostgreSQL it is a letter.
+        assert_eq!(leading_keywords(mark, EngineKind::Postgres).len(), 1);
+        assert_ne!(leading_keywords(mark, EngineKind::Postgres), ["DROP"]);
+    }
+
+    #[test]
     fn leading_keywords_ignore_comments() {
         assert_eq!(
-            leading_keywords("-- nota\n/* x */ rollback to a;"),
+            leading_keywords("-- nota\n/* x */ rollback to a;", EngineKind::Sqlite),
             vec!["ROLLBACK", "TO", "A"]
         );
-        assert!(leading_keywords("  -- nada").is_empty());
+        assert!(leading_keywords("  -- nada", EngineKind::Sqlite).is_empty());
     }
 }

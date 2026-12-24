@@ -2,7 +2,7 @@ mod keywords;
 
 use keywords::{keyword, SOFT};
 
-use dbcraft_core::services::sql_lexer::{tokenize, Token, TokenKind};
+use dbcraft_core::services::sql_lexer::{tokenize_for, Token, TokenKind};
 use dbcraft_core::EngineKind;
 
 /// Range of positions in `Text`, not of bytes.
@@ -21,7 +21,7 @@ pub(crate) struct Text<'a> {
 
 impl<'a> Text<'a> {
     pub(crate) fn new(sql: &'a str, engine: EngineKind) -> Self {
-        Self::from_tokens(sql, tokenize(sql), engine)
+        Self::from_tokens(sql, tokenize_for(sql, engine), engine)
     }
 
     pub(crate) fn from_tokens(sql: &'a str, tokens: Vec<Token>, engine: EngineKind) -> Self {

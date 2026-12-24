@@ -2,7 +2,7 @@ use super::*;
 use crate::services::sql_lexer::tokenize;
 
 fn fmt(sql: &str) -> String {
-    format_sql(sql).unwrap_or_else(|| panic!("no se formateó: {sql}"))
+    format_sql(sql, EngineKind::Postgres).unwrap_or_else(|| panic!("no se formateó: {sql}"))
 }
 
 /// Queries with everything that could go wrong when moving white space around.
@@ -56,6 +56,22 @@ fn code_tokens_are_the_same_before_and_after() {
 }
 
 #[test]
+fn comments_end_where_the_engine_says() {
+    use EngineKind::{Postgres, Sqlite};
+    for (sql, engine) in [
+        ("select 1 -- a\r,2 from t", Postgres),
+        ("select 1 -- a\r,2\nfrom t", Sqlite),
+        ("select 1 /* /* */ , 2 -- */\nfrom t", Sqlite),
+        ("select 1 /* /* */ , 2 */ from t", Postgres),
+        ("select [it's], `a'b`, 'c   d' from t", Sqlite),
+        ("select e'a'\n  '\\'', 2 from t", Postgres),
+    ] {
+        let once = format_sql(sql, engine).unwrap_or_else(|| panic!("{engine}: {sql:?}"));
+        assert_eq!(format_sql(&once, engine).as_ref(), Some(&once), "{sql:?}");
+    }
+}
+
+#[test]
 fn formatting_twice_changes_nothing() {
     for sql in TRICKY {
         let once = fmt(sql);
@@ -66,7 +82,7 @@ fn formatting_twice_changes_nothing() {
 #[test]
 fn comments_survive_in_order() {
     let comments = |sql: &str| -> Vec<String> {
-        scan(sql)
+        scan(sql, EngineKind::Postgres)
             .unwrap()
             .iter()
             .filter(|p| p.is_comment())
@@ -116,17 +132,30 @@ fn ddl_only_changes_the_case_of_keywords() {
 
 #[test]
 fn gives_up_when_a_name_contains_a_quote() {
-    assert_eq!(format_sql("select [it's], 'a   b' from t"), None);
-    assert_eq!(format_sql("select `it's`, 'a   b' from t"), None);
-    assert_eq!(format_sql("select arr[1 from t"), None);
+    assert_eq!(
+        format_sql("select [it's], 'a   b' from t", EngineKind::Postgres),
+        None
+    );
+    assert_eq!(
+        format_sql("select `it's`, 'a   b' from t", EngineKind::Postgres),
+        None
+    );
+    assert_eq!(
+        format_sql("select arr[1 from t", EngineKind::Postgres),
+        None
+    );
 }
 
 #[test]
 fn only_the_touched_statements_are_formatted() {
     let sql = "select 1  ;  select 'a;  b'  as x  ; select   3";
     let inside_the_string = sql.find(";  b").unwrap();
-    let (range, text) =
-        format_statements_in(sql, inside_the_string..inside_the_string + 1).unwrap();
+    let (range, text) = format_statements_in(
+        sql,
+        inside_the_string..inside_the_string + 1,
+        EngineKind::Postgres,
+    )
+    .unwrap();
     assert_eq!(&sql[range], "select 'a;  b'  as x");
     assert_eq!(text, "SELECT 'a;  b' AS x");
 }
@@ -191,9 +220,13 @@ fn random_token_soup_keeps_its_code_or_is_left_alone() {
             seed ^= seed << 17;
             sql.push_str(PARTS[(seed % PARTS.len() as u64) as usize]);
         }
-        if let Some(formatted) = format_sql(&sql) {
+        if let Some(formatted) = format_sql(&sql, EngineKind::Postgres) {
             assert_eq!(code(&sql), code(&formatted), "{sql:?}");
-            assert_eq!(format_sql(&formatted), Some(formatted.clone()), "{sql:?}");
+            assert_eq!(
+                format_sql(&formatted, EngineKind::Postgres),
+                Some(formatted.clone()),
+                "{sql:?}"
+            );
         }
     }
 }

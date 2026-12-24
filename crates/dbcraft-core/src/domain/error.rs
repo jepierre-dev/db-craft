@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use crate::domain::ssh::SshError;
+use crate::domain::EngineKind;
 use crate::services::sql_safety::tries_to_write;
 
 /// Unified error type returned by all database drivers and core operations.
@@ -66,9 +67,9 @@ pub enum DbError {
 impl DbError {
     /// Names the real reason when a guarded read of `sql` failed because it wanted to write. The
     /// engine may have answered with a syntax error, as a write does not fit where a query goes.
-    pub fn or_blocked_write(self, sql: &str) -> Self {
+    pub fn or_blocked_write(self, sql: &str, engine: EngineKind) -> Self {
         match self {
-            Self::Query(_) | Self::UnsupportedOperation(_) if tries_to_write(sql) => {
+            Self::Query(_) | Self::UnsupportedOperation(_) if tries_to_write(sql, engine) => {
                 Self::Blocked("la sentencia escribe y aquí solo se puede leer".to_string())
             }
             other => other,

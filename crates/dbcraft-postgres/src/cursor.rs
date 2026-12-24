@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{tokenize, OpenRead, QueryOptions, RowPage, RowSpace, RowStoreBuilder};
+use dbcraft_core::{
+    tokenize_for, EngineKind, OpenRead, QueryOptions, RowPage, RowSpace, RowStoreBuilder,
+};
 use futures_util::future::join;
 use futures_util::{pin_mut, StreamExt};
 use tokio::sync::Mutex;
@@ -104,7 +106,7 @@ impl From<dbcraft_core::DbError> for ReadError {
 /// Queries that only return rows and that `DECLARE CURSOR` accepts. Anything else, such as
 /// `INSERT ... RETURNING`, `CALL` or a `WITH` that writes, must run exactly as written.
 pub(crate) fn can_use_cursor(sql: &str) -> bool {
-    let tokens = tokenize(sql);
+    let tokens = tokenize_for(sql, EngineKind::Postgres);
     let first = tokens.iter().find(|t| !t.is_symbol(sql, "("));
     let starts = |word: &str| first.is_some_and(|t| t.is_word(sql, word));
     if starts("WITH") {

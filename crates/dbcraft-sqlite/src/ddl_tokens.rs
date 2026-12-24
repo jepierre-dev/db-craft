@@ -1,7 +1,7 @@
-use dbcraft_core::services::sql_lexer::{tokenize, Token, TokenKind};
+use dbcraft_core::services::sql_lexer::{tokenize_for, Token, TokenKind};
+use dbcraft_core::EngineKind;
 
-/// Forward-only reader over the text of a `CREATE` statement. It adds to the shared lexer the
-/// `[name]` and `` `name` `` identifiers that only SQLite accepts.
+/// Forward-only reader over the text of a `CREATE` statement.
 #[derive(Clone, Copy)]
 pub(crate) struct Cursor<'a> {
     sql: &'a str,
@@ -9,48 +9,7 @@ pub(crate) struct Cursor<'a> {
 }
 
 pub(crate) fn sqlite_tokens(sql: &str) -> Vec<Token> {
-    let mut merged: Vec<Token> = Vec::new();
-    let mut offset = 0;
-    // Whatever is inside those identifiers must not be read as SQL, so lexing restarts after each.
-    'restart: loop {
-        for token in tokenize(&sql[offset..]) {
-            let start = offset + token.start;
-            let end = offset + token.end;
-            let close = match &sql[start..end] {
-                "[" => "]",
-                "`" => "`",
-                _ => {
-                    merged.push(Token {
-                        kind: token.kind,
-                        start,
-                        end,
-                    });
-                    continue;
-                }
-            };
-            let end = closing(sql, end, close);
-            merged.push(Token {
-                kind: TokenKind::QuotedIdent,
-                start,
-                end,
-            });
-            offset = end;
-            continue 'restart;
-        }
-        return merged;
-    }
-}
-
-fn closing(sql: &str, mut from: usize, close: &str) -> usize {
-    while let Some(found) = sql[from..].find(close) {
-        let end = from + found + 1;
-        if close == "`" && sql[end..].starts_with('`') {
-            from = end + 1;
-        } else {
-            return end;
-        }
-    }
-    sql.len()
+    tokenize_for(sql, EngineKind::Sqlite)
 }
 
 impl<'a> Cursor<'a> {
