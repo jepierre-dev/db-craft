@@ -1,7 +1,10 @@
+#[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
+mod full_speed;
+
 use std::time::Instant;
 
 use dbcraft_diagram::{
-    layout, sample, Column, DiagramGraph, DiagramScene, Layout, Point, Rect, Relation, Table,
+    layout, sample, Column, DiagramGraph, DiagramScene, Layout, Mark, Point, Rect, Relation, Table,
 };
 
 fn graph(tables: usize, relations: &[(usize, usize)]) -> DiagramGraph {
@@ -13,6 +16,7 @@ fn graph(tables: usize, relations: &[(usize, usize)]) -> DiagramGraph {
     DiagramGraph {
         tables: (0..tables)
             .map(|i| Table {
+                mark: Mark::Same,
                 schema: String::new(),
                 name: format!("t{i}"),
                 columns: vec![column("id"), column("ref")],
@@ -21,6 +25,7 @@ fn graph(tables: usize, relations: &[(usize, usize)]) -> DiagramGraph {
         relations: relations
             .iter()
             .map(|&(source, target)| Relation {
+                mark: Mark::Same,
                 name: String::new(),
                 source,
                 source_columns: vec![1],
@@ -178,6 +183,7 @@ fn a_very_long_chain_does_not_overflow_the_stack() {
 #[test]
 #[ignore = "a measurement, only meaningful in release"]
 fn measure_layout() {
+    full_speed::ask_for_full_speed();
     let mut times = Vec::new();
     for _ in 0..30 {
         let graph = sample::synthetic(500, 700);

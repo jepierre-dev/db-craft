@@ -7,38 +7,44 @@ use dbcraft_core::domain::schema::{
 };
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
-    escapes_read_only, leading_keywords, CancelHandle, ColumnMeta, DatabaseSession, DbError,
-    ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage, RowStoreBuilder,
-    ServerInfo, TableDetails, TxState,
+    escapes_read_only, leading_keywords, tokenize, CancelHandle, ColumnMeta, DatabaseSession,
+    DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage,
+    RowStoreBuilder, ServerInfo, TableDetails, TxState,
 };
 use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{CancelToken, Client, Statement};
-use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::cursor::{self, can_use_cursor, ReadError, SharedCursor};
 use crate::driver::map_pg_err;
 use crate::introspection;
 use crate::migrator;
+use crate::route::Route;
 use crate::schema_reader;
 use crate::schema_version;
 use crate::type_mapper::push_pg_row;
 
-struct PostgresCancelHandle {
+pub(crate) struct PostgresCancelHandle {
     token: CancelToken,
-    /// Cancelling opens another connection, which needs the same protection as the first one.
-    tls: MakeRustlsConnect,
+    /// Cancelling opens another connection, which must go the same way as the first one.
+    route: Route,
+}
+
+impl PostgresCancelHandle {
+    pub(crate) fn new(client: &Client, route: Route) -> Self {
+        Self {
+            token: client.cancel_token(),
+            route,
+        }
+    }
 }
 
 #[async_trait]
 impl CancelHandle for PostgresCancelHandle {
     async fn cancel(&self) -> Result<(), DbError> {
-        self.token
-            .cancel_query(self.tls.clone())
-            .await
-            .map_err(|e| DbError::Connection(format!("No se pudo cancelar la consulta: {e}")))
+        self.route.cancel(&self.token).await
     }
 }
 
@@ -61,12 +67,9 @@ impl PostgresSession {
         server_info: ServerInfo,
         read_only: bool,
         migration_guard: MigrationGuard,
-        tls: MakeRustlsConnect,
+        route: Route,
     ) -> Self {
-        let cancel_handle = Arc::new(PostgresCancelHandle {
-            token: client.cancel_token(),
-            tls,
-        });
+        let cancel_handle = Arc::new(PostgresCancelHandle::new(&client, route));
         Self {
             client: Arc::new(client),
             cursor: SharedCursor::default(),
@@ -80,17 +83,26 @@ impl PostgresSession {
     }
 
     async fn run(&mut self, sql: &str, options: &QueryOptions) -> Result<Output, ReadError> {
+        // If this fails, nothing has run yet.
         let stmt = self.client.prepare(sql).await?;
+        let failed = match saves_when_it_ends(self.tx_state, sql) {
+            true => ReadError::when_saving,
+            false => ReadError::Server,
+        };
         if stmt.columns().is_empty() {
-            let affected = self.client.execute(&stmt, &[]).await?;
-            return Ok(Output::Affected(affected));
+            let affected = self.client.execute(&stmt, &[]).await;
+            return affected.map(Output::Affected).map_err(failed);
         }
         let page = if can_use_cursor(sql) {
             let in_transaction = self.tx_state != TxState::Idle;
             let slot = &self.cursor;
             cursor::open(&self.client, slot, &stmt, sql, options, in_transaction).await?
         } else {
-            self.run_as_written(&stmt, options).await?
+            let page = self.run_as_written(&stmt, options, failed).await;
+            match saves_when_it_ends(TxState::Idle, sql) {
+                true => page.map_err(ReadError::after_a_done_write)?,
+                false => page?,
+            }
         };
         Ok(Output::Rows {
             columns: column_metadata(&stmt),
@@ -104,16 +116,18 @@ impl PostgresSession {
         &self,
         stmt: &Statement,
         options: &QueryOptions,
+        failed: fn(tokio_postgres::Error) -> ReadError,
     ) -> Result<RowPage, ReadError> {
         let limit = options.max_rows.max(1);
         let mut builder = RowStoreBuilder::new(stmt.columns().len(), Arc::clone(&options.space));
         let mut truncated = false;
         let mut stored = Ok(());
         let no_params: [&(dyn ToSql + Sync); 0] = [];
-        let stream = self.client.query_raw(stmt, no_params).await?;
+        let stream = self.client.query_raw(stmt, no_params).await;
+        let stream = stream.map_err(failed)?;
         pin_mut!(stream);
         while let Some(row) = stream.next().await {
-            let row = row?;
+            let row = row.map_err(failed)?;
             if builder.len() == limit {
                 truncated = true;
             } else if stored.is_ok() {
@@ -151,9 +165,10 @@ impl PostgresSession {
     fn explain(&mut self, err: ReadError) -> DbError {
         let err = match err {
             ReadError::Server(err) => map_pg_err(err),
+            ReadError::Unconfirmed(err) => DbError::Unconfirmed(map_pg_err(err).to_string()),
             ReadError::Local(err) => err,
         };
-        if matches!(err, DbError::Connection(_)) {
+        if matches!(err, DbError::Connection(_) | DbError::Unconfirmed(_)) {
             self.tx_state = TxState::Idle;
         }
         err
@@ -202,7 +217,7 @@ fn column_metadata(stmt: &Statement) -> Vec<ColumnMeta> {
         .collect()
 }
 
-/// Whether `sql` is one of those that close the transaction, even if they are rejected.
+/// Whether `sql` asks to save the transaction and close it, even if it is rejected.
 fn ends_transaction(sql: &str) -> bool {
     let words = leading_keywords(sql);
     let first = words.first().map(String::as_str);
@@ -228,6 +243,33 @@ fn next_tx_state(current: TxState, sql: &str, succeeded: bool) -> TxState {
         Some("COMMIT" | "END" | "ROLLBACK" | "ABORT") => TxState::Idle,
         Some("PREPARE") if words.get(1).is_some_and(|w| w == "TRANSACTION") => TxState::Idle,
         _ => current,
+    }
+}
+
+/// Whether what `sql` does, or the transaction it ends, is saved as soon as it finishes.
+fn saves_when_it_ends(current: TxState, sql: &str) -> bool {
+    let words = leading_keywords(sql);
+    let second = words.get(1).map(String::as_str);
+    match (current, words.first().map(String::as_str)) {
+        (TxState::Idle, Some("COMMIT" | "END" | "ROLLBACK" | "ABORT")) => {
+            second == Some("PREPARED")
+        }
+        (
+            TxState::Idle,
+            Some(
+                "BEGIN" | "START" | "SHOW" | "SET" | "RESET" | "DISCARD" | "LISTEN" | "PREPARE"
+                | "DEALLOCATE" | "FETCH" | "MOVE" | "CLOSE",
+            ),
+        ) => false,
+        // With `ANALYZE` it runs what it explains, unless told otherwise.
+        (TxState::Idle, Some("EXPLAIN")) => tokenize(sql)
+            .iter()
+            .any(|t| t.is_word(sql, "ANALYZE") || t.is_word(sql, "ANALYSE")),
+        (TxState::Idle, _) => true,
+        (TxState::InTransaction, Some("COMMIT" | "END")) => true,
+        (TxState::InTransaction, Some("PREPARE")) => second == Some("TRANSACTION"),
+        // A failed transaction can only be undone.
+        _ => false,
     }
 }
 
@@ -275,6 +317,14 @@ impl DatabaseSession for PostgresSession {
         version.map(Some).map_err(map_pg_err)
     }
 
+    async fn search_path(&mut self) -> Result<Vec<String>, DbError> {
+        self.finish_read().await;
+        // Only the ones that exist, and without `pg_catalog`, which is always there.
+        let path = "SELECT pg_catalog.current_schemas(false)::text[]";
+        let row = self.client.query_one(path, &[]).await.map_err(map_pg_err)?;
+        Ok(row.get(0))
+    }
+
     async fn apply_migration(
         &mut self,
         request: &MigrationRequest,
@@ -301,13 +351,20 @@ impl DatabaseSession for PostgresSession {
         let start = Instant::now();
         let result = self.run(sql, &options).await;
         let elapsed_ms = start.elapsed().as_millis();
-        let accepted = !matches!(result, Err(ReadError::Server(_)));
+        let accepted = !matches!(
+            result,
+            Err(ReadError::Server(_) | ReadError::Unconfirmed(_))
+        );
+        // The answer of the server says `ROLLBACK`, but `tokio-postgres` does not hand it over.
+        let undone =
+            result.is_ok() && self.tx_state == TxState::FailedTransaction && ends_transaction(sql);
         self.tx_state = next_tx_state(self.tx_state, sql, accepted);
         if !accepted && self.tx_state != TxState::Idle && ends_transaction(sql) {
             self.tx_state = self.state_after_rejecting_the_end().await;
         }
 
         match result {
+            Ok(_) if undone => Err(DbError::Undone),
             Ok(Output::Affected(rows_affected)) => Ok(ExecutionOutcome::Affected {
                 rows_affected,
                 elapsed_ms,
@@ -356,6 +413,32 @@ impl DatabaseSession for PostgresSession {
 mod tests {
     use super::*;
     use TxState::{FailedTransaction, Idle, InTransaction};
+
+    #[test]
+    fn knows_what_is_saved_without_more_steps() {
+        for (current, sql, expected) in [
+            (Idle, "/* x */ insert into t values (1)", true),
+            (Idle, "COMMIT PREPARED 'a'", true),
+            (Idle, "COMMIT", false),
+            (Idle, "BEGIN", false),
+            (Idle, "SHOW search_path", false),
+            (Idle, "PREPARE p AS INSERT INTO t VALUES (1)", false),
+            (Idle, "EXECUTE p", true),
+            (Idle, "EXPLAIN (COSTS off) DELETE FROM t", false),
+            (Idle, "EXPLAIN ANALYZE DELETE FROM t", true),
+            (Idle, "explain (verbose, analyse) DELETE FROM t", true),
+            (Idle, "WITH d AS (DELETE FROM t RETURNING *) TABLE d", true),
+            (InTransaction, "INSERT INTO t VALUES (1)", false),
+            (InTransaction, "-- fin\nCOMMIT", true),
+            (InTransaction, "END", true),
+            (InTransaction, "PREPARE TRANSACTION 'a'", true),
+            (InTransaction, "PREPARE p AS SELECT 1", false),
+            (InTransaction, "ROLLBACK", false),
+            (FailedTransaction, "COMMIT", false),
+        ] {
+            assert_eq!(saves_when_it_ends(current, sql), expected, "{sql}");
+        }
+    }
 
     #[test]
     fn tracks_transactions_even_behind_comments() {

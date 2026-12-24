@@ -1,8 +1,13 @@
 mod catalog_race;
 mod cursor;
+mod doubt;
 mod driver;
+mod guarded;
+mod guarded_functions;
+mod guarded_values;
 mod introspection;
 mod migrator;
+mod route;
 mod schema_keys;
 mod schema_opaque_sql;
 mod schema_reader;
@@ -11,6 +16,7 @@ mod schema_sql;
 mod schema_version;
 mod session;
 mod tls;
+mod tunnel_stream;
 mod type_mapper;
 
 pub use driver::PostgresDriver;

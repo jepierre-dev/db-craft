@@ -10,6 +10,8 @@ use dbcraft_core::{
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_schema::{diff, generate_ddl};
 
+#[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
+mod full_speed;
 #[path = "../../dbcraft-schema/tests/common/speed.rs"]
 mod speed;
 
@@ -37,7 +39,8 @@ async fn drop_schema(session: &mut dyn DatabaseSession, schema: &str) {
 #[tokio::test]
 #[ignore = "only measures, and needs DBCRAFT_TEST_PG_URL"]
 async fn reads_five_thousand_tables() {
-    let schema = "dbcraft_test_many";
+    full_speed::ask_for_full_speed();
+    let schema = "dbcraft_speed_many";
     let mut session = open().await;
     let s = session.as_mut();
     drop_many(s, schema).await;

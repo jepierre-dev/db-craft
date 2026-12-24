@@ -6,7 +6,7 @@ use dbcraft_storage::{ConsoleBatch, ConsoleNotice, ConsoleSource, ConsoleStore, 
 use uuid::Uuid;
 
 /// How long closing the app may wait for the last save.
-const EXIT_WAIT: Duration = Duration::from_secs(3);
+pub const EXIT_WAIT: Duration = Duration::from_secs(3);
 
 pub enum ConsoleRequest {
     Save(ConsoleBatch),

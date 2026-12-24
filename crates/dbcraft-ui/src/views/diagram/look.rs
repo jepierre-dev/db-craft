@@ -12,6 +12,17 @@ pub enum Detail {
     Types,
 }
 
+impl Detail {
+    pub fn at(zoom: f32) -> Self {
+        // Below these the text would be under 7 points: noise that costs time to draw.
+        match zoom {
+            z if z >= 0.66 => Self::Types,
+            z if z >= 0.54 => Self::Columns,
+            _ => Self::Names,
+        }
+    }
+}
+
 /// Everything needed to turn the diagram into pixels in this frame.
 pub struct Look<'a> {
     pub p: &'a Palette,
@@ -23,17 +34,11 @@ pub struct Look<'a> {
 
 impl<'a> Look<'a> {
     pub fn new(p: &'a Palette, camera: Camera, corner: Pos2) -> Self {
-        // Below these the text would be under 7 points: noise that costs time to draw.
-        let detail = match camera.zoom {
-            z if z >= 0.66 => Detail::Types,
-            z if z >= 0.54 => Detail::Columns,
-            _ => Detail::Names,
-        };
         Self {
             p,
             camera,
             corner,
-            detail,
+            detail: Detail::at(camera.zoom),
         }
     }
 

@@ -20,8 +20,39 @@ pub enum StorageError {
     )]
     ConsolesChanged,
 
-    #[error("otra ventana de DB Craft ha cambiado esta conexión, y no se ha tocado nada")]
+    /// Nothing was touched.
+    #[error("otra ventana de DB Craft ha cambiado esta conexión")]
     ConnectionChanged,
+
+    /// Nothing was touched.
+    #[error(
+        "se está guardando en otra ventana de DB Craft, que puede estar esperando tu permiso para \
+         usar el llavero. Vuelve a intentarlo cuando termine"
+    )]
+    ConnectionBusy,
+
+    /// The destination and the secrets may be of different versions.
+    #[error(
+        "la última vez no terminó de guardarse, y no se sabe de qué servidor son sus contraseñas. \
+         Ábrela, escríbelas de nuevo y guárdala"
+    )]
+    ConnectionUnsettled,
+
+    #[error(
+        "{0}. Alguna contraseña ya ha cambiado en el llavero, así que la conexión no se podrá \
+         usar hasta que escribas de nuevo sus contraseñas y la guardes"
+    )]
+    SavedHalfway(Box<StorageError>),
+
+    #[error(
+        "{0}. La conexión sigue aquí, pero ya se ha borrado del llavero alguna de sus contraseñas: \
+         vuelve a eliminarla, o escríbelas de nuevo si quieres conservarla"
+    )]
+    DeletedHalfway(Box<StorageError>),
+
+    /// Whoever saves several times in a row, each one over the one before.
+    #[error("no se pudo guardar el cambio anterior de esta conexión")]
+    EarlierSaveFailed,
 
     #[error("Datos corruptos en almacenamiento local: {0}")]
     CorruptData(String),

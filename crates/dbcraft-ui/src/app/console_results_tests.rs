@@ -9,7 +9,10 @@ use dbcraft_core::{
     TxState,
 };
 use dbcraft_storage::{AppStore, MemorySecretStore, SecretStore, StorageError};
-use egui::{Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, ViewportEvent, ViewportId};
+use egui::{
+    Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, ViewportCommand, ViewportEvent,
+    ViewportId,
+};
 
 use super::tests::{key_event, Harness, TempDir};
 use crate::app::editing::editor_id;
@@ -388,12 +391,48 @@ fn neither_results_nor_values_nor_secret_filters_are_saved_with_the_consoles() {
     }
 }
 
-/// Waits until the background has written the consoles.
+#[test]
+fn closing_right_after_typing_a_password_that_cannot_be_saved_asks_first() {
+    let commands = |out: &egui::FullOutput| -> Vec<ViewportCommand> {
+        let ours = out.viewport_output.get(&ViewportId::ROOT);
+        ours.map_or_else(Vec::new, |v| v.commands.clone())
+    };
+    let close = |h: &mut Harness| {
+        let mut input = egui::RawInput::default();
+        let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
+        viewport.events.push(ViewportEvent::Close);
+        commands(&h.frame_with(input))
+    };
+    let vaults: [Arc<dyn SecretStore>; 2] = [Arc::new(MemorySecretStore::new()), Arc::new(NoVault)];
+    for (encrypted, vault) in [true, false].into_iter().zip(vaults) {
+        let dir = TempDir::new();
+        let store = AppStore::open_at_path(&dir.0.join("db.sqlite"), vault).unwrap();
+        let mut h = Harness::new(store);
+        h.wait_for("restauración", |app| app.autosave.restored);
+        h.write("ALTER ROLE app PASSWORD 'hunter2-hunter2'");
+        assert!(
+            close(&mut h).contains(&ViewportCommand::CancelClose),
+            "it is not known yet"
+        );
+        assert!(h.app.confirmation.is_none());
+        // The window asks to be closed again as soon as it knows.
+        let start = Instant::now();
+        while !commands(&h.frame(Vec::new(), Modifiers::NONE)).contains(&ViewportCommand::Close) {
+            assert!(start.elapsed() < Duration::from_secs(20), "it never closes");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let kept_open = close(&mut h).contains(&ViewportCommand::CancelClose);
+        assert_eq!(kept_open, !encrypted);
+        assert_eq!(h.app.confirmation.is_some(), !encrypted);
+    }
+}
+
+/// Waits until the background has written the consoles, or has said why it does not.
 fn saved(h: &mut Harness) {
     h.wait_for("autoguardado", |app| {
         let debounce = app.autosave.debounce.remaining(Instant::now());
-        app.autosave.sent.len() == app.tabs.len() && debounce.is_none()
+        let answered = app.autosave.unanswered == 0;
+        app.autosave.sent.len() == app.tabs.len() && debounce.is_none() && answered
     });
-    std::thread::sleep(Duration::from_millis(300));
     h.frame(Vec::new(), Modifiers::NONE);
 }

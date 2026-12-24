@@ -1,12 +1,14 @@
 mod brand;
 pub mod fonts;
 pub mod icons;
+mod named;
 pub mod palette;
 pub mod sql_highlight;
 mod widgets;
 
 pub use brand::paint_brand_logo;
 pub use icons::Icon;
+pub use named::{with_name, NamedButton};
 pub use palette::{Palette, ThemeMode};
 pub use widgets::*;
 

@@ -3,10 +3,13 @@
 use std::path::Path;
 use std::time::Instant;
 
-use dbcraft_core::{ConnectionConfig, ExecutionOutcome, ObjectKind, ObjectPath, TxState};
+use dbcraft_core::{
+    ConnectionConfig, DriverRegistry, ExecutionOutcome, ObjectKind, ObjectPath, TxState,
+};
 use dbcraft_storage::{AppStore, MemorySecretStore};
 use egui::{Key, Modifiers, ViewportEvent, ViewportId, ViewportInfo};
 
+use super::endless_read_tests::EndlessRead;
 use super::tests::{Harness, TempDir};
 use super::DbCraftApp;
 use crate::state::DiagramView;
@@ -16,21 +19,21 @@ const SHIFT: Modifiers = Modifiers {
     ..Modifiers::COMMAND
 };
 
-fn run(h: &mut Harness, sql: &str) {
+pub(super) fn run(h: &mut Harness, sql: &str) {
     let id = h.app.active_tab().unwrap().id;
     h.app.start_statements(id, vec![sql.to_string()], None);
     settle(h);
     assert_eq!(h.app.active_tab().unwrap().last_error, None, "{sql}");
 }
 
-fn settle(h: &mut Harness) {
+pub(super) fn settle(h: &mut Harness) {
     h.wait_for("terminar", |app| {
         let tab = app.active_tab().unwrap();
         tab.run.is_none() && tab.view.paging.request.is_none()
     });
 }
 
-fn rows_read(h: &Harness) -> usize {
+pub(super) fn rows_read(h: &Harness) -> usize {
     match &h.app.active_tab().unwrap().last_result {
         Some(ExecutionOutcome::Rows(rs)) => rs.rows.len(),
         _ => panic!("rows on screen"),
@@ -41,7 +44,7 @@ fn tx(h: &Harness) -> TxState {
     h.app.active_tab().unwrap().tx_state
 }
 
-fn wait_for_diagram(h: &mut Harness) {
+pub(super) fn wait_for_diagram(h: &mut Harness) {
     h.wait_for("leer el diagrama", |app| {
         app.diagram.as_ref().unwrap().reading.is_none()
     });
@@ -66,7 +69,7 @@ fn in_front(h: &Harness) -> bool {
     h.app.diagram_in_front()
 }
 
-fn connect(h: &mut Harness, config: ConnectionConfig) {
+pub(super) fn connect(h: &mut Harness, config: ConnectionConfig) {
     h.app.connect_to_saved(config);
     h.wait_for("conexión", |app| {
         app.active_connection.is_some() && app.connecting.is_none()
@@ -75,7 +78,7 @@ fn connect(h: &mut Harness, config: ConnectionConfig) {
 }
 
 /// Reads the diagram with a result half read, and goes on with the result.
-fn check_open_read(h: &mut Harness, table: &str) {
+pub(super) fn check_open_read(h: &mut Harness, table: &str) {
     run(h, &format!("SELECT * FROM {table} ORDER BY id"));
     assert_eq!(rows_read(h), 100);
     let names = read_diagram(h);
@@ -96,7 +99,7 @@ fn check_open_read(h: &mut Harness, table: &str) {
     assert_eq!(rs.rows.value(199, 0), Some(expected), "no row is skipped");
 }
 
-fn fill(table: &str) -> String {
+pub(super) fn fill(table: &str) -> String {
     format!(
         "INSERT INTO {table} WITH RECURSIVE n(i) AS \
          (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250) SELECT i, 'x' FROM n"
@@ -154,12 +157,13 @@ fn a_diagram_of_a_file_leaves_reads_and_transactions_of_consoles_alone() {
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 fn postgres_diagrams_leave_reads_and_transactions_of_consoles_alone() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     let mut h = Harness::in_memory();
     let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL");
     let mut config = ConnectionConfig::postgres("pg", "", 5432, "", "", None);
     config.url = Some(url);
     connect(&mut h, config);
-    let schema = format!("flow_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("dbc_test_{}", uuid::Uuid::new_v4().simple());
     run(&mut h, &format!("CREATE SCHEMA {schema}"));
     let table = format!("{schema}.items");
     run(
@@ -179,9 +183,16 @@ fn postgres_diagrams_leave_reads_and_transactions_of_consoles_alone() {
     assert_eq!(tx(&h), TxState::InTransaction);
     // A table that the console is changing is locked, and the view needs it.
     run(&mut h, &format!("ALTER TABLE {table} ADD COLUMN extra int"));
+    // Nobody has confirmed anything, so there is no need to read it again.
+    assert!(!read_diagram(&mut h).contains(&"borrador".to_string()));
+    let said = |h: &Harness| h.app.messages.entries().back().unwrap().text.clone();
+    assert!(!said(&h).contains("transacción sin terminar"));
+    h.app.open_new_tab();
+    run(&mut h, &format!("CREATE TABLE {schema}.otra (id int)"));
+    h.app.activate_tab(0);
     h.app.refresh_diagram();
     wait_for_diagram(&mut h);
-    let explanation = &h.app.messages.entries().back().unwrap().text;
+    let explanation = said(&h);
     assert!(
         explanation.contains("transacción sin terminar"),
         "{explanation}"
@@ -189,7 +200,6 @@ fn postgres_diagrams_leave_reads_and_transactions_of_consoles_alone() {
     assert_eq!(tx(&h), TxState::InTransaction);
     run(&mut h, "COMMIT");
     assert!(read_diagram(&mut h).contains(&"borrador".to_string()));
-    run(&mut h, &format!("DROP SCHEMA {schema} CASCADE"));
 }
 
 #[test]
@@ -270,7 +280,7 @@ fn diagrams_are_not_saved_as_consoles() {
     assert!(h.app.diagram.is_none());
 }
 
-fn ask_to_close(h: &mut Harness) -> bool {
+pub(super) fn ask_to_close(h: &mut Harness) -> bool {
     let info = ViewportInfo {
         events: vec![ViewportEvent::Close],
         ..ViewportInfo::default()
@@ -283,7 +293,7 @@ fn ask_to_close(h: &mut Harness) -> bool {
     commands.contains(&egui::ViewportCommand::CancelClose)
 }
 
-fn answer(h: &mut Harness) {
+pub(super) fn answer(h: &mut Harness) {
     let confirmation = h.app.confirmation.take().expect("a question");
     let ctx = h.ctx.clone();
     h.app.run_confirmed(confirmation.action, &ctx);
@@ -293,26 +303,41 @@ fn reading(app: &DbCraftApp) -> bool {
     app.diagram.as_ref().is_some_and(|d| d.reading.is_some())
 }
 
+/// The app shows it, and the database is at it.
+fn wait_until_reading(h: &mut Harness, engine: &EndlessRead) {
+    h.wait_for("la lectura", |app| reading(app) && engine.is_reading());
+}
+
 #[test]
 fn leaving_with_a_diagram_reading_asks_once_and_only_about_the_console() {
-    let mut h = Harness::in_memory();
-    connect(&mut h, ConnectionConfig::sqlite_memory("uno"));
+    let engine = EndlessRead::default();
+    let mut registry = DriverRegistry::new();
+    registry.register(engine.clone());
+    let mut h = Harness::with_drivers(AppStore::open_in_memory().unwrap(), registry);
+    // Files, so that consoles do not share the session that reads.
+    let folder = TempDir::new();
+    let file = |name: &str| {
+        let path = folder.0.join(format!("{name}.db"));
+        std::fs::write(&path, "").unwrap();
+        ConnectionConfig::sqlite_file(name, path.to_string_lossy())
+    };
+    connect(&mut h, file("uno"));
     let ctx = h.ctx.clone();
 
     // Only a diagram: nothing is lost, so nothing is asked.
     h.app.show_diagram(&ctx, DiagramView::All);
-    assert!(reading(&h.app));
+    wait_until_reading(&mut h, &engine);
     h.app.request_disconnect();
     assert!(h.app.confirmation.is_none());
     h.wait_for("desconectar", |app| app.active_connection.is_none());
     // An empty database can be read before it disconnects: a finished diagram stays.
     assert!(!reading(&h.app));
 
-    connect(&mut h, ConnectionConfig::sqlite_memory("uno"));
+    connect(&mut h, file("uno"));
     run(&mut h, "BEGIN");
     h.app.show_diagram(&ctx, DiagramView::All);
-    h.app
-        .connect_to_saved(ConnectionConfig::sqlite_memory("dos"));
+    wait_until_reading(&mut h, &engine);
+    h.app.connect_to_saved(file("dos"));
     let question = h.app.confirmation.as_ref().expect("a question");
     assert_eq!(question.reasons.len(), 1, "{:?}", question.reasons);
     assert!(question.reasons[0].contains("transacción"));
@@ -325,6 +350,7 @@ fn leaving_with_a_diagram_reading_asks_once_and_only_about_the_console() {
 
     run(&mut h, "BEGIN");
     h.app.show_diagram(&ctx, DiagramView::All);
+    wait_until_reading(&mut h, &engine);
     assert!(ask_to_close(&mut h));
     let question = h.app.confirmation.as_ref().expect("a question");
     assert_eq!(question.reasons.len(), 1, "{:?}", question.reasons);

@@ -175,3 +175,28 @@ fn a_connection_marked_halfway_undoes_the_plan() {
     assert!(error.contains("producción"), "{error}");
     assert_eq!(bench.state(), before);
 }
+
+#[test]
+fn a_connection_marked_while_the_commit_waits_undoes_the_plan() {
+    let bench = Bench::new();
+    let before = bench.state();
+    let reader = Connection::open(bench.folder.join("a.db")).unwrap();
+    reader.execute_batch("BEGIN; SELECT * FROM p;").unwrap();
+    let mut production = bench.config.clone();
+    production.color_tag = Some("prod".to_string());
+    let last = SQLITE_OPENING.len() + 2 + 2 + bench.request.plan.steps.len() - 1;
+    let result = bench.apply(last, move || {
+        let production = production.clone();
+        std::thread::spawn(move || {
+            sleep(Duration::from_millis(300));
+            MigrationGuard::connection_saved(&production);
+        });
+    });
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("producción"), "{error}");
+    drop(reader);
+    assert_eq!(bench.state(), before);
+    let wait = "SELECT timeout FROM pragma_busy_timeout";
+    let wait: i64 = bench.conn.query_row(wait, [], |row| row.get(0)).unwrap();
+    assert_eq!(wait, 5000);
+}

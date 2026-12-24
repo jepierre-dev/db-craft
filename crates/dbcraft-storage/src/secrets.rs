@@ -29,7 +29,7 @@ pub trait SecretStore: Send + Sync {
     }
 }
 
-fn password_account(connection_id: Uuid) -> String {
+pub(crate) fn password_account(connection_id: Uuid) -> String {
     format!("conn:{connection_id}")
 }
 

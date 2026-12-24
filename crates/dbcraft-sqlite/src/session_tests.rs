@@ -1,4 +1,6 @@
-use dbcraft_core::{apply_row_edits, DatabaseDriver, DbValue, EngineKind, ObjectKind, ResultSet};
+use dbcraft_core::{
+    apply_row_edits, DatabaseDriver, DbValue, EngineKind, ObjectKind, ResultSet, RowPool, RowSpace,
+};
 
 use super::*;
 use crate::SqliteDriver;
@@ -346,6 +348,24 @@ async fn a_write_with_more_rows_than_fit_tells_if_it_fails_at_the_end() {
 }
 
 #[tokio::test]
+async fn rows_that_cannot_be_kept_do_not_hide_that_the_write_was_done() {
+    let mut session = session_with(&["CREATE TABLE t (id INTEGER, v TEXT)"]).await;
+    let s = session.as_mut();
+    let no_room = || QueryOptions {
+        space: RowSpace::new(RowPool::new(0, None)),
+        ..QueryOptions::default()
+    };
+    let sql = format!("{} RETURNING id", numbers(25));
+    let err = s.execute(&sql, no_room()).await.unwrap_err();
+    assert!(matches!(err, DbError::Storage(_)), "{err}");
+    let told = err.to_string();
+    assert!(told.contains("sus cambios sí se hicieron"), "{told}");
+    assert_eq!(count(s, "SELECT count(*) FROM t").await, DbValue::Int(25));
+    let err = s.execute("SELECT * FROM t", no_room()).await.unwrap_err();
+    assert!(!err.to_string().contains("sus cambios"), "{err}");
+}
+
+#[tokio::test]
 async fn a_rejected_commit_leaves_the_transaction_open() {
     let mut session = session_with(&[
         "PRAGMA foreign_keys = ON",
@@ -379,4 +399,36 @@ async fn a_page_can_be_cancelled() {
     });
     assert!(matches!(s.fetch_more(id, 5).await, Err(DbError::Cancelled)));
     assert_eq!(count(s, "SELECT 7").await, DbValue::Int(7));
+}
+
+#[tokio::test]
+async fn reading_the_schema_leaves_alone_a_read_that_cannot_be_repeated() {
+    let mut session = session_with(&["CREATE TABLE t (id INTEGER)"]).await;
+    let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) \
+               SELECT i, random() FROM n";
+    let rows = open_rows(session.as_mut(), sql, 100).await;
+    let id = rows.more.expect("more rows").id;
+    assert!(session.schema_version().await.unwrap().is_some());
+    assert_eq!(session.read_schema().await.unwrap().tables.len(), 1);
+    let page = session.fetch_more(id, 100).await.unwrap();
+    assert_eq!(page.rows.len(), 100);
+    assert!(page.more.is_some());
+}
+
+/// While a read is open, SQLite keeps an interruption meant for something that already ended.
+#[tokio::test]
+async fn cancelling_a_read_of_the_schema_does_not_stop_the_open_read() {
+    let mut session = session_with(&["CREATE TABLE t (id INTEGER, v TEXT)", &numbers(25)]).await;
+    let s = session.as_mut();
+    let mut rs = open_rows(s, "SELECT * FROM t", 10).await;
+    let id = rs.more.expect("more rows").id;
+    assert_eq!(s.read_schema().await.unwrap().tables.len(), 1);
+    s.cancel_handle().cancel().await.unwrap();
+    rs.append(s.fetch_more(id, 5).await.unwrap());
+
+    s.cancel_handle().cancel().await.unwrap();
+    assert_eq!(s.read_schema().await.unwrap().tables.len(), 1);
+    rs.append(s.fetch_more(id, 100).await.unwrap());
+    let ids: Vec<_> = (0..25).map(|r| rs.rows.value(r, 0).unwrap()).collect();
+    assert_eq!(ids, (1..=25).map(DbValue::Int).collect::<Vec<_>>());
 }

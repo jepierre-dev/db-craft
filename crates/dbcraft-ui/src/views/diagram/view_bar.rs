@@ -1,10 +1,13 @@
+use std::time::Duration;
+
 use egui::{FontId, Margin, RichText, Ui};
 
 use super::Request;
-use crate::state::{DiagramState, DiagramView, LeftOut, MAX_LEVELS};
+use crate::state::{DiagramState, DiagramView, LeftOut, MinimapUse, MAX_LEVELS};
 use crate::theme::{self, Icon, Palette};
 use crate::views::count;
 
+const MINUTE: Duration = Duration::from_secs(60);
 const MENU_NAME: usize = 24;
 const MENU_HEIGHT: f32 = 320.0;
 
@@ -46,12 +49,10 @@ pub fn render(
 
 fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) -> Option<Request> {
     let mut request = None;
-    if diagram.reading.is_some() && diagram.scene.is_some() {
+    if diagram.reading.is_some() && diagram.source.is_some() {
         if theme::ghost_button(ui, p, "Cancelar", None, true).clicked() {
             request = Some(Request::CancelRead);
         }
-        ui.label(RichText::new("Leyendo...").color(p.text_muted).size(12.0));
-        ui.add(egui::Spinner::new().size(14.0));
     } else if diagram.connection.is_some() {
         let ready = can_refresh && diagram.reading.is_none();
         let icon = Some((Icon::Refresh, p.text_secondary));
@@ -65,21 +66,67 @@ fn actions(diagram: &DiagramState, ui: &mut Ui, p: &Palette, can_refresh: bool) 
             request = Some(Request::Refresh);
         }
     }
-    if diagram.scene.is_some() {
-        let (label, tip) = if diagram.minimap {
-            ("Ocultar minimapa", "Quita el plano de la esquina")
-        } else {
-            (
+    if diagram.editing.is_none() && diagram.connection.is_some() {
+        let ready = diagram.can_edit() && !diagram.is_arranging();
+        let edit = theme::ghost_button(ui, p, "Editar", None, ready).on_hover_text(
+            "Prepara cambios en la base de datos. No se aplican hasta que lo digas.",
+        );
+        if edit.clicked() {
+            request = Some(Request::StartEditing);
+        }
+    }
+    // The plan of changes takes the place of the drawing.
+    let shows_plan = diagram.editing.as_ref().is_some_and(|e| e.shows_page());
+    if diagram.scene.is_some() && !shows_plan {
+        let (label, tip) = match (diagram.minimap_use, diagram.minimap) {
+            (MinimapUse::AllInView, _) => (
                 "Mostrar minimapa",
-                "Aparece en la esquina cuando el diagrama no cabe entero",
-            )
+                "No hace falta ahora: el diagrama ya se ve entero. Acércalo para usarlo.",
+            ),
+            (MinimapUse::NoRoom, _) => (
+                "Mostrar minimapa",
+                "No cabe en un espacio tan pequeño. Agranda la ventana para usarlo.",
+            ),
+            (MinimapUse::Useful, true) => ("Ocultar minimapa", "Quita el plano de la esquina"),
+            (MinimapUse::Useful, false) => (
+                "Mostrar minimapa",
+                "Pone en la esquina un plano del diagrama entero",
+            ),
         };
-        let minimap = theme::ghost_button(ui, p, label, None, true).on_hover_text(tip);
+        let ready = diagram.minimap_use == MinimapUse::Useful;
+        let minimap = theme::ghost_switch(ui, p, "minimapa", label, ready).on_hover_text(tip);
         if minimap.clicked() {
             request = Some(Request::ToggleMinimap);
         }
     }
+    age(diagram, ui, p);
     request
+}
+
+/// How fresh the drawing is. It goes after the buttons, so that they stay where they are when
+/// the text changes.
+fn age(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
+    if diagram.source.is_none() || diagram.connection.is_none() {
+        return;
+    }
+    let read = diagram.read_at.map(|at| ago(at.elapsed()));
+    let is_checking = diagram.reading.is_some();
+    let (text, color) = match read {
+        _ if diagram.has_late_read() => (
+            "La base cambió: se actualizará cuando termines".to_string(),
+            p.warning,
+        ),
+        Some(age) if is_checking => (format!("Leído {age}, comprobando..."), p.text_muted),
+        Some(age) => (format!("Leído {age}"), p.text_muted),
+        None if is_checking => ("Leyendo...".to_string(), p.text_muted),
+        None => return,
+    };
+    ui.add_space(4.0);
+    ui.label(RichText::new(text).color(color).size(12.0));
+    if is_checking {
+        ui.add(egui::Spinner::new().size(14.0));
+    }
+    ui.ctx().request_repaint_after(MINUTE);
 }
 
 fn view_menu(diagram: &DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request> {
@@ -167,6 +214,15 @@ fn levels(diagram: &DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request> {
         }
     }
     request
+}
+
+fn ago(age: Duration) -> String {
+    let minutes = age.as_secs() / 60;
+    match (minutes, minutes / 60) {
+        (0, _) => "ahora mismo".to_string(),
+        (n, 0) => format!("hace {n} min"),
+        (_, hours) => format!("hace {hours} h"),
+    }
 }
 
 /// Nothing is left out without saying so.

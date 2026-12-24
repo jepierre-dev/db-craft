@@ -73,6 +73,14 @@ impl WorkerCommand {
                 let _ = reply.send(handle_table_details(conn, &path));
                 None
             }
+            WorkerCommand::ReadSchema { reply } => {
+                let _ = reply.send(schema_reader::read_schema(conn));
+                None
+            }
+            WorkerCommand::SchemaVersion { reply } => {
+                let _ = reply.send(schema_reader::schema_version(conn));
+                None
+            }
             other => Some(other),
         }
     }
@@ -285,15 +293,7 @@ fn run_worker(
                     }
                 }
             },
-            // Any open statement is already released here, so none of these finds a read in its way.
-            WorkerCommand::ReadSchema { reply } => {
-                let _ = reply.send(schema_reader::read_schema(&conn));
-                continue;
-            }
-            WorkerCommand::SchemaVersion { reply } => {
-                let _ = reply.send(schema_reader::schema_version(&conn));
-                continue;
-            }
+            // Any open statement is already released here, so it does not find a read in its way.
             WorkerCommand::Migrate {
                 request,
                 operation,
@@ -317,7 +317,10 @@ fn run_worker(
                 let _ = reply.send(closed.map_err(|(_, err)| DbError::Connection(err.to_string())));
                 return;
             }
-            WorkerCommand::ListChildren { .. } | WorkerCommand::TableDetails { .. } => continue,
+            WorkerCommand::ListChildren { .. }
+            | WorkerCommand::TableDetails { .. }
+            | WorkerCommand::ReadSchema { .. }
+            | WorkerCommand::SchemaVersion { .. } => continue,
         };
         paused = end.paused;
         next = end.next;

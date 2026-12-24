@@ -4,12 +4,15 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Error, IsolationLevel, Transaction};
 
 use crate::catalog_race::{changing, ReadError};
+use crate::doubt::may_be_done;
 use crate::driver::map_pg_err;
 use crate::schema_reader::read_inside;
 
 /// First version with `pg_input_is_valid`.
 const INPUT_CHECK_VERSION: i32 = 160_000;
 const INPUT_CHECK: &str = "pg_input_is_valid(";
+/// First version that adds values to an enum inside a transaction. It still cannot use them there.
+const ENUM_IN_TRANSACTION_VERSION: i32 = 120_000;
 
 /// Runs an approved plan: what has to go first, the transaction, and what cannot be in it.
 /// Dropping the future halfway undoes the transaction.
@@ -19,16 +22,17 @@ pub(crate) async fn apply(
     request: &MigrationRequest,
 ) -> Result<MigrationReport, MigrationError> {
     let mut run = Run {
+        guard,
         request,
         report: MigrationReport::default(),
         done_outside: Vec::new(),
-        can_check_input: false,
+        version: 0,
     };
     let version = client
         .query_one("SELECT current_setting('server_version_num')::int", &[])
         .await
         .map_err(|e| run.failed(None, e))?;
-    run.can_check_input = version.get::<_, i32>(0) >= INPUT_CHECK_VERSION;
+    run.version = version.get(0);
 
     let has = |phase| request.plan.steps_in(phase).next().is_some();
     if has(StepPhase::BeforeTransaction) {
@@ -45,9 +49,8 @@ pub(crate) async fn apply(
             let result = tx.batch_execute(&step.sql).await;
             result.map_err(|e| run.failed(Some(i), e))?;
         }
-        let still_allowed = guard.allow_changes();
-        still_allowed.map_err(|reason| run.failure(None, reason))?;
-        tx.commit().await.map_err(|e| run.commit_failed(e))?;
+        run.still_allowed()?;
+        tx.commit().await.map_err(|e| run.final_failed(None, e))?;
         let steps = request.plan.steps_in(StepPhase::Transaction);
         run.done_outside
             .extend(steps.map(|(_, step)| step.explanation.clone()));
@@ -57,11 +60,12 @@ pub(crate) async fn apply(
 }
 
 struct Run<'a> {
+    guard: &'a MigrationGuard,
     request: &'a MigrationRequest,
     report: MigrationReport,
     /// What is already final, whatever happens next.
     done_outside: Vec<String>,
-    can_check_input: bool,
+    version: i32,
 }
 
 impl Run<'_> {
@@ -118,7 +122,7 @@ impl Run<'_> {
 
         let mut problems = Vec::new();
         for check in &self.request.plan.checks {
-            if !self.can_check_input && check.sql.contains(INPUT_CHECK) {
+            if self.version < INPUT_CHECK_VERSION && check.sql.contains(INPUT_CHECK) {
                 let what = check.message.replace(": {n}", "");
                 let note = format!("PostgreSQL anterior a 16: no se comprobó si hay {what}");
                 if !self.report.notes.contains(&note) {
@@ -140,10 +144,38 @@ impl Run<'_> {
         }
     }
 
-    async fn outside(&mut self, client: &Client, phase: StepPhase) -> Result<(), MigrationError> {
-        for (i, step) in self.request.plan.steps_in(phase) {
-            let result = client.batch_execute(&step.sql).await;
-            result.map_err(|e| self.failed(Some(i), e))?;
+    /// The connection may have become production, or read-only, while the plan was running.
+    fn still_allowed(&self) -> Result<(), MigrationError> {
+        let allowed = self.guard.allow_changes();
+        allowed.map_err(|reason| self.failure(None, reason))
+    }
+
+    /// What cannot go with the rest. A step waits for its own locks, and only inside a
+    /// transaction can it be asked again after that wait: `CREATE INDEX CONCURRENTLY` does not
+    /// admit one, so there the last moment to stop is before it starts.
+    async fn outside(
+        &mut self,
+        client: &mut Client,
+        phase: StepPhase,
+    ) -> Result<(), MigrationError> {
+        let request = self.request;
+        for (i, step) in request.plan.steps_in(phase) {
+            self.still_allowed()?;
+            let adds_value = phase == StepPhase::BeforeTransaction;
+            if adds_value && self.version >= ENUM_IN_TRANSACTION_VERSION {
+                let failed = |e| self.failed(Some(i), e);
+                let tx = client.transaction().await.map_err(failed)?;
+                let timeout = request.plan.options.lock_timeout_ms;
+                let timeout = format!("SET LOCAL lock_timeout = '{timeout}ms'");
+                tx.batch_execute(&timeout).await.map_err(failed)?;
+                tx.batch_execute(&step.sql).await.map_err(failed)?;
+                self.still_allowed()?;
+                let result = tx.commit().await;
+                result.map_err(|e| self.final_failed(Some(i), e))?;
+            } else {
+                let result = client.batch_execute(&step.sql).await;
+                result.map_err(|e| self.final_failed(Some(i), e))?;
+            }
             self.done_outside.push(step.explanation.clone());
         }
         Ok(())
@@ -162,27 +194,42 @@ impl Run<'_> {
         self.failure(step, reason)
     }
 
-    fn commit_failed(&self, error: Error) -> MigrationError {
-        // Without an answer from the server there is no way to know.
-        if error.as_db_error().is_none() {
-            return MigrationError::Failed {
-                step: None,
-                reason: map_pg_err(error).to_string(),
-                state: "La conexión se perdió mientras se confirmaban los cambios: pueden estar \
-                        todos aplicados o ninguno. Vuelve a conectar y compara"
-                    .to_string(),
-                backups: Vec::new(),
-            };
+    /// The same for what cannot be undone: a step outside the transaction, or its `COMMIT`.
+    /// Without an answer from the server there is no way to know whether it was done.
+    fn final_failed(&self, step: Option<usize>, error: Error) -> MigrationError {
+        if !may_be_done(&error) {
+            return self.failed(step, error);
         }
-        self.failed(None, error)
+        let done = match &self.done_outside[..] {
+            [] => String::new(),
+            done => format!("Queda aplicado: {}. ", done.join("; ")),
+        };
+        let unknown = match step {
+            Some(_) => "ese paso puede estar aplicado o no, y los siguientes no se hicieron",
+            None => "los cambios de la transacción pueden estar todos aplicados o ninguno",
+        };
+        MigrationError::Failed {
+            step,
+            reason: self.reason(step, map_pg_err(error).to_string()),
+            state: format!(
+                "{done}{}: {unknown}. No se ha repetido nada. Vuelve a leer la base para ver \
+                 cómo quedó",
+                MigrationError::NO_ANSWER
+            ),
+            backups: Vec::new(),
+        }
+    }
+
+    fn reason(&self, step: Option<usize>, reason: String) -> String {
+        match step.map(|i| &self.request.plan.steps[i]) {
+            Some(step) => format!("Falló «{}»: {reason}", step.explanation),
+            None => reason,
+        }
     }
 
     fn failure(&self, step: Option<usize>, reason: String) -> MigrationError {
         let step_failed = step.map(|i| &self.request.plan.steps[i]);
-        let reason = match step_failed {
-            Some(step) => format!("Falló «{}»: {reason}", step.explanation),
-            None => reason,
-        };
+        let reason = self.reason(step, reason);
         let mut state = if self.done_outside.is_empty() {
             "No se cambió nada: el esquema y los datos siguen como estaban".to_string()
         } else {

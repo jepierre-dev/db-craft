@@ -13,13 +13,14 @@ enum Action {
     Run(RunScope),
     Cancel,
     Explain,
-    Switch(ConnectionConfig),
+    Switch(Box<ConnectionConfig>),
     NewConnection,
     QuickSql(&'static str),
     OpenFile,
     SaveFile { choose_path: bool },
     Edit(EditorCommand),
     Find,
+    ToggleCompletion,
     DiscardConsoles,
 }
 
@@ -82,7 +83,8 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
                     action = Some(Action::Explain);
                 }
 
-                console_menu(ui, p, app.discardable_consoles(), &mut action);
+                let automatic = app.completion.automatic;
+                console_menu(ui, p, app.discardable_consoles(), automatic, &mut action);
                 if large {
                     ui.scope(|ui| theme::compact_tag(ui, "TEXTO GRANDE", p.warning, p.warning_bg))
                         .response
@@ -133,7 +135,7 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
         Some(Action::Run(scope)) => app.run_active_tab(scope),
         Some(Action::Cancel) => app.cancel_active_query(),
         Some(Action::Explain) => app.explain_active_tab(),
-        Some(Action::Switch(cfg)) => app.connect_to_saved(cfg),
+        Some(Action::Switch(cfg)) => app.connect_to_saved(*cfg),
         Some(Action::NewConnection) => app.conn_form.open_new(EngineKind::Postgres),
         Some(Action::QuickSql(sql)) => app.run_quick_sql(sql),
         Some(Action::OpenFile) => app.open_sql_file(),
@@ -143,12 +145,22 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
             app.focus_editor = true;
         }
         Some(Action::Find) => app.find.show(true, ""),
+        Some(Action::ToggleCompletion) => {
+            app.toggle_automatic_completion();
+            app.focus_editor = true;
+        }
         Some(Action::DiscardConsoles) => app.ask_to_discard_consoles(),
         None => {}
     }
 }
 
-fn console_menu(ui: &mut egui::Ui, p: &Palette, discardable: usize, action: &mut Option<Action>) {
+fn console_menu(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    discardable: usize,
+    completes_as_typed: bool,
+    action: &mut Option<Action>,
+) {
     theme::chevron_menu(ui, p, "SQL", |ui| {
         let mut entry = |ui: &mut egui::Ui, label: &str, chosen: Action| {
             if ui.button(label).clicked() {
@@ -168,6 +180,14 @@ fn console_menu(ui: &mut egui::Ui, p: &Palette, discardable: usize, action: &mut
             ui.separator();
             let label = format!("Descartar consolas ilegibles ({discardable})...");
             entry(ui, &label, Action::DiscardConsoles);
+        }
+        ui.separator();
+        let mut checked = completes_as_typed;
+        let tip = "Con Ctrl+Espacio las tienes siempre";
+        let choice = theme::checkbox(ui, p, &mut checked, "Sugerir al escribir");
+        if theme::clicked_once(&choice.on_hover_text(tip)) {
+            *action = Some(Action::ToggleCompletion);
+            ui.close_menu();
         }
     });
 }
@@ -189,7 +209,7 @@ fn target_selector(
     action: &mut Option<Action>,
 ) {
     let selected = match (&app.active_connection, &app.connecting) {
-        (_, Some(name)) => RichText::new(format!("Conectando a {name}...")).color(p.warning),
+        (_, Some(connecting)) => RichText::new(connecting.text()).color(p.warning),
         (Some(active), None) => {
             let (tag, _, _) = engine_tag(active.config.engine, p);
             RichText::new(format!("[{tag}] {}", active.config.name))
@@ -211,7 +231,7 @@ fn target_selector(
     if let Some(cfg) = remembered_connection(app) {
         let tip = format!("Conectar a «{}», la última usada en esta consola", cfg.name);
         if theme::icon_button(ui, p, Icon::Database, p.accent_fg, &tip, true).clicked() {
-            *action = Some(Action::Switch(cfg.clone()));
+            *action = Some(Action::Switch(Box::new(cfg.clone())));
         }
     }
     egui::ComboBox::from_id_salt("console_target_db_combo")
@@ -230,7 +250,7 @@ fn target_selector(
                     .unwrap_or_default();
                 let text = format!("[{tag}] {}{group}", cfg.name);
                 if ui.selectable_label(is_current, text).clicked() && !is_current {
-                    *action = Some(Action::Switch(cfg.clone()));
+                    *action = Some(Action::Switch(Box::new(cfg.clone())));
                 }
             }
             ui.separator();
@@ -277,6 +297,8 @@ fn transaction_strip(
                             .fill(p.success_bg)
                             .stroke(Stroke::new(1.0_f32, p.success))
                             .corner_radius(CornerRadius::same(6));
+                    // Without it, ROLLBACK takes its place.
+                    let commit = theme::NamedButton::new("COMMIT", commit);
                     let commit = ui
                         .add_enabled(!is_running, commit)
                         .on_hover_text("Guardar los cambios de la transacción");

@@ -57,18 +57,18 @@ fn trusted_roots() -> RootCertStore {
 }
 
 /// Explains a failed TLS negotiation and how to get past it. `None` if TLS was not the problem.
-pub(crate) fn explain(err: &(dyn Error + 'static)) -> Option<String> {
+pub(crate) fn explain(err: &(dyn Error + 'static)) -> Option<DbError> {
     let mut cause = Some(err);
     while let Some(current) = cause {
         if let Some(tls) = as_rustls(current) {
             return Some(explain_rustls(tls));
         }
         if current.to_string() == "server does not support TLS" {
-            return Some(
+            return Some(DbError::Connection(
                 "el servidor no admite conexiones cifradas. Si llegas a él por una VPN o un \
                  túnel SSH, elige «Sin cifrar» en Cifrado"
                     .to_string(),
-            );
+            ));
         }
         cause = current.source();
     }
@@ -84,9 +84,9 @@ fn as_rustls<'a>(err: &'a (dyn Error + 'static)) -> Option<&'a rustls::Error> {
     })
 }
 
-fn explain_rustls(err: &rustls::Error) -> String {
+fn explain_rustls(err: &rustls::Error) -> DbError {
     let rustls::Error::InvalidCertificate(reason) = err else {
-        return format!("falló la negociación del cifrado ({err})");
+        return DbError::Connection(format!("falló la negociación del cifrado ({err})"));
     };
     let problem = match reason {
         CertificateError::UnknownIssuer => {
@@ -101,10 +101,13 @@ fn explain_rustls(err: &rustls::Error) -> String {
         }
         _ => "su certificado no es válido",
     };
-    format!(
-        "no se pudo comprobar la identidad del servidor: {problem}, o elige «Cifrar sin \
-         verificar» en Cifrado si confías en la red ({err})"
-    )
+    DbError::Certificate {
+        reason: format!(
+            "no se pudo comprobar la identidad del servidor: {problem}, o elige «Cifrar sin \
+             verificar» en Cifrado si confías en la red"
+        ),
+        detail: err.to_string(),
+    }
 }
 
 /// Accepts any certificate. The handshake signature is still checked, so the traffic can only
@@ -173,7 +176,8 @@ mod tests {
     fn certificate_problems_are_found_inside_io_errors() {
         let tls = rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer);
         let wrapped = io::Error::new(io::ErrorKind::InvalidData, tls);
-        assert!(explain(&wrapped).unwrap().contains("autoridad conocida"));
-        assert_eq!(explain(&io::Error::other("otro fallo")), None);
+        let explanation = explain(&wrapped).unwrap().to_string();
+        assert!(explanation.contains("autoridad conocida"));
+        assert!(explain(&io::Error::other("otro fallo")).is_none());
     }
 }

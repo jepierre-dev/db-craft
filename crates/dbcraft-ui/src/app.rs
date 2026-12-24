@@ -1,12 +1,28 @@
+mod agents;
+#[cfg(test)]
+mod agents_tests;
+pub(crate) mod completion;
+#[cfg(test)]
+mod completion_diagram_tests;
+#[cfg(test)]
+mod completion_flow_tests;
 mod connections;
 #[cfg(test)]
 mod console_results_tests;
 mod consoles;
+mod design;
+mod design_exit;
+#[cfg(test)]
+mod design_flow_tests;
+#[cfg(test)]
+mod design_held_tests;
 #[cfg(test)]
 mod diagram_flow_tests;
 mod diagrams;
 mod discard;
 pub(crate) mod editing;
+#[cfg(test)]
+mod endless_read_tests;
 mod events;
 mod files;
 mod held_input;
@@ -15,32 +31,60 @@ mod held_input_tests;
 #[cfg(test)]
 mod parameter_keys_tests;
 mod parameters;
+#[cfg(test)]
+#[path = "../../dbcraft-postgres/tests/turn/mod.rs"]
+mod postgres_turn;
+mod protection;
 mod queries;
 pub(crate) mod results;
 mod saved_connections;
+#[cfg(test)]
+mod script_tests;
 mod shortcuts;
+pub(crate) mod ssh;
+#[cfg(test)]
+#[path = "app/ssh_tests/mod.rs"]
+mod ssh_tests;
 mod tabs;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod turning_buttons_tests;
+#[cfg(test)]
 mod two_windows_tests;
 pub(crate) mod undo_memory;
+mod vault;
+mod vault_changes;
+#[cfg(test)]
+mod vault_changes_tests;
+#[cfg(test)]
+mod vault_flow_tests;
 mod window;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, MetadataNode, ObjectPath};
+use dbcraft_core::services::MigrationGuard;
+use dbcraft_core::{
+    ConnectionConfig, DbError, DriverRegistry, EngineKind, MetadataNode, ObjectPath,
+};
 use dbcraft_core::{RowPool, ServerInfo, TableDetails};
-use dbcraft_storage::{AppStore, ConnectionVersion, QueryHistoryEntry, SavedConsole, StorageError};
+use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedAt, SavedConsole, StorageError};
 use uuid::Uuid;
 
 use crate::app::consoles::Autosave;
 use crate::app::held_input::HeldInput;
+use crate::app::protection::Protection;
+use crate::app::vault_changes::VaultChange;
+use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
+use crate::runtime::vault::Vault;
+use crate::runtime::vault_chain::Chain;
 use crate::runtime::{BackendWorker, Epoch};
+use crate::state::agents::AgentsState;
 use crate::state::{
-    BottomTab, Confirmation, ConnectionForm, DiagramState, DiscardPrompt, FindBar, Level,
-    MessageLog, ParameterEntry, ParameterPrompt, QueryTab, DEFAULT_SQL,
+    BottomTab, CompletionState, Confirmation, Connecting, ConnectionForm, DiagramState,
+    DiscardPrompt, FindBar, Level, MessageLog, ParameterEntry, ParameterPrompt, QueryTab,
+    SchemaWatch, SshAttempt, SshPrompt, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -50,6 +94,10 @@ pub struct ActiveConnection {
     pub epoch: Epoch,
     pub config: ConnectionConfig,
     pub info: ServerInfo,
+    /// The last attempt found it cut. The next one opens it again.
+    pub lost: bool,
+    /// What the engine will answer if asked to change the schema.
+    pub guard: MigrationGuard,
 }
 
 pub struct DbCraftApp {
@@ -59,10 +107,17 @@ pub struct DbCraftApp {
     pub(crate) store: Option<AppStore>,
     pub(crate) saved_connections: Vec<ConnectionConfig>,
     /// What this window has read of each connection. Another one may have changed it since.
-    versions: HashMap<Uuid, ConnectionVersion>,
+    versions: HashMap<Uuid, SavedAt>,
+    /// Connections that this window has deleted.
+    deleted_here: HashSet<Uuid>,
     pub(crate) active_connection: Option<ActiveConnection>,
-    pub(crate) connecting: Option<String>,
-    pub(crate) failed_connection: Option<(ConnectionConfig, String)>,
+    pub(crate) connecting: Option<Connecting>,
+    pub(crate) failed_connection: Option<(ConnectionConfig, DbError)>,
+    ssh_attempt: Option<SshAttempt>,
+    vault: Vault,
+    /// What waits for the vault, by request.
+    vault_changes: BTreeMap<Uuid, (VaultChange, Chain)>,
+    protection: Option<Protection>,
 
     // Lazy explorer tree state
     pub(crate) root_nodes: Vec<MetadataNode>,
@@ -80,6 +135,9 @@ pub struct DbCraftApp {
     /// Scrolls the active editor to its cursor on the next frame.
     pub(crate) reveal_cursor: bool,
     pub(crate) find: FindBar,
+    pub(crate) completion: CompletionState,
+    /// Schema of the last connection, for the completion.
+    pub(crate) schema_watch: Option<SchemaWatch>,
     pub(crate) closed_tabs: Vec<SavedConsole>,
     autosave: Autosave,
     pub(crate) next_tab_number: usize,
@@ -100,9 +158,17 @@ pub struct DbCraftApp {
     // Entity-relationship diagram, in front of the consoles while it is visible
     pub(crate) diagram: Option<DiagramState>,
 
+    // AI agents: the panel, the thread that reads and writes for it, and where applications are
+    pub(crate) agents: AgentsState,
+    agents_worker: Option<AgentsWorker>,
+    find_agent_apps: FindApps,
+
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
     pub(crate) confirmation: Option<Confirmation>,
+    /// Questions that are over, to tell the next one from them.
+    pub(crate) answered: u64,
+    pub(crate) ssh_prompt: Option<SshPrompt>,
     pub(crate) discard_prompt: Option<DiscardPrompt>,
     pub(crate) parameter_prompt: Option<ParameterPrompt>,
     /// Last value given to each parameter. Never written to disk.
@@ -158,26 +224,31 @@ impl DbCraftApp {
             }
         };
 
+        // Before reading the list: what can be put in order without the vault, already is.
+        let mut vault = Vault::new(cc.egui_ctx.clone());
+        let protection = store
+            .as_ref()
+            .and_then(|store| Protection::start(store, &mut vault));
         if let Some(store) = &store {
             if matches!(store.list_connections(), Ok(saved) if saved.is_empty()) {
                 let _ = store.save_connection(&demo());
             }
         }
-        let (mut saved_connections, versions) =
-            match store.as_ref().map(AppStore::saved_connections) {
-                Some(Ok(rows)) => {
-                    let versions = rows.iter().map(|(c, v)| (c.id, v.clone())).collect();
-                    (rows.into_iter().map(|(c, _)| c).collect(), versions)
-                }
-                Some(Err(err)) => {
-                    messages.notify(
-                        Level::Error,
-                        format!("No se pudieron leer las conexiones guardadas: {err}"),
-                    );
-                    (Vec::new(), HashMap::new())
-                }
-                None => (Vec::new(), HashMap::new()),
-            };
+        let rows = store.as_ref().map(AppStore::saved_connections);
+        let (mut saved_connections, versions) = match rows {
+            Some(Ok(rows)) => {
+                let versions = rows.iter().map(|(c, at)| (c.id, at.clone())).collect();
+                (rows.into_iter().map(|(c, _)| c).collect(), versions)
+            }
+            Some(Err(err)) => {
+                messages.notify(
+                    Level::Error,
+                    format!("No se pudieron leer las conexiones guardadas: {err}"),
+                );
+                (Vec::new(), HashMap::new())
+            }
+            None => (Vec::new(), HashMap::new()),
+        };
         if saved_connections.is_empty() {
             saved_connections.push(demo());
         }
@@ -204,6 +275,7 @@ impl DbCraftApp {
             .and_then(|v| v.parse().ok())
             .filter(|v| views::console_toolbar::ROW_LIMITS.contains(v))
             .unwrap_or(1_000);
+        let completes_as_typed = setting(completion::AUTOMATIC).as_deref() != Some("false");
         theme::apply_theme(&cc.egui_ctx, theme_mode);
         let autosave = Autosave::start(store.as_ref(), &cc.egui_ctx, &mut messages);
 
@@ -214,9 +286,14 @@ impl DbCraftApp {
             store,
             saved_connections,
             versions,
+            deleted_here: HashSet::new(),
             active_connection: None,
             connecting: None,
             failed_connection: None,
+            ssh_attempt: None,
+            vault,
+            vault_changes: BTreeMap::new(),
+            protection,
             root_nodes: Vec::new(),
             children_cache: HashMap::new(),
             loading_nodes: HashSet::new(),
@@ -228,6 +305,8 @@ impl DbCraftApp {
             focus_editor: false,
             reveal_cursor: false,
             find: FindBar::default(),
+            completion: CompletionState::new(completes_as_typed),
+            schema_watch: None,
             closed_tabs: Vec::new(),
             autosave,
             next_tab_number: 2,
@@ -241,8 +320,17 @@ impl DbCraftApp {
             loading_structure: false,
             structure_error: None,
             diagram: None,
+            agents: AgentsState::default(),
+            agents_worker: None,
+            // Nothing by default, so that no test can reach the real applications.
+            find_agent_apps: Arc::new(|| AgentApps {
+                paths: None,
+                entry: None,
+            }),
             conn_form: ConnectionForm::default(),
             confirmation: None,
+            answered: 0,
+            ssh_prompt: None,
             discard_prompt: None,
             parameter_prompt: None,
             parameter_memory: HashMap::new(),
@@ -273,7 +361,13 @@ impl DbCraftApp {
     }
 
     pub(crate) fn toggle_explorer(&mut self) {
-        self.explorer_open = !self.explorer_open;
+        if self.agents.open {
+            // It was hidden behind the other panel.
+            self.toggle_agents();
+            self.explorer_open = true;
+        } else {
+            self.explorer_open = !self.explorer_open;
+        }
         self.remember("explorer_open", &self.explorer_open.to_string());
     }
 
@@ -294,9 +388,15 @@ impl DbCraftApp {
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
         self.confirmation.is_some()
+            || self.ssh_prompt.is_some()
+            || self.agents.detail.is_some()
             || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
+            || self
+                .diagram
+                .as_ref()
+                .is_some_and(|d| d.refresh_prompt.is_some())
             || self.command_palette_open
             || self
                 .tabs
@@ -331,6 +431,8 @@ impl eframe::App for DbCraftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events(ctx);
         self.process_console_events();
+        self.process_agent_events();
+        self.close_when_saved();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);
         views::diagram::handle_shortcuts(self, ctx);
@@ -339,24 +441,36 @@ impl eframe::App for DbCraftApp {
         views::toolbar::render_top_bar(self, ctx);
         views::status_bar::render_status_bar(self, ctx);
         views::tool_stripe::render_tool_stripe(self, ctx);
-        if self.explorer_open {
+        if self.agents.open {
+            views::agents::render_agents_panel(self, ctx);
+        } else if self.explorer_open {
             views::explorer::render_explorer_panel(self, ctx);
         }
         views::workspace::render_workspace_panel(self, ctx);
-        // A confirmation hides whatever dialog was open, which would also hear its keys.
-        if self.confirmation.is_none() {
+        self.run_completion(ctx);
+        // A question hides whatever dialog was open, which would also hear its keys.
+        if self.confirmation.is_none() && self.ssh_prompt.is_none() {
             views::connection_modal::render_connection_modal(self, ctx);
             views::diff_modal::render_diff_modal(self, ctx);
             views::command_palette::render_command_palette(self, ctx);
             views::parameter_dialog::render_parameter_dialog(self, ctx);
+            views::diagram::render_refresh_dialog(self, ctx);
             views::discard_dialog::render_discard_dialog(self, ctx);
         }
+        if self.confirmation.is_none() {
+            views::ssh_dialog::render_ssh_dialog(self, ctx);
+        }
+        views::agents::render_call_dialog(self, ctx);
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         views::toasts::render_toasts(self, ctx);
         self.autosave_consoles();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(worker) = self.agents_worker.take() {
+            worker.finish();
+        }
+        self.finish_vault_changes();
         self.save_consoles_and_finish();
     }
 }

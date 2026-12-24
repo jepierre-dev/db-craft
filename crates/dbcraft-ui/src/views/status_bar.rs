@@ -5,7 +5,7 @@ use crate::app::results::summary_key;
 use crate::app::DbCraftApp;
 use crate::state::{BottomTab, QueryTab};
 use crate::theme;
-use crate::views::{count, database_label, transport_warning};
+use crate::views::{count, database_label, transport_warning, LOST_HINT};
 
 pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
     let p = app.palette();
@@ -24,9 +24,16 @@ pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
                 let text_width = (ui.available_width() - 330.0).max(120.0) * 0.5;
 
                 if let Some(active) = &app.active_connection {
-                    theme::status_dot(ui, p.success, true);
-                    let text = format!("{} · {}", active.config.name, active.info.version);
-                    theme::elided_label(ui, &text, font.clone(), p.text_secondary, text_width);
+                    let (dot, color, state) = match active.lost {
+                        true => (p.warning, p.warning, "Conexión perdida"),
+                        false => (p.success, p.text_secondary, active.info.version.as_str()),
+                    };
+                    theme::status_dot(ui, dot, !active.lost);
+                    let text = format!("{} · {state}", active.config.name);
+                    let label = theme::elided_label(ui, &text, font.clone(), color, text_width);
+                    if active.lost {
+                        label.on_hover_text(LOST_HINT);
+                    }
                     let database = database_label(active);
                     if !database.is_empty() {
                         theme::elided_label(ui, database, font, p.text_primary, text_width * 0.6)
@@ -34,6 +41,18 @@ pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
                     }
                     if active.config.read_only {
                         theme::compact_tag(ui, "SOLO LECTURA", p.warning, p.warning_bg);
+                    }
+                    if let Some(ssh) = &active.config.ssh {
+                        let server = format!("{}@{}:{}", ssh.username, ssh.host, ssh.port);
+                        let text = match active.lost {
+                            true => format!("Pasaba por un túnel SSH a través de {server}"),
+                            false => format!("Conectado por un túnel SSH a través de {server}"),
+                        };
+                        ui.scope(|ui| {
+                            theme::compact_tag(ui, "TÚNEL SSH", p.text_secondary, p.bg_elevated);
+                        })
+                        .response
+                        .on_hover_text(text);
                     }
                     let supports_tls = app
                         .registry
@@ -46,7 +65,7 @@ pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
                     }
                 } else {
                     let (color, text) = match &app.connecting {
-                        Some(name) => (p.warning, format!("Conectando a {name}...")),
+                        Some(connecting) => (p.warning, connecting.text()),
                         None => (p.text_muted, "Sin conexión".to_string()),
                     };
                     theme::status_dot(ui, color, false);

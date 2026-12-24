@@ -1,9 +1,12 @@
+pub mod design_work;
 mod schema_read;
 mod turn;
+mod visits;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use dbcraft_core::services::SchemaCache;
 use dbcraft_core::{
     ConnectionConfig, DatabaseSession, DbError, DriverRegistry, MetadataNode, ObjectPath,
     TableDetails,
@@ -12,6 +15,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 pub use turn::Turn;
+use visits::{Visit, Visits};
 
 use crate::runtime::Epoch;
 
@@ -27,15 +31,16 @@ struct State {
     running: HashMap<Uuid, Vec<Arc<Turn>>>,
     closed_tabs: HashSet<Uuid>,
     schema_reads: schema_read::SchemaReads,
+    /// Of this connection only, like its visits.
+    schema: Arc<SchemaCache>,
+    visits: Arc<Visits>,
 }
 
 impl State {
     fn check(&self, epoch: Epoch) -> Result<&ConnectionConfig, DbError> {
         match &self.config {
             Some(config) if self.epoch == epoch => Ok(config),
-            _ => Err(DbError::Connection(
-                "la conexión cambió mientras tanto; vuelve a intentarlo".to_string(),
-            )),
+            _ => Err(connection_changed()),
         }
     }
 
@@ -46,6 +51,8 @@ impl State {
         self.explorer = None;
         self.tabs.clear();
         self.schema_reads.cancel_all();
+        self.schema = Arc::default();
+        std::mem::take(&mut self.visits).close();
         cancel_all(self.running.drain().flat_map(|(_, turns)| turns));
     }
 }
@@ -95,7 +102,7 @@ impl Sessions {
                 return Ok(Arc::clone(session));
             }
             // Each `:memory:` connection is a different database, so all tabs share one.
-            if config.database.trim() == ":memory:" {
+            if config.is_in_memory() {
                 let shared = state.explorer.clone().ok_or_else(no_connection)?;
                 state.tabs.insert(tab_id, Arc::clone(&shared));
                 return Ok(shared);
@@ -134,12 +141,41 @@ impl Sessions {
         }
     }
 
-    /// Forgets a session whose connection was lost, so the next run opens a new one.
-    pub async fn discard_tab(&self, epoch: Epoch, tab_id: Uuid) {
+    /// Forgets a session whose connection was lost, so the next run opens a new one. Nothing is
+    /// run again here: the server may have done it before the connection went away.
+    pub async fn check_lost<T>(
+        &self,
+        epoch: Epoch,
+        tab_id: Uuid,
+        result: Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let reason = match result {
+            Err(DbError::Connection(reason)) => reason,
+            // Its text already says all that is known.
+            Err(DbError::Unconfirmed(_)) => {
+                let mut state = self.state.lock().await;
+                if state.epoch == epoch {
+                    state.tabs.remove(&tab_id);
+                }
+                return result;
+            }
+            _ => return result,
+        };
         let mut state = self.state.lock().await;
-        if state.epoch == epoch {
-            state.tabs.remove(&tab_id);
+        if state.epoch != epoch {
+            return Err(DbError::Connection(reason));
         }
+        state.tabs.remove(&tab_id);
+        let ssh = state.config.as_ref().and_then(|c| c.ssh.as_ref());
+        Err(DbError::Connection(match ssh {
+            Some(ssh) => format!(
+                "se cortó mientras pasaba por el túnel SSH de «{}» ({reason}).\nNo se ha \
+                 repetido nada. Si había una transacción abierta, se perdió lo que no estuviera \
+                 confirmado. Al ejecutar otra vez se abrirá un túnel nuevo.",
+                ssh.host
+            ),
+            None => reason,
+        }))
     }
 
     pub async fn close_tab(&self, tab_id: Uuid) {
@@ -159,21 +195,35 @@ impl Sessions {
         Some(result)
     }
 
+    /// To be held while using the explorer for somebody who is waiting. A read in the background
+    /// either sees the visit before it starts, or is already there to be cancelled.
+    async fn visit(&self, epoch: Epoch) -> Result<Visit, DbError> {
+        let mut state = self.state.lock().await;
+        state.check(epoch)?;
+        let visit = state.visits.start();
+        state.schema_reads.give_way();
+        Ok(visit)
+    }
+
     pub async fn list_children(
         &self,
         epoch: Epoch,
         parent: Option<&ObjectPath>,
     ) -> Result<Vec<MetadataNode>, DbError> {
-        let session = self.explorer(epoch).await?;
-        let result = session.lock().await.list_children(parent).await;
-        match result {
-            Err(DbError::Connection(_)) => {
-                let session = self.reopen_explorer(epoch).await?;
-                let retried = session.lock().await.list_children(parent).await;
-                retried
+        let visit = self.visit(epoch).await?;
+        let work = async {
+            let session = self.explorer(epoch).await?;
+            let result = session.lock().await.list_children(parent).await;
+            match result {
+                Err(DbError::Connection(_)) => {
+                    let session = self.reopen_explorer(epoch).await?;
+                    let retried = session.lock().await.list_children(parent).await;
+                    retried
+                }
+                other => other,
             }
-            other => other,
-        }
+        };
+        visit.while_open(work).await
     }
 
     pub async fn table_details(
@@ -181,16 +231,20 @@ impl Sessions {
         epoch: Epoch,
         path: &ObjectPath,
     ) -> Result<TableDetails, DbError> {
-        let session = self.explorer(epoch).await?;
-        let result = session.lock().await.table_details(path).await;
-        match result {
-            Err(DbError::Connection(_)) => {
-                let session = self.reopen_explorer(epoch).await?;
-                let retried = session.lock().await.table_details(path).await;
-                retried
+        let visit = self.visit(epoch).await?;
+        let work = async {
+            let session = self.explorer(epoch).await?;
+            let result = session.lock().await.table_details(path).await;
+            match result {
+                Err(DbError::Connection(_)) => {
+                    let session = self.reopen_explorer(epoch).await?;
+                    let retried = session.lock().await.table_details(path).await;
+                    retried
+                }
+                other => other,
             }
-            other => other,
-        }
+        };
+        visit.while_open(work).await
     }
 
     async fn explorer(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
@@ -203,12 +257,31 @@ impl Sessions {
     async fn reopen_explorer(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
         let config = self.state.lock().await.check(epoch)?.clone();
         let session = self.registry.open_session(&config).await?;
+        self.replace_explorer(epoch, session).await
+    }
+
+    /// The same for something nobody asked for: it never opens a tunnel.
+    async fn reopen_explorer_in_background(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
+        let config = self.state.lock().await.check(epoch)?.clone();
+        let session = self.registry.open_session_in_background(&config).await?;
+        self.replace_explorer(epoch, session).await
+    }
+
+    async fn replace_explorer(
+        &self,
+        epoch: Epoch,
+        session: Box<dyn DatabaseSession>,
+    ) -> Result<SharedSession, DbError> {
         let session: SharedSession = Arc::new(Mutex::new(session));
         let mut state = self.state.lock().await;
         state.check(epoch)?;
         state.explorer = Some(Arc::clone(&session));
         Ok(session)
     }
+}
+
+fn connection_changed() -> DbError {
+    DbError::Connection("la conexión cambió mientras tanto; vuelve a intentarlo".to_string())
 }
 
 fn no_connection() -> DbError {
@@ -225,3 +298,6 @@ fn cancel_all(turns: impl IntoIterator<Item = Arc<Turn>>) {
         });
     }
 }
+
+#[cfg(test)]
+mod lost_tests;

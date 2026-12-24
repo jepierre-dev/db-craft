@@ -1,9 +1,9 @@
 use dbcraft_diagram::Point;
-use egui::{CursorIcon, Key, Modifiers, PointerButton, Rect, Response, Ui};
+use egui::{CursorIcon, PointerButton, Rect, Response, Ui};
 
-use crate::state::{Camera, DiagramState, Drag};
-
-const KEY_ZOOM: f32 = 1.25;
+use super::keyboard;
+use super::linking::{handle_at, row_at};
+use crate::state::{Camera, DiagramState, Drag, Field};
 
 /// Wheel moves, `Ctrl` + wheel or a pinch zooms, dragging moves a table or the canvas. Returns
 /// the table that was just dropped in another place.
@@ -43,7 +43,14 @@ pub fn handle(
             // The drawing about to replace this one would not have the change.
             .filter(|_| response.drag_started_by(PointerButton::Primary) && !diagram.is_arranging())
             .and_then(|pos| table_at(diagram, pos));
+        let link = origin
+            .filter(|_| response.drag_started_by(PointerButton::Primary) && !diagram.is_arranging())
+            .and_then(|pos| handle_at(diagram, diagram.camera.to_world(local(pos))));
         diagram.drag = Some(match (table, origin, &diagram.scene) {
+            _ if link.is_some() => {
+                let (table, column) = link.unwrap_or_default();
+                Drag::Link { table, column }
+            }
             (Some(table), Some(origin), Some(scene)) => {
                 let corner = scene.table_rects()[table].min;
                 let point = diagram.camera.to_world(local(origin));
@@ -74,21 +81,39 @@ pub fn handle(
                 let delta = response.drag_delta();
                 diagram.camera.pan(delta.x, delta.y);
             }
-            None => {}
+            Some(Drag::Link { .. }) | None => {}
         }
     } else {
+        if let Some(Drag::Link { table, column }) = diagram.drag {
+            let pos = ui.input(|i| i.pointer.latest_pos());
+            let point = pos.map(|pos| diagram.camera.to_world(local(pos)));
+            let scene = diagram.scene.as_ref();
+            let target = scene.zip(point).and_then(|(s, point)| row_at(s, point));
+            if let Some(target) = target.filter(|&to| to != (table, column)) {
+                diagram.link((table, column), target);
+            }
+        }
         diagram.drag = None;
         dropped = diagram.moved.take();
+        if let (Some(table), Some(scene)) = (dropped, &mut diagram.scene) {
+            scene.settle(table);
+        }
     }
 
-    if response.clicked() || response.double_clicked() {
+    // Only with the mouse: with the keyboard on the drawing, Enter and Space are a click too, but
+    // one without a place, which would clear the selection.
+    if response.clicked_by(PointerButton::Primary) {
         diagram.search_open = false;
         response.request_focus();
         let table = response
             .interact_pointer_pos()
             .and_then(|pos| table_at(diagram, pos));
         diagram.selected = table;
-        if let (true, Some(table)) = (response.double_clicked(), table) {
+        let point = response.interact_pointer_pos();
+        let point = point.map(|pos| diagram.camera.to_world(local(pos)));
+        if diagram.editing.is_some() {
+            select_part(diagram, point, response.double_clicked());
+        } else if let (true, Some(table)) = (response.double_clicked(), table) {
             diagram.go_to(table, size, ui.input(|i| i.time));
         }
     }
@@ -97,34 +122,32 @@ pub fn handle(
         let pos = response.interact_pointer_pos();
         diagram.menu_table = pos.and_then(|pos| table_at(diagram, pos));
         diagram.selected = diagram.menu_table.or(diagram.selected);
+        diagram.menu_at = pos.map_or(diagram.menu_at, |pos| diagram.camera.to_world(local(pos)));
+        let at = diagram.menu_at;
+        diagram.menu_row = diagram.scene.as_ref().and_then(|s| row_at(s, at));
     }
 
-    handle_keys(diagram, ui, response, size);
+    dropped = keyboard::handle(diagram, ui, response, size).or(dropped);
     set_cursor(diagram, ui, response, table_at);
     dropped
 }
 
-fn handle_keys(diagram: &mut DiagramState, ui: &Ui, response: &Response, size: Point) {
-    // With nothing focused the keyboard belongs to the diagram, unless a dialog is open.
-    let focused = ui.memory(|m| m.focused());
-    let on_top = ui.memory(|m| m.top_modal_layer().is_none());
-    if !on_top || focused.is_some_and(|id| id != response.id) {
-        return;
-    }
-    let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-    let center = Point::new(size.x * 0.5, size.y * 0.5);
-    let zoom_in = pressed(Key::Plus) || pressed(Key::Equals);
-    if zoom_in {
-        diagram.camera.zoom_at(center, KEY_ZOOM);
-    }
-    if pressed(Key::Minus) {
-        diagram.camera.zoom_at(center, 1.0 / KEY_ZOOM);
-    }
-    if pressed(Key::Num0) {
-        fit(diagram, size, ui.input(|i| i.time));
-    }
-    if pressed(Key::Escape) {
-        diagram.selected = None;
+/// A click opens the details of a column; two, the field with its name.
+fn select_part(diagram: &mut DiagramState, point: Option<Point>, rename: bool) {
+    let scene = diagram.scene.as_ref();
+    let row = scene.zip(point).and_then(|(s, point)| row_at(s, point));
+    let column = row.and_then(|(table, row)| diagram.drawn_column(table, row));
+    let column = column.map(|c| c.id.clone());
+    let table = diagram.selected.and_then(|t| diagram.drawn_table(t));
+    let field = match (&column, table) {
+        (Some(column), _) => Some(Field::ColumnName(column.clone())),
+        (None, table) => table.map(|t| Field::TableName(t.id.clone())),
+    };
+    if let Some(editing) = &mut diagram.editing {
+        editing.column = column.or(editing.column.take());
+        if rename {
+            editing.focus = field;
+        }
     }
 }
 
@@ -141,7 +164,16 @@ fn set_cursor(
     response: &Response,
     table_at: impl Fn(&DiagramState, egui::Pos2) -> Option<usize>,
 ) {
+    let handle = |pos: egui::Pos2| {
+        let local = pos - response.rect.min;
+        handle_at(
+            diagram,
+            diagram.camera.to_world(Point::new(local.x, local.y)),
+        )
+    };
     let cursor = match (diagram.drag, response.hover_pos()) {
+        (Some(Drag::Link { .. }), _) => CursorIcon::Crosshair,
+        (None, Some(pos)) if handle(pos).is_some() => CursorIcon::Crosshair,
         (Some(_), _) => CursorIcon::Grabbing,
         (None, Some(pos)) if table_at(diagram, pos).is_some() => CursorIcon::PointingHand,
         _ => return,

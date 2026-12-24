@@ -10,7 +10,7 @@ const MAX_TABLES: usize = 30;
 
 #[derive(Clone)]
 enum PaletteAction {
-    Connect(ConnectionConfig),
+    Connect(Box<ConnectionConfig>),
     OpenTable(ObjectPath),
     NewConnection,
     NewTab,
@@ -132,7 +132,7 @@ pub fn render_command_palette(app: &mut DbCraftApp, ctx: &egui::Context) {
         app.command_palette_open = false;
     }
     match chosen {
-        Some(PaletteAction::Connect(cfg)) => app.connect_to_saved(cfg),
+        Some(PaletteAction::Connect(cfg)) => app.connect_to_saved(*cfg),
         Some(PaletteAction::OpenTable(path)) => app.open_table_preview(path),
         Some(PaletteAction::NewConnection) => app.conn_form.open_new(EngineKind::Postgres),
         Some(PaletteAction::NewTab) => app.open_new_tab(),
@@ -142,8 +142,8 @@ pub fn render_command_palette(app: &mut DbCraftApp, ctx: &egui::Context) {
             app.bottom_tab = BottomTab::History;
             app.show_consoles();
         }
-        Some(PaletteAction::Diagram(view)) => app.show_diagram(ctx, view),
-        Some(PaletteAction::SampleDiagram) => app.show_sample_diagram(ctx),
+        Some(PaletteAction::Diagram(view)) => app.request_diagram(ctx, Some(view)),
+        Some(PaletteAction::SampleDiagram) => app.request_diagram(ctx, None),
         Some(PaletteAction::ToggleTheme) => app.toggle_theme(ctx),
         None => {}
     }
@@ -198,7 +198,7 @@ fn matching_entries(app: &DbCraftApp, p: &Palette) -> Vec<Entry> {
             tag: engine_tag(c.engine, p),
             title: c.name.clone(),
             hint: "Conectar",
-            action: PaletteAction::Connect(c.clone()),
+            action: PaletteAction::Connect(Box::new(c.clone())),
         });
 
     let command = ("CMD", p.accent_fg, p.accent_bg);

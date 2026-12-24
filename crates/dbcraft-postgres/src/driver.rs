@@ -1,22 +1,23 @@
 use std::error::Error as _;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
     split_url_param, ConnectionConfig, ConnectionMode, DatabaseDriver, DatabaseSession, DbError,
-    EngineCapabilities, EngineKind, ServerInfo,
+    EngineCapabilities, EngineKind, ServerInfo, StreamConnector,
 };
 use tokio::task::JoinHandle;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Config};
-use tokio_postgres_rustls::MakeRustlsConnect;
 
+use crate::route::Route;
 use crate::session::PostgresSession;
 use crate::tls;
 
 /// Without a limit, a host that drops packets keeps the UI in "connecting" for minutes.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// PostgreSQL driver powered by `tokio-postgres` with dedicated sessions, OID typing,
 /// bounded streaming, and native `CancelToken` cancellation.
@@ -50,9 +51,9 @@ pub(crate) fn map_pg_err(err: tokio_postgres::Error) -> DbError {
 }
 
 /// Explains why a connection could not be opened, including the underlying cause.
-fn map_connect_err(err: tokio_postgres::Error) -> DbError {
+pub(crate) fn map_connect_err(err: tokio_postgres::Error) -> DbError {
     if let Some(explanation) = tls::explain(&err) {
-        return DbError::Connection(explanation);
+        return explanation;
     }
     // Servers that insist on TLS reject the login itself, so the code looks like bad credentials.
     let wants_tls = err.as_db_error().is_some_and(|e| {
@@ -141,12 +142,21 @@ fn with_defaults(mut pg: Config, cfg: &ConnectionConfig) -> Config {
     pg
 }
 
-async fn connect_client(
+pub(crate) async fn connect_client(
     cfg: &ConnectionConfig,
-) -> Result<(Client, JoinHandle<()>, ServerInfo, MakeRustlsConnect), DbError> {
+    tunnel: Option<Arc<dyn StreamConnector>>,
+) -> Result<(Client, JoinHandle<()>, ServerInfo, Route), DbError> {
     let pg_cfg = build_pg_config(cfg)?;
     let tls = tls::connector(cfg.required_tls()).await?;
-    let (client, connection) = pg_cfg.connect(tls.clone()).await.map_err(map_connect_err)?;
+    let (client, connection, route) = match tunnel {
+        Some(tunnel) => Route::through(&pg_cfg, tunnel, tls).await?,
+        None if cfg.ssh.is_some() => {
+            return Err(DbError::InvalidConfig(
+                "esta conexión necesita un túnel SSH".to_string(),
+            ))
+        }
+        None => Route::direct(&pg_cfg, tls).await?,
+    };
 
     let conn_task = tokio::spawn(async move {
         if let Err(e) = connection.await {
@@ -177,7 +187,7 @@ async fn connect_client(
         database,
     };
 
-    Ok((client, conn_task, info, tls))
+    Ok((client, conn_task, info, route))
 }
 
 #[async_trait]
@@ -200,25 +210,50 @@ impl DatabaseDriver for PostgresDriver {
     }
 
     async fn test_connection(&self, config: &ConnectionConfig) -> Result<ServerInfo, DbError> {
-        let (_client, conn_task, info, _tls) = connect_client(config).await?;
-        conn_task.abort();
-        Ok(info)
+        test(config, None).await
     }
 
     async fn open_session(
         &self,
         config: &ConnectionConfig,
     ) -> Result<Box<dyn DatabaseSession>, DbError> {
-        let (client, conn_task, server_info, tls) = connect_client(config).await?;
-        Ok(Box::new(PostgresSession::new(
-            client,
-            conn_task,
-            server_info,
-            config.read_only,
-            MigrationGuard::open(config),
-            tls,
-        )))
+        open(config, None).await
     }
+
+    async fn test_connection_through(
+        &self,
+        config: &ConnectionConfig,
+        tunnel: Arc<dyn StreamConnector>,
+    ) -> Result<ServerInfo, DbError> {
+        test(config, Some(tunnel)).await
+    }
+
+    async fn open_session_through(
+        &self,
+        config: &ConnectionConfig,
+        tunnel: Arc<dyn StreamConnector>,
+    ) -> Result<Box<dyn DatabaseSession>, DbError> {
+        open(config, Some(tunnel)).await
+    }
+}
+
+async fn test(
+    config: &ConnectionConfig,
+    tunnel: Option<Arc<dyn StreamConnector>>,
+) -> Result<ServerInfo, DbError> {
+    let (_client, conn_task, info, _route) = connect_client(config, tunnel).await?;
+    conn_task.abort();
+    Ok(info)
+}
+
+async fn open(
+    config: &ConnectionConfig,
+    tunnel: Option<Arc<dyn StreamConnector>>,
+) -> Result<Box<dyn DatabaseSession>, DbError> {
+    let (client, conn_task, info, route) = connect_client(config, tunnel).await?;
+    let guard = MigrationGuard::open(config);
+    let session = PostgresSession::new(client, conn_task, info, config.read_only, guard, route);
+    Ok(Box::new(session))
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, RowPool, ServerInfo};
 use dbcraft_diagram::sample;
 use dbcraft_storage::AppStore;
@@ -8,7 +9,7 @@ use super::*;
 use crate::app::ActiveConnection;
 
 /// The app connected to a database that only answers what each test makes it answer.
-fn app() -> (DbCraftApp, egui::Context) {
+pub fn app() -> (DbCraftApp, egui::Context) {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
     let store = AppStore::open_in_memory();
@@ -27,6 +28,8 @@ fn connect(app: &mut DbCraftApp, config: ConnectionConfig, epoch: Epoch) {
         database: "tienda.sqlite".into(),
     };
     app.active_connection = Some(ActiveConnection {
+        lost: false,
+        guard: MigrationGuard::open(&config),
         epoch,
         config,
         info,
@@ -45,13 +48,13 @@ fn reading(app: &DbCraftApp) -> u64 {
     app.diagram.as_ref().unwrap().reading.unwrap()
 }
 
-fn answer(app: &mut DbCraftApp, epoch: Epoch, source: DiagramSource) {
+pub fn answer(app: &mut DbCraftApp, epoch: Epoch, source: DiagramSource) {
     let read_id = reading(app);
-    app.finish_diagram_read(epoch, read_id, Ok(source));
+    app.finish_diagram_read(epoch, read_id, Ok(DiagramRead::Changed(source)));
 }
 
 /// Waits for the arrangement, which is made on another thread.
-fn arranged(app: &mut DbCraftApp) -> &mut DiagramState {
+pub fn arranged(app: &mut DbCraftApp) -> &mut DiagramState {
     let start = Instant::now();
     let diagram = app.diagram.as_mut().unwrap();
     while diagram.is_arranging() {
@@ -82,7 +85,7 @@ fn an_answer_from_the_previous_connection_is_ignored() {
     assert!(app.diagram.is_none());
     connect(&mut app, ConnectionConfig::sqlite_memory("Otra"), 2);
     app.show_diagram(&ctx, DiagramView::All);
-    app.finish_diagram_read(1, late, Ok(database()));
+    app.finish_diagram_read(1, late, Ok(DiagramRead::Changed(database())));
     let diagram = app.diagram.as_ref().unwrap();
     assert!(diagram.source.is_none() && diagram.reading.is_some());
 }
@@ -103,7 +106,7 @@ fn asking_again_discards_the_first_answer() {
     app.show_diagram(&ctx, DiagramView::All);
     let first = reading(&app);
     app.refresh_diagram();
-    app.finish_diagram_read(1, first, Ok(database()));
+    app.finish_diagram_read(1, first, Ok(DiagramRead::Changed(database())));
     assert!(app.diagram.as_ref().unwrap().source.is_none());
 }
 
@@ -192,24 +195,175 @@ fn hiding_the_minimap_is_remembered() {
     assert!(!app.diagram.as_ref().unwrap().minimap);
 }
 
-#[test]
-fn a_table_that_grows_respects_what_was_placed_by_hand_and_tells_if_it_cannot() {
-    let (mut app, ctx) = app();
-    app.show_diagram(&ctx, DiagramView::All);
-    answer(&mut app, 1, database());
-    let rects = arranged(&mut app).scene.as_ref().unwrap().table_rects();
-    let below = Point::new(rects[0].min.x, rects[0].max.y + 10.0);
-    let first = rects[0].min;
-    move_table(&mut app, 0, first);
-    move_table(&mut app, 1, below);
-
+/// The first table twice as tall.
+fn grown() -> DiagramSource {
     let mut source = database();
     let columns = source.graph.tables[0].columns.clone();
     source.graph.tables[0].columns.extend(columns);
-    app.refresh_diagram();
-    answer(&mut app, 1, source);
-    assert_eq!(corner(&mut app, 0), first);
+    source
+}
+
+fn reopen(app: &mut DbCraftApp, ctx: &egui::Context, source: DiagramSource) {
+    app.close_diagram();
+    app.show_diagram(ctx, DiagramView::All);
+    answer(app, 1, source);
+}
+
+fn rect(app: &mut DbCraftApp, table: usize) -> Rect {
+    arranged(app).scene.as_ref().unwrap().table_rects()[table]
+}
+
+fn overlaps(app: &mut DbCraftApp) -> usize {
+    let rects = arranged(app).scene.as_ref().unwrap().table_rects().to_vec();
+    let over = |i: usize| rects[..i].iter().filter(|r| r.overlaps(&rects[i])).count();
+    (0..rects.len()).map(over).sum()
+}
+
+fn saved(app: &mut DbCraftApp, id: &str) -> DiagramPosition {
+    let all = app.with_positions(|store, id, view| store.diagram_positions(id, view));
+    let mut all = all.unwrap().into_iter();
+    all.find(|p| p.object_id == id).unwrap()
+}
+
+/// Leaves the second table right under the first one, both by hand. Returns their corners.
+fn one_under_the_other(app: &mut DbCraftApp) -> (Point, Point) {
+    let first = rect(app, 0);
+    move_table(app, 0, first.min);
+    let below = Point::new(first.min.x, first.max.y + 10.0);
+    move_table(app, 1, below);
+    (first.min, below)
+}
+
+#[test]
+fn making_room_for_a_table_that_grows_is_told_and_does_not_change_what_the_user_saved() {
+    // While the diagram is open, and with the app closed.
+    for is_open in [true, false] {
+        let (mut app, ctx) = app();
+        app.show_diagram(&ctx, DiagramView::All);
+        answer(&mut app, 1, database());
+        let (first, below) = one_under_the_other(&mut app);
+        let before = (saved(&mut app, "c:0"), saved(&mut app, "c:1"));
+        if is_open {
+            app.refresh_diagram();
+            answer(&mut app, 1, grown());
+        } else {
+            reopen(&mut app, &ctx, grown());
+        }
+        assert_eq!((corner(&mut app, 0), overlaps(&mut app)), (first, 0));
+        assert_ne!(corner(&mut app, 1), below);
+        let warning = app.diagram.as_ref().unwrap().warning.clone().unwrap();
+        assert!(warning.contains(&database().keys[1].name), "{warning}");
+
+        // Not even by drawing it.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let p = crate::theme::Palette::dark();
+                crate::views::diagram::render_diagram_view(&mut app, ui, &p);
+            });
+        });
+        let after = (saved(&mut app, "c:0"), saved(&mut app, "c:1"));
+        assert_eq!(after, before);
+        // Without the reason to be somewhere else, it is back where the user left it.
+        reopen(&mut app, &ctx, database());
+        assert_eq!(corner(&mut app, 1), below);
+        assert_eq!(app.diagram.as_ref().unwrap().warning, None);
+    }
+}
+
+#[test]
+fn a_table_that_made_room_is_saved_when_the_user_moves_it() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    one_under_the_other(&mut app);
+    reopen(&mut app, &ctx, grown());
+    let chosen = Point::new(-3_210.0, 45.0);
+    move_table(&mut app, 1, chosen);
+    reopen(&mut app, &ctx, grown());
+    assert_eq!((corner(&mut app, 1), overlaps(&mut app)), (chosen, 0));
+    assert_eq!(app.diagram.as_ref().unwrap().warning, None);
+}
+
+#[test]
+fn moving_the_table_that_grew_does_not_lose_the_place_of_the_one_that_made_room() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    let (first, below) = one_under_the_other(&mut app);
+    reopen(&mut app, &ctx, grown());
+    // A little, still over the place of the other one.
+    let near = Point::new(first.x + 5.0, first.y);
+    move_table(&mut app, 0, near);
+    let kept = saved(&mut app, "c:1");
+    assert_eq!(Point::new(kept.x, kept.y), below);
+    reopen(&mut app, &ctx, grown());
+    assert_eq!((corner(&mut app, 0), overlaps(&mut app)), (near, 0));
+    // And away from it.
+    move_table(&mut app, 0, Point::new(-3_210.0, 45.0));
+    reopen(&mut app, &ctx, grown());
     assert_eq!(corner(&mut app, 1), below);
-    let warning = app.diagram.as_ref().unwrap().warning.as_ref().unwrap();
-    assert!(warning.contains(&database().keys[1].name), "{warning}");
+}
+
+#[test]
+fn a_table_with_another_identity_keeps_the_place_that_the_user_gave_it() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    let (_, below) = one_under_the_other(&mut app);
+    reopen(&mut app, &ctx, grown());
+    let (was, rect) = (database().keys[1].clone(), rect(&mut app, 1));
+    let key = TableKey {
+        id: "c:nueva".into(),
+        name: "renombrada".into(),
+        ..was.clone()
+    };
+    app.keep_places(vec![KeptPlace { was, key, rect }]);
+    let kept = saved(&mut app, "c:nueva");
+    assert_eq!((kept.x, kept.y), (below.x, below.y));
+    assert_eq!(kept.table, "renombrada");
+    let all = app.with_positions(|store, id, view| store.diagram_positions(id, view));
+    assert_eq!(all.unwrap().len(), 2, "the old name has no place any more");
+}
+
+#[test]
+fn a_table_that_comes_back_does_not_land_on_the_one_that_took_its_place() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    let place = Point::new(-3_210.0, 45.0);
+    move_table(&mut app, 0, place);
+
+    // The table goes away, and another one is left where it was.
+    let mut without = database();
+    let kept: Vec<usize> = (1..without.graph.tables.len()).collect();
+    without.graph = without.graph.subset(&kept);
+    without.keys.remove(0);
+    app.refresh_diagram();
+    answer(&mut app, 1, without);
+    let near = Point::new(place.x + 20.0, place.y + 10.0);
+    move_table(&mut app, 0, near);
+
+    app.refresh_diagram();
+    answer(&mut app, 1, database());
+    assert_eq!((corner(&mut app, 1), overlaps(&mut app)), (near, 0));
+    reopen(&mut app, &ctx, database());
+    assert_eq!((corner(&mut app, 1), overlaps(&mut app)), (near, 0));
+}
+
+#[test]
+fn what_the_user_leaves_one_over_the_other_opens_like_that() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    let place = Point::new(-3_210.0, 45.0);
+    move_table(&mut app, 0, place);
+    // It grows with free room under it, and then another one is left over the new part.
+    app.refresh_diagram();
+    answer(&mut app, 1, grown());
+    let bottom = rect(&mut app, 0).max.y - 20.0;
+    let over = Point::new(place.x + 30.0, bottom);
+    move_table(&mut app, 1, over);
+    reopen(&mut app, &ctx, grown());
+    assert_eq!((corner(&mut app, 0), corner(&mut app, 1)), (place, over));
+    assert_eq!(app.diagram.as_ref().unwrap().warning, None);
 }

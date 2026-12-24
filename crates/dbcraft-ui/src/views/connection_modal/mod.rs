@@ -1,22 +1,26 @@
 mod fields;
+mod in_view;
+mod ssh_fields;
 
 use dbcraft_core::EngineKind;
 use egui::{Key, RichText};
-use uuid::Uuid;
 
 use crate::app::DbCraftApp;
-use crate::runtime::UiCommand;
 use crate::state::ConnectionForm;
 use crate::theme::{self, Palette};
 use crate::views::transport_warning;
 
 const FIELD_WIDTH: f32 = 300.0;
+/// Room for the longest label, so that both parts of the form line up.
+const LABEL_WIDTH: f32 = 92.0;
 
 #[derive(Clone, Copy)]
 enum Action {
     Test,
+    CancelTest,
     Save,
     SaveAndConnect,
+    ForgetSshHost,
     Close,
 }
 
@@ -44,19 +48,38 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
             // The test result comes and goes: the fields give it room so the buttons stay visible.
             let result_id = ui.id().with("test_result_height");
             let result_height: f32 = ui.data(|d| d.get_temp(result_id)).unwrap_or_default();
+            let screen = ctx.screen_rect().height();
+            let room = (screen - 170.0 - result_height).max(120.0);
             egui::ScrollArea::vertical()
-                .max_height((ctx.screen_rect().height() - 170.0 - result_height).max(120.0))
+                .auto_shrink([false, true])
+                .max_height(room)
                 .show(ui, |ui| {
                     egui::Grid::new("conn_form_grid")
                         .num_columns(2)
+                        .min_col_width(LABEL_WIDTH)
                         .spacing([16.0, 10.0])
                         .show(ui, |ui| fields::form_fields(app, ui, &p));
+                    if app.conn_form.engine == EngineKind::Postgres {
+                        let form = &mut app.conn_form;
+                        if ssh_fields::ssh_section(&mut form.ssh, ui, &p) {
+                            action = Some(Action::ForgetSshHost);
+                        }
+                    }
                     security_notes(app, ui, &p);
+                    in_view::keep_last_field(ui);
                 });
 
             ui.add_space(10.0);
-            let result = ui.scope(|ui| test_status(&app.conn_form, ui, &p));
-            let height = result.response.rect.height();
+            // A very long error scrolls by itself, or the buttons would leave the window.
+            let most = screen * 0.3;
+            let result = egui::ScrollArea::vertical()
+                .id_salt("test_result")
+                .max_height(most)
+                // Its height must depend only on the text: what the dialog has left changes with it,
+                // and each one would keep moving the other.
+                .min_scrolled_height(most)
+                .show(ui, |ui| test_status(&app.conn_form, ui, &p));
+            let height = result.content_size.y.min(most);
             if height != result_height {
                 ui.data_mut(|d| d.insert_temp(result_id, height));
                 ctx.request_repaint();
@@ -79,9 +102,18 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
 }
 
 fn run(app: &mut DbCraftApp, action: Action) {
-    if matches!(action, Action::Close) {
-        app.conn_form.close();
-        return;
+    match action {
+        Action::Close => return app.conn_form.close(),
+        Action::Test => return app.test_connection(),
+        Action::CancelTest => return app.conn_form.cancel_test(),
+        Action::ForgetSshHost => {
+            let ssh = &app.conn_form.ssh;
+            if let Some(port) = ssh.server_port() {
+                app.request_forget_ssh_host(ssh.host.trim().to_string(), port);
+            }
+            return;
+        }
+        Action::Save | Action::SaveAndConnect => {}
     }
     app.conn_form.test_status = None;
     if !app.conn_form.validate() {
@@ -91,28 +123,8 @@ fn run(app: &mut DbCraftApp, action: Action) {
         return;
     }
     let config = app.conn_form.to_config();
-    match action {
-        Action::Test => {
-            // While editing, an empty password field means "the one already stored".
-            let read = app.conn_form.read_version().cloned();
-            let Some(config) = app.with_stored_password(config, read.as_ref()) else {
-                return;
-            };
-            let test_id = Uuid::new_v4();
-            app.conn_form.test_id = Some(test_id);
-            app.worker
-                .send(UiCommand::TestConnection { test_id, config });
-        }
-        Action::Save | Action::SaveAndConnect => {
-            if !app.save_form(&config) {
-                return;
-            }
-            app.conn_form.close();
-            if matches!(action, Action::SaveAndConnect) {
-                app.connect_to_saved(config);
-            }
-        }
-        Action::Close => {}
+    if app.save_form(&config) && matches!(action, Action::SaveAndConnect) {
+        app.connect_to_saved(config);
     }
 }
 
@@ -122,7 +134,7 @@ fn security_notes(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         return;
     }
     ui.add_space(8.0);
-    let text = "La contraseña se guarda en el llavero del sistema, nunca en un archivo.";
+    let text = "Las contraseñas se guardan en el llavero del sistema, nunca en un archivo.";
     ui.label(RichText::new(text).color(p.text_muted).small());
 
     let supports_tls = app
@@ -139,7 +151,11 @@ fn test_status(form: &ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
     if form.test_id.is_some() {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new("Probando conexión...").color(p.text_secondary));
+            let text = match form.test_read {
+                Some(_) => "Esperando al llavero del sistema...",
+                None => "Probando conexión...",
+            };
+            ui.label(RichText::new(text).color(p.text_secondary));
         });
     } else if let Some(status) = &form.test_status {
         match status {
@@ -165,9 +181,12 @@ fn buttons(form: &ConnectionForm, ui: &mut egui::Ui, p: &Palette) -> Option<Acti
             action = Some(Action::Save);
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let test = theme::secondary_button(p, "Probar conexión");
-            if ui.add_enabled(form.test_id.is_none(), test).clicked() {
-                action = Some(Action::Test);
+            let (label, chosen) = match form.test_id {
+                Some(_) => ("Cancelar prueba", Action::CancelTest),
+                None => ("Probar conexión", Action::Test),
+            };
+            if ui.add(theme::secondary_button(p, label)).clicked() {
+                action = Some(chosen);
             }
         });
     });

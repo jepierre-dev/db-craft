@@ -115,6 +115,13 @@ jobs:
         env:
           DBCRAFT_TEST_PG_URL: postgres://dbcraft:dbcraft_test@127.0.0.1:5432/dbcraft?sslmode=disable
         run: cargo test --locked -p dbcraft-ui postgres_ -- --ignored --test-threads=1
+      # The server runs as another process, with a vault of its own that is one of the examples.
+      - name: Run the tests of the MCP server against PostgreSQL
+        env:
+          DBCRAFT_TEST_PG_URL: postgres://dbcraft:dbcraft_test@127.0.0.1:5432/dbcraft?sslmode=disable
+        run: |
+          cargo build --locked -p dbcraft-mcp --examples
+          cargo test --locked -p dbcraft-mcp --test postgres --test ssh -- --ignored --test-threads=1
 
   dependencies:
     name: Licenses & Advisories

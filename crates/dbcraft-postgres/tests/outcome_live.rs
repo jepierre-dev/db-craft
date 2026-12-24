@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use dbcraft_core::{
     ConnectionConfig, DatabaseDriver, DatabaseSession, DbError, DbValue, ExecutionOutcome,
-    QueryOptions, ResultSet, TxState,
+    QueryOptions, ResultSet, RowPool, RowSpace, TxState,
 };
 use dbcraft_postgres::PostgresDriver;
 use TxState::{FailedTransaction, Idle, InTransaction};
@@ -109,6 +109,42 @@ async fn a_write_with_more_rows_than_fit_tells_if_it_fails_at_the_end() {
     assert_eq!(number(&mut s, "SELECT count(*) FROM parent").await, 550);
 }
 
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn rows_that_cannot_be_kept_do_not_hide_that_the_write_was_done() {
+    let mut s = open().await;
+    let no_room = || QueryOptions {
+        space: RowSpace::new(RowPool::new(0, None)),
+        ..QueryOptions::default()
+    };
+    let insert = "INSERT INTO parent SELECT g FROM generate_series(51, 90) g RETURNING id";
+    let err = s.execute(insert, no_room()).await.unwrap_err();
+    assert!(matches!(err, DbError::Storage(_)), "{err}");
+    let told = err.to_string();
+    assert!(told.contains("sus cambios sí se hicieron"), "{told}");
+    assert!(told.contains("toda la memoria permitida"), "{told}");
+    let count = "SELECT count(*) FROM parent";
+    assert_eq!(number(&mut s, count).await, 90);
+
+    // Not if the server rejected it, nor if it changes nothing.
+    let orphans = "INSERT INTO child SELECT g FROM generate_series(100, 500) g RETURNING id";
+    let err = s.execute(orphans, no_room()).await.unwrap_err();
+    assert!(err.to_string().contains("foreign key"), "{err}");
+    let function = "CREATE FUNCTION pg_temp.add(i int) RETURNS int LANGUAGE sql AS \
+                    'INSERT INTO parent VALUES (i) RETURNING id'";
+    run(&mut s, function).await;
+    // The last one is undone, because it runs in a transaction of the app.
+    for sql in [
+        "SHOW search_path",
+        "SELECT g FROM generate_series(1, 9) g",
+        "SELECT pg_temp.add(g) FROM generate_series(201, 209) g",
+    ] {
+        let err = s.execute(sql, no_room()).await.unwrap_err();
+        assert!(!err.to_string().contains("sus cambios"), "{sql}: {err}");
+    }
+    assert_eq!(number(&mut s, count).await, 90);
+}
+
 /// Its rows arrive at once, but saving them takes far longer than any test.
 const SLOW_TO_SAVE: [&str; 3] = [
     "CREATE FUNCTION pg_temp.wait() RETURNS trigger LANGUAGE plpgsql AS \
@@ -187,10 +223,11 @@ async fn the_state_of_the_transaction_is_the_one_of_the_server() {
             FailedTransaction,
         ),
         (&["BEGIN", BROKEN], "SELECT 1", false, FailedTransaction),
-        // With nothing to save, the server undoes it and says so without an error.
-        (&["BEGIN", BROKEN], "COMMIT", true, Idle),
-        (&["BEGIN", BROKEN], "PREPARE TRANSACTION 'x'", true, Idle),
-        (&["BEGIN", BROKEN], "COMMIT AND CHAIN", true, InTransaction),
+        // The server undoes it without an error, but nobody must take that for a success.
+        (&["BEGIN", BROKEN], "COMMIT", false, Idle),
+        (&["BEGIN", BROKEN], "/* fin */ end", false, Idle),
+        (&["BEGIN", BROKEN], "PREPARE TRANSACTION 'x'", false, Idle),
+        (&["BEGIN", BROKEN], "COMMIT AND CHAIN", false, InTransaction),
         (&["BEGIN", BROKEN], "ROLLBACK", true, Idle),
         (&["BEGIN"], "ROLLBACK AND CHAIN", true, InTransaction),
         (
@@ -211,6 +248,10 @@ async fn the_state_of_the_transaction_is_the_one_of_the_server() {
         }
         let result = s.execute(last, QueryOptions::default()).await;
         assert_eq!(result.is_ok(), succeeds, "{steps:?} {last}: {result:?}");
+        let undone = result.is_err_and(|e| e.to_string().contains("no se guardó nada"));
+        let ends_a_failed_one = steps.last() == Some(&BROKEN) && !last.contains(" TO ");
+        let expects_undone = ends_a_failed_one && !succeeds && last != "SELECT 1";
+        assert_eq!(undone, expects_undone, "{steps:?} {last}");
         let told = s.tx_state();
         assert_eq!(told, expected, "{steps:?} {last}");
         assert_eq!(state_in_the_server(&mut s).await, told, "{steps:?} {last}");

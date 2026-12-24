@@ -4,11 +4,12 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use dbcraft_core::domain::schema::{ConstraintKind, OpaqueKind, QualifiedName, SchemaModel, Table};
 
 use super::Node;
-use crate::sql_text::identifiers;
+use crate::scope::{key, Scope};
 
 /// Everything up to the views, each object after those it mentions. Dependencies come from the
-/// SQL text, so they are also right for objects that only exist in the model.
-pub(crate) fn creation_order(model: &SchemaModel) -> Vec<Node<'_>> {
+/// SQL text, so they are also right for objects that only exist in the model. Without knowing
+/// which object a text uses, it goes after all those that could be the one.
+pub(crate) fn creation_order<'a>(model: &'a SchemaModel, search_path: &[String]) -> Vec<Node<'a>> {
     let mut nodes: Vec<Node> = Vec::new();
     nodes.extend(model.enums.iter().map(Node::Enum));
     nodes.extend(
@@ -25,16 +26,26 @@ pub(crate) fn creation_order(model: &SchemaModel) -> Vec<Node<'_>> {
     // A stable sort keeps the order of the tables, and then any tie follows it.
     nodes.sort_by_key(rank);
 
-    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, node) in nodes.iter().enumerate() {
-        if let Some(name) = mentioned_as(node) {
-            by_name.entry(name).or_default().push(i);
+    // A function and a table can have the same name in different schemas of the path.
+    let groups = [true, false].map(|functions| {
+        let mut positions: HashMap<QualifiedName, Vec<usize>> = HashMap::new();
+        for (i, node) in nodes.iter().enumerate() {
+            let name = mentioned_as(node).filter(|_| is_function(node) == functions);
+            if let Some(name) = name {
+                let name = key(model.engine, &name);
+                positions.entry(name).or_default().push(i);
+            }
         }
-    }
+        let scope = Scope::new(model.engine, positions.keys().cloned(), search_path);
+        (scope, positions)
+    });
     let depends_on = nodes.iter().enumerate().map(|(i, node)| {
         let mut found = HashSet::new();
-        for name in text(node).iter().flat_map(|sql| identifiers(sql)) {
-            found.extend(by_name.get(&name).into_iter().flatten().copied());
+        for (scope, positions) in &groups {
+            for sql in text(node) {
+                let used = scope.uses(sql, schema_of(node)).flatten();
+                found.extend(used.flat_map(|name| &positions[name]).copied());
+            }
         }
         found.remove(&i);
         found
@@ -113,14 +124,29 @@ fn rank(node: &Node) -> OpaqueKind {
     }
 }
 
-fn mentioned_as(node: &Node) -> Option<String> {
+fn is_function(node: &Node) -> bool {
+    matches!(node, Node::Opaque(o) if o.kind == OpaqueKind::Function)
+}
+
+fn schema_of<'a>(node: &Node<'a>) -> &'a str {
     match node {
-        Node::Enum(e) => Some(e.name.name.clone()),
-        Node::Table(t) => Some(t.name.name.clone()),
+        Node::Enum(e) => &e.name.schema,
+        Node::Table(t) => &t.name.schema,
+        Node::Opaque(o) => &o.name.schema,
+    }
+}
+
+fn mentioned_as(node: &Node) -> Option<QualifiedName> {
+    match node {
+        Node::Enum(e) => Some(e.name.clone()),
+        Node::Table(t) => Some(t.name.clone()),
         // Schemas and extensions always go first, and their names appear everywhere.
         Node::Opaque(o) if o.kind <= OpaqueKind::Extension => None,
         // Functions are named with their arguments.
-        Node::Opaque(o) => o.name.name.split('(').next().map(str::to_string),
+        Node::Opaque(o) => {
+            let name = o.name.name.split('(').next()?;
+            Some(QualifiedName::new(o.name.schema.as_str(), name))
+        }
     }
 }
 

@@ -1,9 +1,10 @@
 use dbcraft_core::{ConnectionMode, TlsMode};
 use egui::{CornerRadius, RichText, Sense, Stroke, TextEdit, Vec2};
 
+use super::ssh_fields::focus_if_wrong;
 use super::FIELD_WIDTH;
 use crate::app::DbCraftApp;
-use crate::state::{ConnectionForm, FormField};
+use crate::state::{ConnectionForm, FormField, SshFix};
 use crate::theme::{self, Palette};
 
 const GROUP_PRESETS: [&str; 4] = ["Local", "Desarrollo", "Staging", "Producción"];
@@ -100,11 +101,16 @@ pub(super) fn form_fields(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) 
     ui.end_row();
 }
 
-fn label(ui: &mut egui::Ui, p: &Palette, text: &str) {
+pub(super) fn label(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.label(RichText::new(text).color(p.text_secondary));
 }
 
-fn text_field(ui: &mut egui::Ui, p: &Palette, value: &mut String, hint: &str) -> egui::Response {
+pub(super) fn text_field(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    value: &mut String,
+    hint: &str,
+) -> egui::Response {
     ui.add(
         TextEdit::singleline(value)
             .desired_width(FIELD_WIDTH)
@@ -128,8 +134,12 @@ fn checked_field(
             FormField::Database => &mut form.database,
             FormField::Url => &mut form.url,
         };
-        if text_field(ui, p, value, hint).changed() {
+        let edit = text_field(ui, p, value, hint);
+        if edit.changed() {
             form.error = None;
+        }
+        if matches!(field, FormField::Host | FormField::Url) {
+            focus_if_wrong(&mut form.ssh, ui, &edit, SshFix::Database);
         }
         if let Some(error) = error {
             ui.label(RichText::new(error).color(p.danger).small());
@@ -180,7 +190,10 @@ fn file_field(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette, extensi
                 }
             }
         });
-        let hint = ":memory: crea una base temporal que se borra al desconectar";
+        let hint = match form.full_path() {
+            Some(path) => format!("Se guardará con su ruta completa: {path}"),
+            None => ":memory: crea una base temporal que se borra al desconectar".to_string(),
+        };
         ui.label(RichText::new(hint).color(p.text_muted).small());
     });
     ui.end_row();

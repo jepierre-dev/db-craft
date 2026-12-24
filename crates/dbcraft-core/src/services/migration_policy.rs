@@ -11,9 +11,8 @@ pub struct MigrationPolicy {
 
 impl MigrationPolicy {
     pub fn new(config: &ConnectionConfig) -> Self {
-        let tag = config.color_tag.as_deref().unwrap_or_default();
         Self {
-            is_production: tag.trim().to_ascii_lowercase().starts_with("prod"),
+            is_production: config.is_production(),
             is_read_only: config.read_only,
         }
     }

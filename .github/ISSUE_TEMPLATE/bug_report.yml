@@ -24,6 +24,6 @@ body:
     attributes:
       label: Environment
       description: OS, DB Craft version, and database engine/version.
-      placeholder: "Windows 11, DB Craft v0.1.0, PostgreSQL 16"
+      placeholder: "Windows 11, DB Craft v0.3.0, PostgreSQL 16"
     validations:
       required: true

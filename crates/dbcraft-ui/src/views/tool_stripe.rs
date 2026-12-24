@@ -34,7 +34,7 @@ pub fn render_tool_stripe(app: &mut DbCraftApp, ctx: &egui::Context) {
                     ui,
                     &p,
                     Icon::Database,
-                    app.explorer_open,
+                    app.explorer_open && !app.agents.open,
                     "Explorador (Ctrl+B)",
                 )
                 .clicked()
@@ -69,6 +69,12 @@ pub fn render_tool_stripe(app: &mut DbCraftApp, ctx: &egui::Context) {
                     app.bottom_tab = BottomTab::History;
                     app.show_consoles();
                 }
+
+                // What AI agents may do, in place of the explorer
+                let active = app.agents.open;
+                if stripe_button(ui, &p, Icon::Agent, active, "Agentes de IA").clicked() {
+                    app.toggle_agents();
+                }
             });
 
             // Bottom anchored theme toggle
@@ -77,7 +83,8 @@ pub fn render_tool_stripe(app: &mut DbCraftApp, ctx: &egui::Context) {
                     ThemeMode::Dark => (Icon::Sun, "Cambiar a tema claro"),
                     ThemeMode::Light => (Icon::Moon, "Cambiar a tema oscuro"),
                 };
-                if theme::icon_button(ui, &p, icon, p.text_secondary, tip, true).clicked() {
+                let color = p.text_secondary;
+                if theme::icon_switch(ui, &p, "tema", (icon, color), tip).clicked() {
                     app.toggle_theme(ctx);
                 }
             });

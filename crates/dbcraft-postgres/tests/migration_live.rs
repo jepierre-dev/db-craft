@@ -1,5 +1,5 @@
 //! Migrations against a real PostgreSQL server, ignored by default. Everything they create lives
-//! in schemas of their own (`dbcraft_test_*`), which are dropped at the end:
+//! in schemas of their own (`dbc_test_*`), which are dropped at the end:
 //! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-postgres --test migration_live -- --ignored`
 use std::time::{Duration, Instant};
 
@@ -10,9 +10,9 @@ use dbcraft_core::{
 };
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_schema::{apply_migration, rename_column, rename_table, Migration, MigrationResult};
+use turn::Turn;
 
-/// A plan is refused if anything changes in the database meanwhile, so these tests take turns.
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+mod turn;
 
 type Session = Box<dyn DatabaseSession>;
 
@@ -43,15 +43,9 @@ async fn text(session: &mut Session, sql: &str) -> String {
     }
 }
 
-async fn drop_schema(session: &mut Session, schema: &str) {
-    run(session, "SET client_min_messages = warning").await;
-    run(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
-}
-
 /// Runs the statements in a new schema, whose name replaces every `@`.
 async fn create(schema: &str, statements: &[&str]) -> Session {
     let mut session = open(&config()).await;
-    drop_schema(&mut session, schema).await;
     for sql in statements {
         run(&mut session, &sql.replace('@', schema)).await;
     }
@@ -279,8 +273,8 @@ fn redesign(model: &mut SchemaModel, schema: &str) {
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn a_failure_in_any_step_leaves_everything_as_it_was() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_mig_steps";
+    let _turn = Turn::take();
+    let schema = "dbc_test_mig_steps";
     let mut session = create(schema, SHOP).await;
     let options = MigrationOptions::default();
     let migration = prepare(&mut session, options, |m| redesign(m, schema)).await;
@@ -330,14 +324,13 @@ async fn a_failure_in_any_step_leaves_everything_as_it_was() {
     );
     let totals = format!("SELECT mail || total FROM {schema}.totals");
     assert_eq!(text(&mut session, &totals).await, "ana#x13.50");
-    drop_schema(&mut session, schema).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn renames_swaps_and_moves_keep_the_rows() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_mig_names";
+    let _turn = Turn::take();
+    let schema = "dbc_test_mig_names";
     let mut session = create(
         schema,
         &[
@@ -375,14 +368,50 @@ async fn renames_swaps_and_moves_keep_the_rows() {
         "x"
     );
     assert_eq!(result.differences.rewritten.len(), 1, "{result:#?}");
-    drop_schema(&mut session, schema).await;
+}
+
+/// Views with the same name in two schemas, one of them over the other: both are recreated.
+#[tokio::test]
+#[ignore = "needs DBCRAFT_TEST_PG_URL"]
+async fn views_with_the_same_name_in_two_schemas_are_recreated_in_order() {
+    let _turn = Turn::take();
+    for (used, user) in [("a", "b"), ("b", "a")] {
+        let used = format!("dbc_test_mig_same_{used}");
+        let user = format!("dbc_test_mig_same_{user}");
+        let mut session = create(
+            &used,
+            &[
+                "CREATE SCHEMA @",
+                "CREATE TABLE @.t (id integer PRIMARY KEY, n integer)",
+                "CREATE VIEW @.v AS SELECT id, n FROM @.t",
+                "INSERT INTO @.t VALUES (1, 7)",
+            ],
+        )
+        .await;
+        let view = format!("SELECT v.n FROM {used}.v JOIN {used}.t ON t.id = v.id");
+        run(&mut session, &format!("CREATE SCHEMA {user}")).await;
+        run(&mut session, &format!("CREATE VIEW {user}.v AS {view}")).await;
+
+        let result = migrate(&mut session, |m| {
+            set_type(column(table(m, &used, "t"), "n"), "numeric(10,2)")
+        })
+        .await;
+        let result = result.unwrap_or_else(|e| panic!("{user} over {used}: {e}"));
+        assert_eq!(result.differences.structural, Vec::<String>::new());
+        assert_eq!(result.differences.rewritten, Vec::<String>::new());
+        let found = text(&mut session, &format!("SELECT n::text FROM {user}.v")).await;
+        assert_eq!(found, "7.00");
+        for schema in [&user, &used] {
+            run(&mut session, &format!("DROP SCHEMA {schema} CASCADE")).await;
+        }
+    }
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn rows_that_prevent_the_change_are_counted() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_mig_data";
+    let _turn = Turn::take();
+    let schema = "dbc_test_mig_data";
     let mut session = create(
         schema,
         &[
@@ -437,14 +466,13 @@ async fn rows_that_prevent_the_change_are_counted() {
         assert!(problems[0].message.ends_with(&format!(": {rows}")));
     }
     assert_eq!(snapshot(&mut session, schema).await, before);
-    drop_schema(&mut session, schema).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn a_busy_table_makes_it_give_up_on_time() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_mig_lock";
+    let _turn = Turn::take();
+    let schema = "dbc_test_mig_lock";
     let mut session = create(schema, SHOP).await;
     let options = MigrationOptions {
         lock_timeout_ms: 300,
@@ -463,6 +491,7 @@ async fn a_busy_table_makes_it_give_up_on_time() {
         start.elapsed()
     );
     assert!(error.to_string().contains("300 ms"), "{error}");
+    assert!(error.is_in_use());
     run(&mut other, "ROLLBACK").await;
     assert_eq!(snapshot(&mut session, schema).await, before);
     // The limit was only for that transaction.
@@ -491,14 +520,13 @@ async fn a_busy_table_makes_it_give_up_on_time() {
     run(&mut other, "ROLLBACK").await;
     assert!(error.to_string().contains("siguen como estaban"), "{error}");
     assert_eq!(snapshot(&mut session, schema).await, before);
-    drop_schema(&mut session, schema).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn steps_outside_the_transaction_say_what_remains_done() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_mig_phases";
+    let _turn = Turn::take();
+    let schema = "dbc_test_mig_phases";
     let mut session = create(schema, SHOP).await;
     let options = MigrationOptions {
         concurrent_indexes: true,
@@ -578,14 +606,13 @@ async fn steps_outside_the_transaction_say_what_remains_done() {
         orders.indexes.push(index("by_customer", "customer", false));
     });
     assert_eq!(result.await.unwrap().differences, Default::default());
-    drop_schema(&mut session, schema).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn changes_made_by_others_only_matter_if_they_touch_the_plan() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_mig_drift";
+    let _turn = Turn::take();
+    let schema = "dbc_test_mig_drift";
     let mut session = create(schema, SHOP).await;
     let change = |m: &mut SchemaModel| {
         column(table(m, schema, "customers"), "note").default = Some("'-'".to_string());
@@ -638,14 +665,13 @@ async fn changes_made_by_others_only_matter_if_they_touch_the_plan() {
     let error = session.apply_migration(&request).await.unwrap_err();
     assert!(matches!(error, MigrationError::Conflict(_)), "{error}");
     assert_ne!(snapshot(&mut session, schema).await, before);
-    drop_schema(&mut session, schema).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn the_engine_itself_refuses_what_is_not_allowed() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_mig_policy";
+    let _turn = Turn::take();
+    let schema = "dbc_test_mig_policy";
     let mut session = create(schema, SHOP).await;
     let options = MigrationOptions::default();
     let migration = prepare(&mut session, options, |m| redesign(m, schema)).await;
@@ -693,14 +719,13 @@ async fn the_engine_itself_refuses_what_is_not_allowed() {
     )
     .await;
     assert_eq!(snapshot(&mut session, schema).await, before);
-    drop_schema(&mut session, schema).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn identity_generated_and_opaque_objects_can_change() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_mig_more";
+    let _turn = Turn::take();
+    let schema = "dbc_test_mig_more";
     let mut session = create(
         schema,
         &[
@@ -748,7 +773,6 @@ async fn identity_generated_and_opaque_objects_can_change() {
         "SELECT string_agg(concat_ws(',', id, a, up, plain), ' ' ORDER BY id) FROM {schema}.t"
     );
     assert_eq!(text(&mut session, &rows).await, "41,5,5,10 42,1,free,2");
-    drop_schema(&mut session, schema).await;
 }
 
 async fn read_first_page(session: &mut Session, sql: &str) -> OpenRead {
@@ -766,8 +790,8 @@ async fn read_first_page(session: &mut Session, sql: &str) -> OpenRead {
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn an_open_read_ends_first_and_is_never_taken_for_a_transaction() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_mig_read";
+    let _turn = Turn::take();
+    let schema = "dbc_test_mig_read";
     let statements = [
         "CREATE SCHEMA @",
         "CREATE TABLE @.items AS SELECT g AS id FROM generate_series(1, 30) g",
@@ -833,5 +857,108 @@ async fn an_open_read_ends_first_and_is_never_taken_for_a_transaction() {
 
     read_first_page(&mut session, &rows).await;
     migrate(&mut session, add("b")).await.unwrap();
-    drop_schema(&mut session, schema).await;
+}
+
+/// Stands between the driver and the server, until it drops everything at once.
+struct Relay {
+    port: u16,
+    copies: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Relay {
+    async fn to(address: String) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let copies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::clone(&copies);
+        tokio::spawn(async move {
+            while let Ok((mut near, _)) = listener.accept().await {
+                let mut far = tokio::net::TcpStream::connect(&address).await.unwrap();
+                kept.lock().unwrap().push(tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                }));
+            }
+        });
+        Self { port, copies }
+    }
+
+    fn cut(&self) {
+        self.copies
+            .lock()
+            .unwrap()
+            .drain(..)
+            .for_each(|c| c.abort());
+    }
+}
+
+/// Goes through a relay whose address takes the place of the one of the server.
+async fn through_a_relay() -> (Relay, ConnectionConfig) {
+    let mut config = config();
+    let url = config.url.take().unwrap();
+    let address = url.split('@').nth(1).unwrap().split('/').next().unwrap();
+    let relay = Relay::to(address.to_string()).await;
+    config.url = Some(url.replacen(address, &format!("127.0.0.1:{}", relay.port), 1));
+    (relay, config)
+}
+
+#[tokio::test]
+#[ignore = "needs DBCRAFT_TEST_PG_URL, as a superuser"]
+async fn without_an_answer_about_what_cannot_be_undone_nobody_says_how_it_ended() {
+    let _turn = Turn::take();
+    let schema = "dbc_test_mig_cut";
+    let mut session = create(schema, SHOP).await;
+    let slow = [
+        "CREATE FUNCTION @.slow() RETURNS event_trigger LANGUAGE plpgsql AS \
+         'BEGIN PERFORM pg_sleep(1.5); END'",
+        "CREATE EVENT TRIGGER @_slow ON ddl_command_end WHEN TAG IN ('ALTER TYPE') \
+         EXECUTE FUNCTION @.slow()",
+    ];
+    for sql in slow {
+        run(&mut session, &sql.replace('@', schema)).await;
+    }
+    let (relay, far) = through_a_relay().await;
+    let mut cut = open(&far).await;
+    let migration = prepare(&mut cut, MigrationOptions::default(), |m| {
+        let states = m.enums.iter_mut().find(|e| e.name.schema == schema);
+        states.unwrap().values.push("back".to_string());
+        // Using it is what takes the new value out of the transaction.
+        let orders = table(m, schema, "orders");
+        column(orders, "status").default = Some(format!("'back'::{schema}.state"));
+    })
+    .await;
+    assert_eq!(migration.plan.steps[0].phase, StepPhase::BeforeTransaction);
+
+    // From version 12 on, the step has a transaction of its own that is not confirmed yet.
+    let version = "SELECT (current_setting('server_version_num')::int >= 120000)::text";
+    let in_transaction = text(&mut session, version).await == "true";
+    let sleeping = "SELECT count(*)::text FROM pg_stat_activity \
+                    WHERE wait_event = 'PgSleep' AND datname = current_database()";
+    let applying = tokio::spawn(async move { apply(&mut cut, &migration).await });
+    while text(&mut session, sleeping).await == "0" {
+        assert!(!applying.is_finished(), "{:?}", applying.await);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    relay.cut();
+    let error = applying.await.unwrap().unwrap_err();
+    assert_eq!(error.is_uncertain(), !in_transaction, "{error}");
+    let told = error.to_string();
+    let expected = match in_transaction {
+        true => "No se cambió nada",
+        false => "puede estar aplicado o no",
+    };
+    assert!(told.contains(expected), "{told}");
+
+    // The server does not notice until it finishes the statement.
+    // It is not sleeping anymore a bit before it has finished.
+    let working = format!(
+        "SELECT count(*)::text FROM pg_stat_activity WHERE pid <> pg_backend_pid() \
+         AND state = 'active' AND query LIKE 'ALTER TYPE%{schema}%'"
+    );
+    while text(&mut session, &working).await != "0" {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let model = session.read_schema().await.unwrap();
+    let mut states = model.enums.iter().filter(|e| e.name.schema == schema);
+    let is_there = states.next().unwrap().values.contains(&"back".to_string());
+    assert_eq!(is_there, !in_transaction);
 }

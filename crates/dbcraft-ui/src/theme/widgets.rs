@@ -6,7 +6,7 @@ use egui::{
     Vec2, WidgetInfo, WidgetType,
 };
 
-use crate::theme::{icons, Icon, Palette};
+use crate::theme::{icons, with_name, Icon, NamedButton, Palette};
 
 /// Side of an icon button, and so the minimum height of the rows that hold one.
 pub const ICON_BUTTON_SIZE: f32 = 26.0;
@@ -104,8 +104,8 @@ pub fn list_row(
     label: &str,
     detail: Option<&str>,
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+    let size = Vec2::new(ui.available_width(), 22.0);
+    let (rect, response) = with_name(ui, label, |ui| ui.allocate_exact_size(size, Sense::click()));
     if ui.is_rect_visible(rect) {
         if response.hovered() || response.context_menu_opened() {
             ui.painter()
@@ -174,7 +174,7 @@ pub fn checkbox(ui: &mut egui::Ui, p: &Palette, checked: &mut bool, label: &str)
             state.bg_fill = p.bg_input;
             state.bg_stroke = Stroke::new(1.0_f32, border);
         }
-        ui.checkbox(checked, label)
+        with_name(ui, label, |ui| ui.checkbox(checked, label))
     })
     .inner
 }
@@ -191,6 +191,32 @@ pub fn button_row<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R
 
 /// Transparent 26x26 ghost icon button (ExpUI style: no border box at rest, smooth hover fill).
 pub fn icon_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: Icon,
+    color: Color32,
+    tooltip: &str,
+    enabled: bool,
+) -> egui::Response {
+    with_name(ui, tooltip, |ui| {
+        draw_icon_button(ui, p, icon, color, tooltip, enabled)
+    })
+}
+
+/// Icon button that changes what it says when it is pressed, and is still the same `name`.
+pub fn icon_switch(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    name: &str,
+    (icon, color): (Icon, Color32),
+    tooltip: &str,
+) -> egui::Response {
+    with_name(ui, name, |ui| {
+        draw_icon_button(ui, p, icon, color, tooltip, true)
+    })
+}
+
+fn draw_icon_button(
     ui: &mut egui::Ui,
     p: &Palette,
     icon: Icon,
@@ -225,6 +251,31 @@ pub fn icon_button(
 
 /// Transparent ghost button with optional leading vector icon (no heavy gray box at rest).
 pub fn ghost_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    icon: Option<(Icon, Color32)>,
+    enabled: bool,
+) -> egui::Response {
+    with_name(ui, label, |ui| {
+        draw_ghost_button(ui, p, label, icon, enabled)
+    })
+}
+
+/// Ghost button that changes its text when it is pressed, and is still the same `name`.
+pub fn ghost_switch(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    name: &str,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    with_name(ui, name, |ui| {
+        draw_ghost_button(ui, p, label, None, enabled)
+    })
+}
+
+fn draw_ghost_button(
     ui: &mut egui::Ui,
     p: &Palette,
     label: &str,
@@ -312,24 +363,26 @@ pub fn compact_tag(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
 }
 
 /// Primary JetBrains Blue accent button (e.g. Save & Connect, Apply Changes).
-pub fn primary_button<'a>(p: &Palette, label: &'a str) -> egui::Button<'a> {
-    egui::Button::new(RichText::new(label).color(p.accent_text).strong())
+pub fn primary_button<'a>(p: &Palette, label: &'a str) -> NamedButton<'a> {
+    let button = egui::Button::new(RichText::new(label).color(p.accent_text).strong())
         .fill(p.accent)
         .stroke(Stroke::new(1.0_f32, p.accent))
-        .corner_radius(CornerRadius::same(6))
+        .corner_radius(CornerRadius::same(6));
+    NamedButton::new(label, button)
 }
 
 /// Secondary subtle button (e.g. Test Connection, Copy SQL).
-pub fn secondary_button<'a>(p: &Palette, label: &'a str) -> egui::Button<'a> {
-    egui::Button::new(RichText::new(label).color(p.text_primary))
+pub fn secondary_button<'a>(p: &Palette, label: &'a str) -> NamedButton<'a> {
+    let button = egui::Button::new(RichText::new(label).color(p.text_primary))
         .fill(p.bg_elevated)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(6))
+        .corner_radius(CornerRadius::same(6));
+    NamedButton::new(label, button)
 }
 
 /// Soft destructive button (e.g. Discard draft).
-pub fn danger_button<'a>(p: &Palette, label: &'a str, active: bool) -> egui::Button<'a> {
-    if active {
+pub fn danger_button<'a>(p: &Palette, label: &'a str, active: bool) -> NamedButton<'a> {
+    let button = if active {
         egui::Button::new(RichText::new(label).color(p.danger).strong())
             .fill(p.danger_bg)
             .stroke(Stroke::new(1.0_f32, p.danger_border))
@@ -339,7 +392,8 @@ pub fn danger_button<'a>(p: &Palette, label: &'a str, active: bool) -> egui::But
             .fill(p.bg_elevated)
             .stroke(Stroke::new(1.0_f32, p.border_subtle))
             .corner_radius(CornerRadius::same(6))
-    }
+    };
+    NamedButton::new(label, button)
 }
 
 /// Flat JetBrains New UI tab with a crisp 2px bottom accent underline when active.
@@ -382,8 +436,9 @@ pub fn underline_tab(
                     close_clicked = true;
                 }
                 if closable {
-                    let (x_rect, x_resp) =
-                        ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+                    let (x_rect, x_resp) = with_name(ui, label, |ui| {
+                        ui.allocate_exact_size(Vec2::splat(16.0), Sense::click())
+                    });
                     if ui.is_rect_visible(x_rect) {
                         if x_resp.hovered() {
                             ui.painter()

@@ -227,7 +227,7 @@ fn create_tables(planner: &mut Planner) {
             created.insert(change.object.clone());
         }
     }
-    for node in creation_order(planner.to.model) {
+    for node in creation_order(planner.to.model, &[]) {
         match node {
             Node::Table(table) if created.contains(&table.id) => {
                 let explanation = Action::CreateTable(table.name.clone()).to_string();

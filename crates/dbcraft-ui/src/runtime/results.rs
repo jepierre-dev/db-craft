@@ -37,10 +37,7 @@ pub(super) async fn fetch_more(
         }
         Err(err) => (Err(err), None),
     };
-    if matches!(result, Err(DbError::Connection(_))) {
-        sessions.discard_tab(epoch, tab_id).await;
-    }
-    (result, tx_state)
+    (sessions.check_lost(epoch, tab_id, result).await, tx_state)
 }
 
 pub(super) async fn load_rows(rows: PendingRows, out: &Emitter) {

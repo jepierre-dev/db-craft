@@ -84,7 +84,8 @@ pub(crate) fn start(
         .and_then(|()| reader.page(&mut rows, options.max_rows.max(1)));
     // SQLite can still reject the whole statement after its last row, and only says so there.
     let page = if writes {
-        reader.discard_the_rest(&mut rows).and(page)
+        let ended = reader.discard_the_rest(&mut rows);
+        ended.and(page).map_err(DbError::after_a_done_write)
     } else {
         page
     };
@@ -221,6 +222,14 @@ impl Reader<'_> {
     fn serve(mut self, mut rows: Rows<'_>) -> ReadEnd {
         loop {
             match self.commands.recv_timeout(RELEASE_AFTER) {
+                // Somebody cancelled what came before, such as a read of the schema. SQLite only
+                // forgets it when no statement is open, and would stop this command instead.
+                Ok(command) if self.conn.is_interrupted() => {
+                    return ReadEnd {
+                        paused: self.repeatable.then_some(self.read),
+                        next: Some(command),
+                    }
+                }
                 Ok(WorkerCommand::FetchMore {
                     id,
                     max_rows,

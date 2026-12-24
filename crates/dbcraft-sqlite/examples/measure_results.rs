@@ -3,6 +3,9 @@
 //!
 //! Memory is what the allocator holds for the result itself, so it does not depend on what the
 //! operating system keeps cached.
+#[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
+mod full_speed;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -43,6 +46,7 @@ fn rows_sql(rows: usize) -> String {
 
 #[tokio::main]
 async fn main() {
+    full_speed::ask_for_full_speed();
     let config = ConnectionConfig::sqlite_memory("measure");
     let mut session = SqliteDriver::new().open_session(&config).await.unwrap();
 

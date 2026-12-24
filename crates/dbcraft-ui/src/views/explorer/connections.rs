@@ -8,7 +8,7 @@ use super::ExplorerAction;
 use crate::app::DbCraftApp;
 use crate::state::DiagramView;
 use crate::theme::{self, Palette};
-use crate::views::engine_tag;
+use crate::views::{engine_tag, LOST_HINT};
 
 const NO_GROUP: &str = "Sin grupo";
 const GROUPS: [&str; 4] = ["Producción", "Staging", "Desarrollo", "Local"];
@@ -67,11 +67,14 @@ fn connection_row(
     actions: &mut Vec<ExplorerAction>,
 ) {
     let is_active = app.is_active(cfg.id);
-    let is_connecting = app.connecting.as_deref() == Some(cfg.name.as_str());
-    let can_connect = !is_active && app.connecting.is_none();
+    let is_connecting = app.connecting.as_ref().is_some_and(|c| c.id == cfg.id);
+    let waits_for_vault = app.waits_for_vault(cfg.id);
+    let can_connect = !is_active && app.connecting.is_none() && !app.is_unusable(cfg.id);
 
     let size = Vec2::new(ui.available_width(), 27.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let name = cfg.id.to_string();
+    let (rect, resp) =
+        theme::with_name(ui, &name, |ui| ui.allocate_exact_size(size, Sense::click()));
     let hovered = ui.rect_contains_pointer(rect);
     if is_active {
         ui.painter()
@@ -96,8 +99,8 @@ fn connection_row(
         theme::compact_tag(ui, tag, fg, bg);
 
         let status = if is_active {
-            64.0
-        } else if is_connecting || (hovered && can_connect) {
+            70.0
+        } else if is_connecting || waits_for_vault || (hovered && can_connect) {
             72.0
         } else {
             0.0
@@ -108,9 +111,18 @@ fn connection_row(
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if is_active {
-                theme::compact_tag(ui, "ACTIVA", p.success, p.success_bg);
+                if app.active_connection.as_ref().is_some_and(|c| c.lost) {
+                    ui.scope(|ui| theme::compact_tag(ui, "PERDIDA", p.warning, p.warning_bg))
+                        .response
+                        .on_hover_text(LOST_HINT);
+                } else {
+                    theme::compact_tag(ui, "ACTIVA", p.success, p.success_bg);
+                }
             } else if is_connecting {
                 ui.spinner();
+            } else if waits_for_vault {
+                ui.spinner()
+                    .on_hover_text("Esperando al llavero del sistema");
             } else if hovered && can_connect {
                 let button =
                     egui::Button::new(RichText::new("Conectar").color(p.accent_fg).small())
@@ -154,9 +166,13 @@ fn context_menu(
         );
         let action = ExplorerAction::ShowDiagram(DiagramView::All);
         item(ui, "Ver diagrama".into(), true, action);
+    } else if app.connecting.as_ref().is_some_and(|c| c.id == cfg.id) {
+        let action = ExplorerAction::CancelConnecting;
+        item(ui, "Cancelar la conexión".into(), true, action);
     } else {
+        let can_connect = app.connecting.is_none() && !app.is_unusable(cfg.id);
         let action = ExplorerAction::Connect(cfg.clone());
-        item(ui, "Conectar".into(), app.connecting.is_none(), action);
+        item(ui, "Conectar".into(), can_connect, action);
     }
     ui.separator();
     let action = ExplorerAction::EditConnection(cfg.clone());

@@ -224,6 +224,27 @@ fn more_rows_are_requested_only_when_scrolling_towards_the_end() {
 }
 
 #[test]
+fn enter_on_a_header_selects_it_wherever_the_mouse_rests() {
+    let mut w = Window::new(5);
+    let arrow = Pos2::new(
+        w.cell(0, 1).x + w.tab.view.grid.widths[1] / 2.0 - 14.0,
+        10.0,
+    );
+    w.show(vec![Event::PointerMoved(arrow)]);
+    w.show(Vec::new());
+    let mut asked = false;
+    for _ in 0..12 {
+        w.key(Key::Tab, Modifiers::NONE);
+        asked |= w.key(Key::Enter, Modifiers::NONE).sort.is_some();
+        if w.selected().is_some_and(|s| s.cols == (1..2)) {
+            break;
+        }
+    }
+    assert!(!asked, "it sorted because of where the mouse is");
+    assert_eq!(w.selected().map(|s| s.cols), Some(1..2));
+}
+
+#[test]
 fn the_arrow_of_a_header_sorts_and_shift_adds_a_column() {
     let mut w = Window::new(10);
     let widths = &w.tab.view.grid.widths;
@@ -256,6 +277,7 @@ fn an_empty_result_is_harmless() {
 #[test]
 #[ignore = "measurement"]
 fn scroll_cost() {
+    crate::full_speed::ask_for_full_speed();
     for rows in [1_000, 1_000_000] {
         let mut w = Window::new(rows);
         let mut samples = Vec::new();

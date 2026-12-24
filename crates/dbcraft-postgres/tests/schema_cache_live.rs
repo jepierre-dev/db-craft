@@ -1,5 +1,5 @@
 //! Against a real PostgreSQL server, ignored by default. Everything lives in a schema of its own
-//! (`dbcraft_test_*`), which is dropped at the end:
+//! (`dbc_test_*`), which is dropped at the end:
 //! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-postgres --test schema_cache_live -- --ignored`
 use std::time::Duration;
 
@@ -10,9 +10,9 @@ use dbcraft_core::{
 };
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_schema::{apply_migration, Migration};
+use turn::Turn;
 
-/// The version covers the whole database, so these tests take turns.
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+mod turn;
 
 type Session = Box<dyn DatabaseSession>;
 
@@ -31,11 +31,6 @@ async fn open(config: &ConnectionConfig) -> Session {
 async fn run(session: &mut Session, sql: &str) {
     let result = session.execute(sql, QueryOptions::default()).await;
     result.unwrap_or_else(|e| panic!("{e}\n{sql}"));
-}
-
-async fn drop_schema(session: &mut Session, schema: &str) {
-    run(session, "SET client_min_messages = warning").await;
-    run(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
 }
 
 /// `@` stands for the schema. After each one, the version has to be another.
@@ -102,10 +97,9 @@ const CHANGES: &[&str] = &[
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn every_kind_of_change_is_noticed_and_rows_are_not() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_version";
+    let _turn = Turn::take();
+    let schema = "dbc_test_version";
     let (mut session, mut other) = (open(&config()).await, open(&config()).await);
-    drop_schema(&mut other, schema).await;
     let mut last = session.schema_version().await.unwrap().unwrap();
     for sql in CHANGES {
         run(&mut other, &sql.replace('@', schema)).await;
@@ -153,20 +147,18 @@ async fn every_kind_of_change_is_noticed_and_rows_are_not() {
     assert!(matches!(refresh, Refresh::Updated(_)));
     let model = session.read_schema().await.unwrap();
     assert_eq!(*cache.get().unwrap().model, model);
-    drop_schema(&mut other, schema).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn an_open_session_obeys_a_restriction_at_once() {
-    let _turn = TURN.lock().await;
-    let schema = "dbcraft_test_guard";
+    let _turn = Turn::take();
+    let schema = "dbc_test_guard";
     let config = config();
     let (mut production, mut read_only) = (config.clone(), config.clone());
     production.color_tag = Some("prod".to_string());
     read_only.read_only = true;
     let mut other = open(&config).await;
-    drop_schema(&mut other, schema).await;
     run(&mut other, &format!("CREATE SCHEMA {schema}")).await;
     run(&mut other, &format!("CREATE TABLE {schema}.t (a text)")).await;
     let base = other.read_schema().await.unwrap();
@@ -226,5 +218,20 @@ async fn an_open_session_obeys_a_restriction_at_once() {
     apply_migration(session.as_mut(), &migration, &[])
         .await
         .unwrap();
-    drop_schema(&mut other, schema).await;
+}
+
+#[tokio::test]
+#[ignore = "needs DBCRAFT_TEST_PG_URL"]
+async fn the_search_path_follows_the_session() {
+    let _turn = Turn::take();
+    let schema = "dbc_test_search_path";
+    let mut session = open(&config()).await;
+    assert_eq!(session.search_path().await.unwrap(), ["public"]);
+    run(&mut session, &format!("CREATE SCHEMA {schema}")).await;
+    run(&mut session, "BEGIN").await;
+    let set = format!("SET search_path = {schema}, does_not_exist, public");
+    run(&mut session, &set).await;
+    assert_eq!(session.search_path().await.unwrap(), [schema, "public"]);
+    run(&mut session, "ROLLBACK").await;
+    assert_eq!(session.search_path().await.unwrap(), ["public"]);
 }

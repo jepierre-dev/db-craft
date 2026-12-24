@@ -6,9 +6,11 @@ use egui::{FontId, Galley, Margin, Pos2, Rect, Sense, Stroke, TextEdit, Vec2};
 use crate::app::editing::{editor_id, EditorCommand};
 use crate::app::undo_memory::limit_undo;
 use crate::app::DbCraftApp;
+use crate::state::completion::Typed;
 use crate::state::text_edit::{byte_offset, char_range, line_and_column};
-use crate::state::RunScope;
+use crate::state::{CompletedField, RunScope};
 use crate::theme::{self, sql_highlight, Palette};
+use crate::views::completion_field::{self, Written};
 use crate::views::editor_input::{self, EditorAction};
 use crate::views::find_bar;
 
@@ -17,7 +19,8 @@ use crate::views::find_bar;
 pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, height: f32) {
     let can_run =
         app.active_connection.is_some() && app.active_tab().is_some_and(|t| !t.is_running());
-    let mut action = take_input(app, ui);
+    let (mut action, typed) = take_input(app, ui);
+    let completes = !app.dialog_open();
     if let Some(EditorAction::Edit(command)) = action {
         // Before drawing, so the change is already in this frame.
         app.run_editor_command(command);
@@ -34,7 +37,7 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
 
     let focus_editor = std::mem::take(&mut app.focus_editor);
     let reveal_cursor = std::mem::take(&mut app.reveal_cursor);
-    let find = &app.find;
+    let (find, completion) = (&app.find, &mut app.completion);
     let Some(tab) = app.tabs.get_mut(app.active_tab_idx) else {
         return;
     };
@@ -51,6 +54,9 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                 .id_salt(("sql_editor_scroll", tab.id))
                 .auto_shrink([false, false])
                 .max_height(inner_height)
+                // Each letter asks to see the cursor, and egui adds up the movements that are not
+                // over: the cursor ended out of sight.
+                .animated(false)
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         let font_id = FontId::monospace(14.0);
@@ -93,6 +99,24 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                             tab.cursor = byte_offset(&tab.sql, range.primary.ccursor.index);
                         }
                         (tab.cursor_line, tab.cursor_col) = line_and_column(&tab.sql, tab.cursor);
+
+                        if completes {
+                            let written = Written {
+                                field: CompletedField::Editor(tab.id),
+                                text: &tab.sql,
+                                version: tab.revision,
+                                selection: if tab.selection.is_empty() {
+                                    tab.cursor..tab.cursor
+                                } else {
+                                    tab.selection.clone()
+                                },
+                            };
+                            let word = (&*output.galley, output.galley_pos);
+                            let response = &output.response;
+                            completion_field::after(
+                                ui, completion, response, &written, typed, word,
+                            );
+                        }
 
                         if reveal_cursor {
                             let cursor = CCursor::new(char_range(&tab.sql, 0..tab.cursor).end);
@@ -176,27 +200,37 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
     }
 }
 
-/// Handles what is typed before the text box does.
-fn take_input(app: &mut DbCraftApp, ui: &egui::Ui) -> Option<EditorAction> {
+/// Handles what is typed before the text box does, and tells what will reach it.
+fn take_input(app: &mut DbCraftApp, ui: &egui::Ui) -> (Option<EditorAction>, Typed) {
     if app.dialog_open() {
-        return None;
+        return (None, Typed::Nothing);
     }
-    let tab = app.tabs.get_mut(app.active_tab_idx)?;
+    let Some(tab) = app.tabs.get_mut(app.active_tab_idx) else {
+        return (None, Typed::Nothing);
+    };
     let focused = ui.memory(|m| m.focused());
     let in_editor = focused == Some(editor_id(tab.id));
     if in_editor || focused.is_none() || find_bar::has_focus(ui.ctx()) {
         if let Some(action) = editor_input::take_find_shortcut(ui) {
-            return Some(action);
+            return (Some(action), Typed::Nothing);
         }
     }
     if !in_editor {
-        return None;
+        return (None, Typed::Nothing);
     }
-    let action = editor_input::take_shortcut(ui);
-    if action.is_none() {
+    if let Some(action) = editor_input::take_shortcut(ui) {
+        app.completion.close();
+        return (Some(action), Typed::Nothing);
+    }
+    let field = CompletedField::Editor(tab.id);
+    let (accepted, typed) = completion_field::before(ui, &mut app.completion, app.find.open);
+    if let Some(accepted) = accepted {
+        app.accept_completion(field, accepted);
+    }
+    if let Some(tab) = app.tabs.get_mut(app.active_tab_idx) {
         editor_input::pair_as_typed(ui, tab);
     }
-    action
+    (None, typed)
 }
 
 fn open_find(app: &mut DbCraftApp, replace: bool) {

@@ -1,13 +1,24 @@
+pub mod agents;
+mod attempt;
 pub mod commands;
+mod completion;
 pub mod consoles;
+mod design;
 pub mod events;
+pub mod host_keys;
 mod results;
 mod sessions;
 pub mod sql_files;
+pub mod vault;
+pub mod vault_chain;
 pub mod worker;
 
+pub use attempt::Attempt;
 pub use commands::{CopyFormat, Epoch, UiCommand};
+pub use completion::CompletionJob;
 pub use consoles::{ConsoleEvent, ConsoleRequest, ConsoleSaver};
+pub use design::{script_text, DesignCommand, DesignEvent};
 pub use events::AppEvent;
+pub use host_keys::HostKeyCommand;
 pub use sql_files::{FileCommand, FileEvent, SaveError};
 pub use worker::BackendWorker;

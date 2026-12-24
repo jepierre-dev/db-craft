@@ -6,7 +6,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-23
+## [0.3.0] - 2026-12-24
+
+### Added
+- AI agents can read the connections you choose, through a local MCP server that ships with the app. Everything is off by default, passwords are never shared and agents cannot write to your databases. Reading rows of a production connection needs its own confirmation, which is withdrawn if its user, its destination or its environment changes. See [docs/MCP.md](./docs/MCP.md) for what is guaranteed and what is not.
+- The "Agentes de IA" panel sets what agents can do, connects Claude Code, Claude Desktop, Codex, Cursor and VS Code, and shows what each agent did or tried to do.
+- Tables, columns, keys, indexes and enumerated types can be edited on the diagram, with undo and redo. Nothing changes in the database until you review the plan, with the SQL and the risk of each step, and accept each loss of data. Apply it or save it as a script; production and read-only connections only offer the script.
+- Marking a connection as production stops the changes of a diagram that are being applied, before each step that cannot be undone. An index that PostgreSQL is already building without blocking the table is finished first. If the connection is cut, the app says what was applied, or that it is not known.
+- SQL completion in consoles and in the WHERE filter of a table: tables, columns, aliases, functions, keywords, values of enumerated types, and the condition of a JOIN taken from the foreign keys. It opens while you type or with `Ctrl+Space`; turn off the first one in the SQL menu, "Sugerir al escribir". What you apply from the diagram is suggested too.
+- PostgreSQL connections can go through an SSH server, with a password, a private key or the SSH agent, and without opening a local port. "Probar conexión" says which half fails.
+- The first time, the app shows the whole fingerprint of the SSH server and asks before trusting it. Servers in your `known_hosts` are already trusted, and that file is never written. A server whose key has changed or is revoked is always rejected, and so is one for which DB Craft and `known_hosts` disagree. SSH passwords and passphrases are kept in the OS credential store.
+- AI agents can use connections with an SSH tunnel if you already trust the server. They can neither accept a server nor be asked for a passphrase.
+
+### Changed
+- **Going back to 0.2.0 or earlier:** those versions cannot open the connections that use an SSH tunnel. They show a server name ending in `.invalid` that says so, and never connect directly. A server or password typed there for such a connection is discarded; its other changes are kept. A copy made there has no tunnel and does not work.
+- The downloads have a second program, `dbcraft-mcp`, for AI agents. Keep it in the same folder as the app.
+- The app takes 20.0 MB on Windows, instead of 14.5 MB. Startup and memory in use are about the same.
+- A connection that is cut is shown as lost, and the next action opens it again. No statement is ever repeated.
+- SQLite connections are saved with the full path of their file, and the form shows it before saving. A connection saved without it still works in the app, but agents have to wait until you save it again.
+- The lines of a diagram go around the tables in their way. A table that has grown moves the one it would cover, only as far as needed; the place you gave to that table is still the one saved.
+- Diagrams and suggestions share one copy of the schema in memory, so opening another diagram of a database that has not changed does not read it all again.
+
+### Fixed
+- Typing in a console with the cursor out of view brings it back into view.
+- When the server goes away while it saves, consoles and cell edits say that it is not known whether the changes were saved, instead of showing it as an ordinary error.
+- The window no longer freezes while the credential store of the system asks for permission, and connecting or testing a connection can be cancelled.
+- Two windows can no longer change the same connection at the same time, and the app says so when a password could not be removed from the credential store.
+- Statements that only read, such as `EXPLAIN`, no longer say that it is not known whether the changes were saved when the server goes away.
+- When a write is done but there is no room for the rows it returns, the app says so, so that nobody repeats it.
+- A `COMMIT` of a PostgreSQL transaction that had already failed says that it was undone and nothing was saved, instead of looking like a success, and a script stops there.
+- When a statement of a script fails, the message says which of the previous ones were saved, which were undone and which are still pending in an open transaction.
+- In a `:memory:` database, "Leer todo" no longer stops by itself when the app cancels a read of the schema of its own.
+- Closing right after typing in a console a password that cannot be saved no longer loses the text without asking.
+- `Enter` on a column header always selects the column. It used to sort the rows if the mouse was over the arrow.
+- A question that takes the place of another one, such as closing the app while it is asking something, starts at "Cancelar". `Enter` could accept it.
+- When a button takes the place of another one, such as "Detener" and "Leer más", pressing `Enter` or `Space` again no longer presses the new one.
+
+### Security
+- Every start moves to the OS credential store the passwords found inside connection URLs, not only the first one after updating. Version 0.1.0 could write them again in a database already updated.
+
+## [0.2.0] - 2026-12-24
 
 ### Security
 - **Breaking:** PostgreSQL connections to other computers are encrypted and verify the server's certificate by default. Servers without TLS, or with a certificate your system does not trust, are rejected until you change "Cifrado" in the connection. The `sslmode` of a URL is honored.

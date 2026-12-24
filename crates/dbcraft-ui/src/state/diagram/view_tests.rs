@@ -1,7 +1,7 @@
 use dbcraft_diagram::{DiagramGraph, Relation, Table};
 
-use super::super::source::Undrawn;
 use super::*;
+use dbcraft_schema_diagram::Undrawn;
 
 /// ventas.pedidos → public.clientes, and ventas.pagos → ventas.pedidos.
 fn source() -> DiagramSource {

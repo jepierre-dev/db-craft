@@ -3,6 +3,9 @@
 //!
 //! It needs `DBCRAFT_TEST_PG_URL` and about 1 GB free in the server. The table is temporary, so
 //! it disappears with the session.
+#[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
+mod full_speed;
+
 use std::time::{Duration, Instant};
 
 use dbcraft_core::{ConnectionConfig, DatabaseDriver, DatabaseSession, QueryOptions};
@@ -34,6 +37,7 @@ async fn measure(session: &mut Box<dyn DatabaseSession>, what: &str, sql: &str, 
 
 #[tokio::main]
 async fn main() {
+    full_speed::ask_for_full_speed();
     let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL is not set");
     let mut config = ConnectionConfig::postgres("measure", "", 0, "", "", None);
     config.url = Some(url);

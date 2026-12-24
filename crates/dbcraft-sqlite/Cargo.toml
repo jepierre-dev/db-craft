@@ -8,9 +8,10 @@ publish = false
 [dependencies]
 async-trait.workspace = true
 dbcraft-core.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
 tokio.workspace = true
 
 [dev-dependencies]
 dbcraft-schema.workspace = true
+uuid.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

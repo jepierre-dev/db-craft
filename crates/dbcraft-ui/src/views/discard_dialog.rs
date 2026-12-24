@@ -3,7 +3,7 @@ use egui::{Key, RichText};
 use crate::app::DbCraftApp;
 use crate::state::{CopyState, DiscardPrompt};
 use crate::theme::{self, Palette};
-use crate::views::count;
+use crate::views::{count, question};
 
 enum Choice {
     Copy,
@@ -19,7 +19,9 @@ pub fn render_discard_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let p = app.palette();
     let mut choice = None;
 
-    let modal = egui::Modal::new(egui::Id::new("discard_dialog"))
+    let id = egui::Id::new("discard_dialog");
+    let is_new = question::is_new(ctx, id);
+    let modal = egui::Modal::new(id)
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
             ui.set_width(480.0);
@@ -41,10 +43,7 @@ pub fn render_discard_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     choice = Some(Choice::Discard);
                 }
                 let cancel = ui.add(theme::secondary_button(&p, "Cancelar"));
-                // The safe answer holds the focus: a reflex Enter destroys nothing.
-                if ui.memory(|m| m.focused().is_none()) {
-                    cancel.request_focus();
-                }
+                question::start_at(&cancel, is_new);
                 if cancel.clicked() {
                     choice = Some(Choice::Cancel);
                 }

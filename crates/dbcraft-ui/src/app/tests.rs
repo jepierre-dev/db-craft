@@ -22,20 +22,26 @@ use crate::theme::sql_highlight::highlight_sql;
 pub(super) struct Harness {
     pub ctx: egui::Context,
     pub app: DbCraftApp,
+    pub screen: Vec2,
     time: f64,
 }
 
 impl Harness {
     pub fn new(store: AppStore) -> Self {
-        let ctx = egui::Context::default();
         let mut registry = DriverRegistry::new();
         registry.register(SqliteDriver::new());
         registry.register(PostgresDriver::new());
+        Self::with_drivers(store, registry)
+    }
+
+    pub fn with_drivers(store: AppStore, registry: DriverRegistry) -> Self {
+        let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let app = DbCraftApp::new(&cc, registry, Ok(store), RowPool::new(usize::MAX, None));
         let mut harness = Self {
             ctx,
             app,
+            screen: Vec2::new(1280.0, 800.0),
             time: 0.0,
         };
         harness.frame(Vec::new(), Modifiers::NONE);
@@ -59,7 +65,7 @@ impl Harness {
         let mut input = egui::RawInput {
             screen_rect: input
                 .screen_rect
-                .or_else(|| Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)))),
+                .or_else(|| Some(Rect::from_min_size(Pos2::ZERO, self.screen))),
             time: Some(self.time),
             focused: true,
             ..input
@@ -173,7 +179,13 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // The threads of the window may still be closing the database.
+        for _ in 0..100 {
+            if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }
 
@@ -412,6 +424,7 @@ fn unreadable_consoles_are_only_discarded_after_asking() {
 #[test]
 #[ignore = "measurement"]
 fn frame_times_with_long_scripts() {
+    crate::full_speed::ask_for_full_speed();
     println!("| Líneas | KB | Cuadro en reposo | Cuadro al escribir | Triangular | Resaltar | Sentencia actual |");
     println!("|---|---|---|---|---|---|---|");
     for lines in [1_000, 2_000, 3_000, 5_000, 10_000, 50_000] {

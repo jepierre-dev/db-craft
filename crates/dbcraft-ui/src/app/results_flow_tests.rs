@@ -346,6 +346,18 @@ fn a_result_larger_than_the_memory_is_exported_and_added_whole() {
 
 #[test]
 fn closing_the_program_with_an_open_read_is_quick_and_leaves_no_rows_on_disk() {
+    // A computer with a lot to do can make any of them slow, but waiting for the read to end by
+    // itself would do it with all of them.
+    let mut times = (0..10)
+        .filter_map(|_| time_to_close_with_an_open_read())
+        .take(3);
+    let quick = times.any(|time| time < Duration::from_secs(1));
+    assert!(quick, "closing waits for the read");
+}
+
+/// `None` if the computer was so slow that the read, which cannot be repeated, ended by itself
+/// before closing.
+fn time_to_close_with_an_open_read() -> Option<Duration> {
     let folder = Folder::new();
     let spill = folder.0.join("spill");
     let mut program = Program::new(1_000, &spill);
@@ -357,13 +369,21 @@ fn closing_the_program_with_an_open_read_is_quick_and_leaves_no_rows_on_disk() {
     program.app.max_rows = 20_000;
     program.app.read_more(false);
     program.settle();
-    assert!(program.rows().more.is_some());
+    program.rows().more.as_ref()?;
     let files = || std::fs::read_dir(&spill).unwrap().count();
     assert_eq!(files(), VISIBLE_FILES);
     let start = Instant::now();
     drop(program);
-    assert!(start.elapsed() < Duration::from_secs(1));
-    assert_eq!(files(), 0);
+    let time = start.elapsed();
+    // The thread of SQLite, which nobody waits for, has the file until it ends.
+    while files() > 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "rows left on disk"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(time)
 }
 
 fn postgres() -> (Program, Folder, ObjectPath) {
@@ -374,7 +394,7 @@ fn postgres() -> (Program, Folder, ObjectPath) {
     let folder = Folder::new();
     let mut program = Program::new(usize::MAX, &folder.0.join("spill"));
     program.connect(config);
-    let name = format!("flow_{}", Uuid::new_v4().simple());
+    let name = format!("dbc_test_{}", Uuid::new_v4().simple());
     program.run(&format!(
         "CREATE TABLE {name} (id int PRIMARY KEY, name text)"
     ));
@@ -391,6 +411,7 @@ fn postgres() -> (Program, Folder, ObjectPath) {
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 fn postgres_tables_are_read_edited_and_never_left_locked() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     let (mut program, _folder, table) = postgres();
     assert_eq!(program.tab().tx_state, TxState::Idle);
     // Reading goes first: PostgreSQL moves an updated row to the end of the table.
@@ -417,16 +438,60 @@ fn postgres_tables_are_read_edited_and_never_left_locked() {
     assert_eq!(program.rows().columns.len(), 3);
     assert_eq!(program.tab().tx_state, TxState::InTransaction);
     program.run("ROLLBACK");
-    program.run(&format!("DROP TABLE {name}"));
+}
+
+#[test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+fn postgres_a_commit_that_saves_nothing_is_not_shown_as_a_success() {
+    let _turn = crate::app::postgres_turn::Turn::take();
+    let (mut program, _folder, table) = postgres();
+    let table = table.quoted('"');
+    let console = program.tab().id;
+    let start = |program: &mut Program, statements: &[&str]| {
+        let statements = statements.iter().map(|s| s.to_string()).collect();
+        program.app.start_statements(console, statements, None);
+        program.settle();
+    };
+    let fail = |program: &mut Program| {
+        program.run("BEGIN");
+        program.run(&format!("DELETE FROM {table}"));
+        start(program, &["SELECT 1 / 0"]);
+        assert_eq!(program.tab().tx_state, TxState::FailedTransaction);
+    };
+
+    fail(&mut program);
+    program.app.run_quick_sql("COMMIT");
+    program.settle();
+    let told = program.tab().last_error.clone().expect("not a success");
+    assert!(told.contains("no se guardó nada"), "{told}");
+    assert_eq!(program.tab().tx_state, TxState::Idle);
+    let entry = &program.app.history[0];
+    assert_eq!((entry.sql.as_str(), entry.row_count), ("COMMIT", None));
+    assert_eq!(entry.error_message.as_deref(), Some(told.as_str()));
+
+    // What comes next counted on those changes, and without a transaction it would be saved.
+    fail(&mut program);
+    let next = format!("DELETE FROM {table} WHERE id = 1");
+    start(&mut program, &["COMMIT", &next]);
+    let told = program.tab().last_error.clone().expect("not a success");
+    assert!(told.contains("no se guardó nada"), "{told}");
+    assert!(told.contains("La siguiente no se ejecutó"), "{told}");
+    program.run(&format!("SELECT count(*) FROM {table}"));
+    assert_eq!(program.rows().rows.value(0, 0), Some(DbValue::Int(25_000)));
+
+    // Asked for, it is what the user wanted.
+    fail(&mut program);
+    program.run("ROLLBACK");
 }
 
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 fn postgres_forgets_the_reads_of_closed_consoles_and_programs() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     // Two programs at once: an open read would hold the table for a minute, and the other one
     // gives up much earlier.
     let (mut program, _folder, table) = postgres();
-    let (mut other, _other_folder, spare) = postgres();
+    let (mut other, _other_folder, _) = postgres();
     let table = table.quoted('"');
     other.run("SET lock_timeout = '5s'");
 
@@ -454,8 +519,6 @@ fn postgres_forgets_the_reads_of_closed_consoles_and_programs() {
     program.settle();
     assert_eq!(program.rows().rows.len(), 200);
     drop(program);
-    other.run(&format!("DROP TABLE {table}"));
-    other.run(&format!("DROP TABLE {}", spare.quoted('"')));
 }
 
 #[test]

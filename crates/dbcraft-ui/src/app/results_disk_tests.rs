@@ -140,8 +140,8 @@ fn rows_that_cannot_be_read_back_are_reported_once() {
 /// Cost of a result that does not fit in the 256 MB of the program. Run it in release:
 /// `cargo test --release -p dbcraft-ui spill_cost_on_disk -- --ignored --nocapture`
 ///
-/// Compare it with `spill_cost_in_memory`, each in its own run: a laptop slows down after some
-/// seconds of work, so the second one would always look worse.
+/// Compare it with `spill_cost_in_memory`, each in its own run, so that neither starts with what
+/// the other left in memory.
 #[test]
 #[ignore = "measurement"]
 fn spill_cost_on_disk() {
@@ -157,6 +157,7 @@ fn spill_cost_in_memory() {
 const MB: usize = 1024 * 1024;
 
 fn measure(name: &str, limit: usize) {
+    crate::full_speed::ask_for_full_speed();
     let total: usize = 6_000_000;
     let sql = format!(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {total}) \

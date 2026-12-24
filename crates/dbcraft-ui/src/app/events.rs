@@ -1,10 +1,11 @@
 use chrono::Utc;
-use dbcraft_core::{leading_keywords, ExecutionOutcome, TxState};
+use dbcraft_core::services::MigrationGuard;
+use dbcraft_core::{leading_keywords, DbError, ExecutionOutcome, TxState};
 use dbcraft_storage::QueryHistoryEntry;
 
 use crate::app::{ActiveConnection, DbCraftApp};
 use crate::runtime::{AppEvent, Epoch};
-use crate::state::{BottomTab, Confirmation, ConfirmedAction, Level, Run};
+use crate::state::{Confirmation, ConfirmedAction, Level, Run, SshRetry};
 use crate::views::count;
 
 impl DbCraftApp {
@@ -12,17 +13,13 @@ impl DbCraftApp {
         for event in self.worker.drain_events() {
             self.process_event(event, ctx);
         }
+        self.process_vault_events();
     }
 
     fn process_event(&mut self, event: AppEvent, ctx: &egui::Context) {
         match event {
             AppEvent::TestConnectionResult { test_id, result } => {
-                if self.conn_form.test_id == Some(test_id) {
-                    self.conn_form.test_id = None;
-                    self.conn_form.test_status = Some(result.map(|info| {
-                        format!("Conexión correcta: {} ({})", info.version, info.database)
-                    }));
-                }
+                self.finish_test(test_id, result);
             }
             AppEvent::Connected {
                 epoch,
@@ -31,6 +28,9 @@ impl DbCraftApp {
             } => {
                 self.connecting = None;
                 self.failed_connection = None;
+                if let Some(attempt) = self.ssh_attempt.take() {
+                    self.remember_passphrase(attempt);
+                }
                 self.messages.log(
                     Level::Success,
                     format!("Conectado a «{}»: {}", config.name, info.version),
@@ -40,23 +40,46 @@ impl DbCraftApp {
                 self.tabs
                     .iter_mut()
                     .for_each(|t| t.detach_from_connection());
+                self.watch_schema(config.id, config.engine);
                 self.active_connection = Some(ActiveConnection {
+                    guard: MigrationGuard::open(&config),
                     epoch,
                     config,
                     info,
+                    lost: false,
                 });
             }
             AppEvent::ConnectFailed { config, error } => {
                 self.connecting = None;
-                self.messages.log(
-                    Level::Error,
-                    format!("No se pudo conectar a «{}»: {error}", config.name),
-                );
-                self.failed_connection = Some((config, error));
-                self.bottom_tab = BottomTab::Results;
+                let error = match self.ssh_attempt.take() {
+                    Some(attempt) => self.ask_about_ssh(attempt.config, SshRetry::Connect, error),
+                    None => Some(error),
+                };
+                if let Some(error) = error {
+                    self.show_failed_connection(config, error);
+                }
+            }
+            AppEvent::HostTrusted { result } => self.finish_trust(result),
+            AppEvent::Reached { epoch, reached } => {
+                let active = self.active_connection.as_mut();
+                if let Some(active) = active.filter(|c| c.epoch == epoch) {
+                    let was_lost = std::mem::replace(&mut active.lost, !reached);
+                    if was_lost && reached {
+                        // Reading in the background could not do it by itself.
+                        self.refresh_completion_schema();
+                    }
+                }
             }
             AppEvent::Disconnected => {
-                self.active_connection = None;
+                if let Some(closed) = self.active_connection.take() {
+                    let mut saved = self.saved_connections.iter();
+                    if let Some(now) = saved.find(|c| c.id == closed.config.id).cloned() {
+                        self.forget_schema_if_moved(&closed.config, &now);
+                    }
+                }
+                if let Some(watch) = &mut self.schema_watch {
+                    watch.disconnected();
+                }
                 self.reset_explorer();
                 self.tabs
                     .iter_mut()
@@ -81,6 +104,8 @@ impl DbCraftApp {
                     (None, Ok(nodes)) => {
                         self.root_nodes = nodes;
                         self.load_missing_roots();
+                        // After the explorer, which uses the same session.
+                        self.check_completion_schema();
                     }
                     (Some(path), Ok(nodes)) => {
                         self.children_cache.insert(path, nodes);
@@ -123,6 +148,28 @@ impl DbCraftApp {
                 read_id,
                 result,
             } => self.finish_diagram_read(epoch, read_id, result),
+            AppEvent::SchemaRefreshed {
+                epoch,
+                read_id,
+                news,
+                search_path,
+            } => {
+                if self.is_current(epoch) {
+                    self.finish_schema_refresh(read_id, news, search_path);
+                }
+            }
+            AppEvent::SearchPathChanged {
+                epoch,
+                tab_id,
+                search_path,
+            } => {
+                let is_current = self.is_current(epoch);
+                if let Some(watch) = self.schema_watch.as_mut().filter(|_| is_current) {
+                    watch.set_tab_path(tab_id, search_path);
+                }
+            }
+            AppEvent::CompletionReady { id, found } => self.receive_completion(id, found),
+            AppEvent::Design(event) => self.finish_design_work(event),
             AppEvent::QueryFinished {
                 run_id,
                 result,
@@ -171,7 +218,7 @@ impl DbCraftApp {
     fn finish_query(
         &mut self,
         run_id: u64,
-        result: Result<ExecutionOutcome, String>,
+        result: Result<ExecutionOutcome, DbError>,
         tx_state: Option<TxState>,
     ) {
         let Some((idx, run)) = self.take_run(run_id, tx_state) else {
@@ -206,6 +253,7 @@ impl DbCraftApp {
                     Level::Success,
                     format!("[{title}] {summary} en {elapsed_ms} ms"),
                 );
+                tab.script.done(&run.sql, tab.tx_state);
                 tab.last_error = None;
                 tab.result_id = run.id;
                 tab.result_origin = Some(run.connection.clone());
@@ -219,32 +267,25 @@ impl DbCraftApp {
 
                 let pending: Vec<String> = tab.queue.drain(..).collect();
                 let tab_id = tab.id;
-                let changes_schema = matches!(
-                    leading_keywords(&run.sql).first().map(String::as_str),
-                    Some("CREATE" | "DROP" | "ALTER")
-                );
+                let first = leading_keywords(&run.sql).into_iter().next();
+                let changes_schema = matches!(first.as_deref(), Some("CREATE" | "DROP" | "ALTER"));
+                let commits = matches!(first.as_deref(), Some("COMMIT" | "END"));
                 self.record_history(run, elapsed_ms as u64, Ok(row_count));
                 if changes_schema {
                     self.refresh_schema();
+                } else if commits {
+                    // Until now nobody else could see what the transaction had changed.
+                    self.refresh_completion_schema();
                 }
                 if !pending.is_empty() {
                     self.start_statements(tab_id, pending, Some((step + 1, total)));
                 }
             }
             Err(err) => {
-                let skipped = tab.queue.len();
                 tab.queue.clear();
-                let shown = if total > 1 {
-                    let rest = match skipped {
-                        0 => "Las anteriores sí se ejecutaron.".to_string(),
-                        1 => "La siguiente no se ejecutó.".to_string(),
-                        n => format!("Las {n} siguientes no se ejecutaron."),
-                    };
-                    format!("Falló la sentencia {step} de {total}. {rest}\n{err}")
-                } else {
-                    err.clone()
-                };
-                tab.last_error = Some(shown);
+                let shown = (total > 1).then(|| tab.script.failed(total, &err, tab.tx_state));
+                let err = err.to_string();
+                tab.last_error = Some(shown.unwrap_or_else(|| err.clone()));
                 self.messages.log(Level::Error, format!("[{title}] {err}"));
                 let elapsed = run.started.elapsed().as_millis() as u64;
                 self.record_history(run, elapsed, Err(err));

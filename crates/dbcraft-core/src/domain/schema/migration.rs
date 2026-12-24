@@ -12,6 +12,9 @@ pub struct MigrationOptions {
     /// Creates PostgreSQL indexes without blocking writes, in exchange for doing it outside the
     /// transaction.
     pub concurrent_indexes: bool,
+    /// Schemas where PostgreSQL looks for the names that views write without one, in order.
+    /// Empty if it is not known. Texts read from the server do not need it: they always say it.
+    pub search_path: Vec<String>,
 }
 
 impl Default for MigrationOptions {
@@ -19,6 +22,7 @@ impl Default for MigrationOptions {
         Self {
             lock_timeout_ms: 5_000,
             concurrent_indexes: false,
+            search_path: Vec::new(),
         }
     }
 }
@@ -217,6 +221,28 @@ pub enum MigrationError {
         state: String,
         backups: Vec<String>,
     },
+}
+
+impl MigrationError {
+    /// Part of `Failed::state` when the server went away without saying whether it had done what
+    /// it was asked. The database may have changed or not.
+    pub const NO_ANSWER: &'static str = "La conexión se perdió antes de saber el resultado";
+
+    /// Whether nobody knows if the change was made, so that saying either would be a guess.
+    pub fn is_uncertain(&self) -> bool {
+        matches!(self, Self::Failed { state, .. } if state.contains(Self::NO_ANSWER))
+    }
+
+    /// Whether it failed because somebody else holds the database, or the session itself has a
+    /// transaction open. Drivers give the reason as text, and their tests check that it is
+    /// recognized here.
+    pub fn is_in_use(&self) -> bool {
+        match self {
+            Self::Failed { reason, .. } => reason.contains("no la soltó"),
+            Self::Rejected(reason) => reason.contains("transacción abierta"),
+            Self::Conflict(_) | Self::Data(_) => false,
+        }
+    }
 }
 
 fn problem_list(problems: &[DataProblem]) -> String {

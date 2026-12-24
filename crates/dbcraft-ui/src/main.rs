@@ -2,17 +2,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(test)]
+#[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
+mod full_speed;
 mod runtime;
 mod state;
 mod theme;
 mod views;
 
-use dbcraft_core::{DriverRegistry, RowPool, SpillStorage};
+use std::sync::Arc;
+
+use dbcraft_core::{DriverRegistry, HostKeyStore, RowPool, SpillStorage};
+use dbcraft_mcp::clients::{ClientPaths, ServerEntry};
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
+use dbcraft_ssh::{default_known_hosts, HostTrust, SshTunnels, TunnelOptions};
 use dbcraft_storage::{AppStore, SpillDir};
 
 use crate::app::DbCraftApp;
+use crate::runtime::agents::AgentApps;
 
 /// Memory for the rows of every open result. Past it, they go to a private temporary file.
 const RESULTS_MEMORY: usize = 256 * 1024 * 1024;
@@ -30,6 +38,10 @@ fn main() -> eframe::Result<()> {
     registry.register(PostgresDriver::new());
 
     let store = AppStore::open_default();
+    let host_keys = store.as_ref().ok().and_then(AppStore::host_keys);
+    let host_keys = host_keys.map(|keys| Arc::new(keys) as Arc<dyn HostKeyStore>);
+    let trust = HostTrust::new(default_known_hosts().into_iter().collect(), host_keys);
+    registry.set_tunnels(Arc::new(SshTunnels::new(trust, TunnelOptions::default())));
     // Next to the local database, in a folder that only the user can read.
     let folder = store.as_ref().ok().and_then(AppStore::db_path);
     let spill = folder
@@ -47,7 +59,7 @@ fn main() -> eframe::Result<()> {
     if let Ok(icon) =
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/branding/icon_64.png"))
     {
-        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+        viewport = viewport.with_icon(Arc::new(icon));
     }
 
     let native_options = eframe::NativeOptions {
@@ -58,7 +70,15 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         "DB Craft",
         native_options,
-        Box::new(move |cc| Ok(Box::new(DbCraftApp::new(cc, registry, store, pool)))),
+        Box::new(move |cc| {
+            let app = DbCraftApp::new(cc, registry, store, pool);
+            Ok(Box::new(app.with_agent_apps(std::sync::Arc::new(|| {
+                AgentApps {
+                    paths: ClientPaths::from_system(),
+                    entry: ServerEntry::beside_this_program(),
+                }
+            }))))
+        }),
     );
     // There is neither a window nor a console where it could be read.
     #[cfg(windows)]

@@ -52,10 +52,10 @@ pub fn render(
             );
             let over = response.hover_pos().is_some_and(|pos| arrow.contains(pos));
             paint_arrow(ui, p, arrow, clip, direction, over);
-            if response.clicked() && over {
+            // Enter and Space are a click too, wherever the mouse happens to be.
+            if over && response.clicked_by(egui::PointerButton::Primary) {
                 requests.sort = Some((col, ui.input(|i| i.modifiers.shift)));
-            }
-            if response.clicked() && !over {
+            } else if response.clicked() {
                 select_column(rs, tab, col);
             }
             response.context_menu(|ui| {

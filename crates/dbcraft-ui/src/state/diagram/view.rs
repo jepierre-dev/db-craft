@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use dbcraft_core::domain::schema::OpaqueKind;
 
-use super::source::{match_tables, DiagramSource, TableKey, UndrawnKind};
+use dbcraft_schema_diagram::{match_tables, DiagramSource, TableKey, UndrawnKind};
 
 pub const MAX_LEVELS: usize = 3;
 

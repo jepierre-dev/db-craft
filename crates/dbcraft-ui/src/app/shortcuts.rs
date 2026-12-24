@@ -1,6 +1,7 @@
 use egui::{Key, Modifiers, ViewportCommand};
 
 use crate::app::DbCraftApp;
+use crate::runtime::agents::AgentRequest;
 use crate::state::{Confirmation, ConfirmedAction, QueryTab};
 
 impl DbCraftApp {
@@ -73,12 +74,26 @@ impl DbCraftApp {
         if self.close_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
+        if !self.knows_what_is_saved() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            // Nobody is answering it any more.
+            self.cancel_confirmation();
+            return;
+        }
+        // What is being typed in the diagram is a change too.
+        if let Some(diagram) = &mut self.diagram {
+            diagram.finish_draft();
+        }
         let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
+        reasons.extend(self.design_lost_on_exit());
         reasons.extend(self.text_lost_on_exit());
+        reasons.extend(self.vault_lost_on_exit());
         if reasons.is_empty() {
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        // This question replaces the one on screen, which stays without an answer.
+        self.cancel_confirmation();
         self.confirmation = Some(Confirmation {
             title: "¿Cerrar DB Craft?".to_string(),
             reasons,
@@ -101,7 +116,21 @@ impl DbCraftApp {
             ConfirmedAction::Connect(config) => self.connect_now(*config),
             ConfirmedAction::Disconnect => self.disconnect_now(),
             ConfirmedAction::DeleteConnection(id) => self.delete_connection_now(id),
+            ConfirmedAction::ForgetSshHost { host, port } => self.forget_ssh_host_now(host, port),
             ConfirmedAction::ClearHistory => self.clear_history_now(),
+            ConfirmedAction::AllowAgentRead { id, .. } => {
+                self.ask_agents(AgentRequest::AllowProductionRead(id));
+            }
+            ConfirmedAction::ClearAgentActivity => {
+                self.ask_agents(AgentRequest::ClearActivity);
+            }
+            ConfirmedAction::ChangeAgentApp { .. } => {
+                self.ask_agents(AgentRequest::ApplyProposal);
+            }
+            ConfirmedAction::ReplaceDiagram(Some(view)) => self.show_diagram(ctx, view),
+            ConfirmedAction::ReplaceDiagram(None) => self.show_sample_diagram(ctx),
+            ConfirmedAction::CloseDiagram => self.close_diagram(),
+            ConfirmedAction::DiscardDesign => self.stop_design(),
             ConfirmedAction::CloseApp => {
                 self.close_confirmed = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);

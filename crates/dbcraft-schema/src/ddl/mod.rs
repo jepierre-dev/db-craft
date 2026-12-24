@@ -51,7 +51,7 @@ pub fn generate_ddl(model: &SchemaModel, target: EngineKind) -> DdlScript {
         script.push("SET check_function_bodies = false".to_string());
     }
     create_schemas(model, &mut script);
-    for node in creation_order(model) {
+    for node in creation_order(model, &[]) {
         match node {
             Node::Enum(e) => {
                 script.push(create_enum(e));
