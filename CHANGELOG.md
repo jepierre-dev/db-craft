@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 - **Breaking:** PostgreSQL connections to other computers are encrypted and verify the server's certificate by default. Servers without TLS, or with a certificate your system does not trust, are rejected until you change "Cifrado" in the connection. The `sslmode` of a URL is honored.
 - Passwords written inside a connection URL are moved to the OS credential store. Existing connections are migrated on first start.
-- Passwords in SQL statements are redacted from the query history, which now keeps the last 5000 entries.
+- Passwords in SQL statements are redacted from the query history, also when the server repeats them in its error. Entries already saved are cleaned on the first start. The history now keeps the last 5000 entries.
 - Row edits run in one transaction and are rolled back unless each statement affects exactly one row.
 - Queries and edits are bound to the connection they were started on, so switching connection can no longer send them to another database.
 - PostgreSQL literals with backslashes, `NUMERIC` values and binary data are escaped correctly in generated SQL.

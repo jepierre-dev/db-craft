@@ -4,9 +4,9 @@
 use std::time::{Duration, Instant};
 
 use dbcraft_core::{
-    apply_row_edits, build_diff_sql, ConnectionConfig, DatabaseDriver, DatabaseSession, DbValue,
-    EngineKind, ExecutionOutcome, GridChangeSet, ObjectKind, ObjectPath, QueryOptions, ResultSet,
-    TxState,
+    apply_row_edits, build_diff_sql, redact_sql_error, redact_sql_secrets, ConnectionConfig,
+    DatabaseDriver, DatabaseSession, DbValue, EngineKind, ExecutionOutcome, GridChangeSet,
+    ObjectKind, ObjectPath, QueryOptions, ResultSet, TxState,
 };
 use dbcraft_postgres::PostgresDriver;
 
@@ -186,4 +186,36 @@ async fn a_truncated_select_does_not_block_the_next_statement() {
     let elapsed = start.elapsed();
     println!("next statement took {elapsed:?}");
     assert!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn what_the_server_repeats_of_a_password_is_hidden() {
+    let mut session = open().await;
+    let mut repeated = 0;
+    for value in [
+        "'zq7clave",
+        "zq7clave",
+        "zq7clave-zq7otra",
+        "\"zq7clave\"",
+        "ZQ7clave",
+        "7zq7clave",
+        "'zq7'clave zq7otra'",
+        "U&'zq7\\clave'",
+        "E'zq7\\'clave",
+        "$zq7clave",
+        "zq7mi clave: zq7otra",
+    ] {
+        let sql = format!("ALTER ROLE nobody_dbcraft PASSWORD {value}");
+        let result = session.execute(&sql, QueryOptions::default()).await;
+        let error = result.expect_err("no such role").to_string();
+        repeated += usize::from(error.to_lowercase().contains("zq7"));
+        for saved in [redact_sql_secrets(&sql), redact_sql_error(&sql, &error)] {
+            let lower = saved.to_lowercase();
+            for piece in ["zq7", "7z", "clave", "otra"] {
+                assert!(!lower.contains(piece), "{value}: {error} -> {saved}");
+            }
+        }
+    }
+    assert!(repeated >= 5, "only {repeated} errors repeated it");
 }

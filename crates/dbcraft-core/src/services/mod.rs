@@ -31,7 +31,7 @@ pub use parameters::{
 };
 pub use registry::DriverRegistry;
 pub use schema_cache::{CachedSchema, Refresh, SchemaCache};
-pub use secrets_redaction::redact_sql_secrets;
+pub use secrets_redaction::{redact_sql_error, redact_sql_secrets};
 pub use selection::{CellRange, Selection};
 pub use sql_formatter::{format_sql, format_statements_in};
 pub use sql_lexer::{ends_in_code, leading_keywords, tokenize, TokenKind};
