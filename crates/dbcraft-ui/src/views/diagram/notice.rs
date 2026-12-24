@@ -42,7 +42,7 @@ pub fn render(
             if ui.add(theme::secondary_button(p, "Cancelar")).clicked() {
                 *request = Some(Request::CancelRead);
             }
-        } else if let Some(error) = &diagram.error {
+        } else if let Some(error) = diagram.layout_error.as_ref().or(diagram.error.as_ref()) {
             ui.label(RichText::new(error).color(p.danger).size(13.0));
             let retry = theme::secondary_button(p, "Reintentar");
             if can_refresh && ui.add(retry).clicked() {

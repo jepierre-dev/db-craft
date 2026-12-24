@@ -382,3 +382,27 @@ fn what_the_user_leaves_one_over_the_other_opens_like_that() {
     assert_eq!((corner(&mut app, 0), corner(&mut app, 1)), (place, over));
     assert_eq!(app.diagram.as_ref().unwrap().warning, None);
 }
+
+#[test]
+fn a_failed_refresh_is_said_whatever_is_done_with_the_old_drawing() {
+    let (mut app, ctx) = app();
+    app.show_diagram(&ctx, DiagramView::All);
+    answer(&mut app, 1, database());
+    app.refresh_diagram();
+    let read_id = reading(&app);
+    app.finish_diagram_read(1, read_id, Err("se cayó".into()));
+    let has_failed = |app: &DbCraftApp| app.diagram.as_ref().unwrap().error.is_some();
+
+    app.rearrange_diagram();
+    assert!(has_failed(&app));
+    let schema = arranged(&mut app).key(0).unwrap().schema.clone();
+    app.set_diagram_view(DiagramView::Schema(schema));
+    assert!(has_failed(&app));
+    app.refresh_diagram();
+    app.abandon_diagram_read();
+    assert!(has_failed(&app));
+
+    app.refresh_diagram();
+    answer(&mut app, 1, database());
+    assert!(!has_failed(&app));
+}

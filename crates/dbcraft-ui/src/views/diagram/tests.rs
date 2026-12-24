@@ -368,4 +368,10 @@ fn a_refresh_that_fails_is_said_over_the_old_drawing() {
     assert!(says(&mut window, "No se pudo actualizar: esto se leyó"));
     assert!(says(&mut window, "Actualizar"));
     assert!(window.diagram.scene.is_some());
+
+    // That it cannot be arranged is something else.
+    window.diagram.error = None;
+    window.diagram.layout_error = Some("sin hilos".to_string());
+    assert!(says(&mut window, "No se pudo ordenar el diagrama"));
+    assert!(!says(&mut window, "No se pudo actualizar"));
 }
