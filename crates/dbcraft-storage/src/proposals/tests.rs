@@ -436,3 +436,29 @@ fn what_nobody_reads_is_deleted() {
     let left: String = desk.store.conn.query_row(query, [], |r| r.get(0)).unwrap();
     assert_eq!(left, recent.id().to_string());
 }
+
+#[test]
+fn every_end_has_an_outcome_of_its_own() {
+    let ends = [
+        ProposalStatus::Withdrawn,
+        answered(done()),
+        answered(ProposalAnswer::Rejected),
+        answered(ProposalAnswer::NotAllowed {
+            reason: "hay demasiadas".to_string(),
+        }),
+        answered(ProposalAnswer::Expired),
+        answered(ProposalAnswer::Void),
+        answered(ProposalAnswer::Failed {
+            statement: None,
+            message: "x".to_string(),
+        }),
+        answered(ProposalAnswer::Unknown),
+    ];
+    let outcomes: Vec<_> = ends.iter().map(|end| end.outcome().unwrap()).collect();
+    for (i, outcome) in outcomes.iter().enumerate() {
+        assert!(!outcomes[..i].contains(outcome), "{outcome:?}");
+    }
+    for unfinished in [ProposalStatus::Pending, ProposalStatus::Running] {
+        assert_eq!(unfinished.outcome(), None);
+    }
+}

@@ -16,6 +16,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::agent_activity::AgentOutcome;
 use crate::error::StorageError;
 use crate::store::AppStore;
 
@@ -124,6 +125,21 @@ impl ProposalAnswer {
             Self::Done { .. } => (State::Running, State::Done),
             Self::Failed { .. } => (State::Running, State::Failed),
             Self::Unknown => (State::Running, State::Unknown),
+        }
+    }
+}
+
+impl ProposalAnswer {
+    /// What the history says of it.
+    pub fn outcome(&self) -> AgentOutcome {
+        match self {
+            Self::Done { .. } => AgentOutcome::Written,
+            Self::Rejected => AgentOutcome::Rejected,
+            Self::NotAllowed { .. } => AgentOutcome::Denied,
+            Self::Expired => AgentOutcome::Expired,
+            Self::Void => AgentOutcome::Void,
+            Self::Failed { .. } => AgentOutcome::Failed,
+            Self::Unknown => AgentOutcome::Unknown,
         }
     }
 }

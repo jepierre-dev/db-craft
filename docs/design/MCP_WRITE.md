@@ -53,26 +53,32 @@ are encrypted for the same reason. The permissions of the data folder do not cov
 So:
 
 - On becoming the approver, the window creates an X25519 key pair and a session id. It publishes only
-  the public key and the id. The private key never leaves its memory.
+  the public key and the id, in the only row of `agent_approver`. The private key never leaves its
+  memory. If it sees another key there, it gives up and becomes the approver again.
 - The server seals the proposal with X25519, HKDF-SHA256 and AES-256-GCM (all in `aws-lc-rs`, already a
-  dependency), and authenticates the proposal and session ids. Inside goes a random key for the answer.
+  dependency), and authenticates the proposal and session ids. Inside goes a random key for the answer,
+  and also the creation time and the id of the server process: the expiry and the limits use those, not
+  what the row says. If the times of the row are not the same, the proposal is void.
 - Closing the application makes every proposal on disk unreadable for good. The vault is not used, so
   it asks nothing. An answer invented by editing the database does not open, and the server says
   «unknown» instead of believing it.
 
 **Table `agent_proposals`.** In clear: id, approver session, state, creation and expiry times. Sealed:
-connection, SQL, client, reason and answer. States:
+connection, SQL, `max_rows`, client, reason and answer. States:
 
 ```text
 pending ─┬─ claimed by the approver ─ running ─┬─ done
-         ├─ rejected                           ├─ failed   (all undone)
+         ├─ rejected    (or not allowed)       ├─ failed   (all undone)
          ├─ expired                            └─ unknown
          ├─ void        (connection or permission changed, or the application closed)
          └─ withdrawn   (the client cancelled or left)
 ```
 
 Each arrow is `UPDATE … WHERE id = ? AND state = ?` and must change exactly one row. That settles
-withdrawing against approving.
+withdrawing against approving. How each one ends in the history is in [section 9](#9-history).
+
+`NotAllowed` is an answer of the application without asking the user, for example because too many are
+waiting. On disk it is `rejected`, and only the sealed answer tells them apart.
 
 **Polling.** Only while some connection has `Write`: `PRAGMA data_version` once a second, on the
 agents thread, without repainting unless something is new. With no write permission there is no thread
@@ -97,6 +103,13 @@ It could not turn a row on disk into an execution: a person, or something acting
 button on SQL that is on screen. So approval protects from what an agent does *through MCP*, from its
 mistakes and from injected instructions. It does not protect from malicious software. The
 documentation must say so, and keep recommending a database user with only the needed permissions.
+
+One lie to the agent is also possible. An answer without the seal is only believed when it says `void`
+and the approver is no longer the published one, because the next approver cannot sign for the last. So
+a program that, once the change is past its last check, writes `void` in the row **and** replaces
+`agent_approver`, makes an executed change look void, if the server never saw it running. The agent
+could then propose it again, and the user would be asked again. It runs nothing, and the history of the
+application still says what happened. Altering only the row gives `unknown`.
 
 ## 4. The tools
 
@@ -147,7 +160,11 @@ When the button is pressed:
    `resolve_version`, so they belong to that same version of the connection. An unknown SSH server or
    a missing password fails; it asks nothing halfway.
 7. It runs ([section 6](#6-transaction)). The permission and target are read again every 500 ms and
-   just before `COMMIT`. A change cancels and undoes everything.
+   just before `COMMIT`. There, `CommitPermit` also asks `proposal_is_running(id)`: if somebody touched
+   the row, the change must not be saved. Any of this cancels and undoes everything.
+
+Up to step 4 nothing has been claimed, and what stops it leaves the proposal `void` or `expired`. From
+there on it is `failed`, with nothing saved, or `unknown`.
 
 The approver remembers the ids it has already seen, so a restored or copied row is not shown twice. An
 instant remains between the last check and the `COMMIT`; it cannot be removed, only documented. Nor can
@@ -246,9 +263,10 @@ name is drawn like this. «Copiar SQL» copies the original.
 
 - Direction marks, zero-width and control characters, unusual spaces, tags, variation selectors and
   whatever the font cannot draw appear as `⟦U+202E⟧`, in red, and count in a warning.
-- Outside strings and comments, any letter that is not Latin is marked too: a Cyrillic `а` in a table
-  name looks like the Latin one. `ñ` and accents are not marked. Inside strings, other alphabets are
-  normal and are not marked, so a lookalike there can go unnoticed.
+- In code, whatever is neither ASCII nor a Latin letter is marked too, also signs and the names between
+  double quotes: a Cyrillic `а` in a table name looks like the Latin one, and `；` like `;`. `ñ` and
+  accents are not marked. In strings and comments other alphabets are normal and are not marked, so a
+  lookalike there can go unnoticed.
 - NUL and control characters other than tab and line breaks are refused before asking.
 
 ## 8. Limits
@@ -269,9 +287,23 @@ not count as rejections.
 
 - The server records `propose_write` in `agent_activity`, as any call.
 - The approver adds another entry with the decision. For an approval it is written **before** running
-  and completed after, so a crash leaves «No se sabe si se guardó».
-- New outcomes: written, rejected, expired, void, unknown. 0.3.0 shows the ones it does not know as
-  «Error».
+  (`begin_agent_write`) and completed after, so a crash leaves «No se sabe si se guardó».
+- Each end has its own outcome, given by `ProposalAnswer::outcome` and `ProposalStatus::outcome`. 0.3.0
+  shows the new ones as «Error».
+
+  | End of the proposal | Outcome | Shown as |
+  |---|---|---|
+  | `done` | `Written` | Guardado |
+  | `rejected` | `Rejected` | Rechazado |
+  | `rejected`, not allowed | `Denied` | Denegado |
+  | `expired` | `Expired` | Caducado |
+  | `void` | `Void` | Anulado |
+  | `withdrawn` | `Cancelled` | Cancelado |
+  | `failed` | `Failed` | Error |
+  | `unknown` | `Unknown` | No se sabe si se guardó |
+
+- While it is `pending` there is no outcome yet. The approver cannot tell a withdrawn proposal from an
+  altered one: it records both as `Void`, and the entry of the server says which.
 - The SQL is kept with recognised credentials masked, as now, and 16,000 bytes always fit whole. Other
   values stay in it. No hash of the original is kept: it would help to guess what was masked.
 - If a credential is recognised, the dialog shows it, since it has to show what will run, and warns
@@ -311,7 +343,7 @@ Temporary `DBCRAFT_DATA_DIR`, a vault in memory and `wk_mcp` only.
 | 2 | Review of the SQL: admitted, warnings, engine differences, fingerprint for repeats | core: `services/write_review.rs`, `services/sql_safety.rs` | — |
 | 3 | Text with nothing hidden | core: `services/visible_text.rs` | — |
 | 4 | Permission on disk, triggers and outcomes | storage: `agent_access.rs`, `agent_activity.rs`, a 0.3.0 fixture | 1 |
-| 5 | Proposals: seal, table, states and approver lock | storage: `proposals/{mod,seal,approver}.rs`, `store/lock.rs` | 1 |
+| 5 | Proposals: seal, table, states and approver lock | storage: `proposals/{mod,seal,approver,sender}.rs`, `store/lock.rs` | 1 |
 | 6 | PostgreSQL writer | postgres: `approved_write.rs`, `driver.rs`, `guarded_functions.rs` | 1, 2 |
 | 7 | SQLite writer | sqlite: `approved_write.rs`, `driver.rs` | 1, 2 |
 | 8 | The two tools | mcp: `tools/{propose,definitions,mod}.rs`, `gate.rs`, `limits.rs`, `protocol/era.rs`, `tests/no_way_to_write.rs` | 2, 4, 5 |

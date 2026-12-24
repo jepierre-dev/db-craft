@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::seal::{seal, AnswerKey, Body};
 use super::{now_ms, Expiry, ProposalAnswer, ProposalContent, State, Ticket};
+use crate::agent_activity::AgentOutcome;
 use crate::error::StorageError;
 use crate::store::AppStore;
 
@@ -18,6 +19,17 @@ pub enum ProposalStatus {
     /// By this server, before anybody approved it.
     Withdrawn,
     Answered(ProposalAnswer),
+}
+
+impl ProposalStatus {
+    /// What the history says of it. `None` until it ends.
+    pub fn outcome(&self) -> Option<AgentOutcome> {
+        match self {
+            Self::Pending | Self::Running => None,
+            Self::Withdrawn => Some(AgentOutcome::Cancelled),
+            Self::Answered(answer) => Some(answer.outcome()),
+        }
+    }
 }
 
 /// A proposal of this process. Nobody else can read its answer.
