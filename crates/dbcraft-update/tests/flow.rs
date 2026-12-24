@@ -21,6 +21,12 @@ fn install(updater: &Updater) -> Result<Outcome, UpdateError> {
     block_on(updater.install(&NEW, cancel, |_| {}))
 }
 
+/// The first start of the new version.
+fn open_new(world: &World) {
+    let app = Some(world.installed("dbcraft"));
+    Updater::new(NEW, app, world.source()).tidy();
+}
+
 /// The update fails and leaves no trace.
 fn fails(world: &World) -> UpdateError {
     let before = world.files();
@@ -54,7 +60,7 @@ fn finds_downloads_checks_and_replaces() {
 
     // Another window that is still in the old version.
     assert_eq!(install(&updater).unwrap(), Outcome::AlreadyInstalled);
-    updater.tidy();
+    open_new(&world);
     assert!(!world.files().iter().any(|name| name.starts_with('.')));
 }
 
@@ -89,14 +95,14 @@ fn a_running_server_goes_on_and_its_path_is_the_same() {
     drop(app);
 
     // What is still running may not be deleted yet, and the next update does not mind.
-    world.updater().tidy();
+    open_new(&world);
     assert!(server.is_alive());
     assert_eq!(
         install(&world.updater()).unwrap(),
         Outcome::AlreadyInstalled
     );
     drop(server);
-    world.updater().tidy();
+    open_new(&world);
     assert_eq!(world.files().len(), 2, "{:?}", world.files());
 }
 
@@ -120,7 +126,7 @@ fn a_server_that_was_deleted_does_not_come_back() {
     let world = World::new();
     std::fs::remove_file(world.installed("dbcraft-mcp")).unwrap();
     install(&world.updater()).unwrap();
-    world.updater().tidy();
+    open_new(&world);
     assert_eq!(world.files().len(), 1);
 }
 
@@ -409,4 +415,42 @@ fn a_full_disk_leaves_everything_as_it_was() {
     assert!(matches!(err, UpdateError::NoSpace), "{err:?}");
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Something put there by anybody, or left by a disk that failed.
+#[test]
+fn without_a_key_what_is_in_the_folder_is_not_touched() {
+    let world = World::new();
+    std::fs::create_dir_all(world.kept()).unwrap();
+    let app = world.installed("dbcraft");
+    let planted = world.kept().join(app.file_name().unwrap());
+    std::fs::write(&planted, "unsigned").unwrap();
+    std::fs::write(world.kept().join("version.dll"), "unsigned").unwrap();
+    let no_key = Source {
+        keys: Vec::new(),
+        ..world.source()
+    };
+    Updater::new(Version::new(0, 4, 0), Some(app), no_key).tidy();
+    assert_eq!(world.installed_versions(), ["0.4.0", "0.4.0"]);
+    assert_eq!(world.files().len(), 3);
+    assert!(planted.exists());
+
+    // With a key, nothing that is not one of the programs can come out of there.
+    world.updater().tidy();
+    assert_eq!(world.installed_versions(), ["0.4.0", "0.4.0"]);
+    assert_eq!(world.files().len(), 2, "{:?}", world.files());
+}
+
+#[test]
+fn the_previous_version_stays_until_the_new_one_has_opened() {
+    let world = World::new();
+    install(&world.updater()).unwrap();
+    assert!(world.kept().exists());
+    // Another window of the old version: it asks for the same, and it also tidies after starting.
+    install(&world.updater()).unwrap();
+    assert!(world.kept().exists());
+    world.updater().tidy();
+    assert!(world.kept().exists());
+    open_new(&world);
+    assert_eq!(world.files().len(), 2, "{:?}", world.files());
 }

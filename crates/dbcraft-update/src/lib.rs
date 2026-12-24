@@ -8,6 +8,7 @@ mod error;
 mod folder;
 mod http;
 mod installation;
+mod note;
 mod platform;
 mod programs;
 mod releases;

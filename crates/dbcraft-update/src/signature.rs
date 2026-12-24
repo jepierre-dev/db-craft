@@ -61,7 +61,11 @@ fn is_signed(message: &[u8], signatures: &[u8], keys: &[PublicKey]) -> bool {
     })
 }
 
-fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(crate) fn digits(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let digits = text.trim().as_bytes();
     if digits.len() != N * 2 {
         return None;

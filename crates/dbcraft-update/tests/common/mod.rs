@@ -7,7 +7,7 @@ pub mod server;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use aws_lc_rs::digest::{digest, SHA256};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -18,6 +18,9 @@ use server::{Answer, Server};
 
 pub const LIST: &str = "api.github.com/repos/jepierre-dev/db-craft/releases?per_page=10";
 const ASSETS: &str = "release-assets.githubusercontent.com";
+
+/// The version of a program that never answers which one it is.
+pub const HANGS: &str = "hangs";
 
 fn key() -> Ed25519KeyPair {
     Ed25519KeyPair::from_seed_unchecked(&[42; 32]).unwrap()
@@ -100,8 +103,20 @@ impl World {
         format!("dbcraft-v{}-{system}.{extension}", self.version)
     }
 
-    /// With programs that say they are `version`.
+    /// With programs that say they are `version`. Each one is only made once: without
+    /// optimizations, compressing takes longer than the rest of a test.
     pub fn good_package(&self, version: &str) -> Vec<u8> {
+        type Made = Mutex<HashMap<(String, String), Vec<u8>>>;
+        static MADE: OnceLock<Made> = OnceLock::new();
+        let mut made = MADE.get_or_init(Made::default).lock().unwrap();
+        let key = (self.package_name(), version.to_string());
+        let package = made
+            .entry(key)
+            .or_insert_with(|| self.make_package(version));
+        package.clone()
+    }
+
+    fn make_package(&self, version: &str) -> Vec<u8> {
         let scratch = TempDir::new();
         let entries = ["dbcraft-mcp", "dbcraft"].map(|name| {
             let path = scratch.0.join(name);
@@ -158,6 +173,11 @@ impl World {
         self.dir.0.join(program(name))
     }
 
+    /// Where an update keeps the previous programs.
+    pub fn kept(&self) -> PathBuf {
+        self.dir.0.join(".dbcraft-update").join("old-1")
+    }
+
     /// What both programs answer now.
     pub fn installed_versions(&self) -> [String; 2] {
         ["dbcraft", "dbcraft-mcp"].map(|name| {
@@ -187,8 +207,8 @@ fn program(name: &str) -> String {
 fn write_program(path: &Path, version: &str) {
     use std::os::unix::fs::PermissionsExt;
     let text = format!(
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo stand-in {version}; else echo running; \
-         exec cat > /dev/null; fi\n"
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then [ {version} = {HANGS} ] && exec sleep 300; \
+         echo stand-in {version}; else echo running; exec cat > /dev/null; fi\n"
     );
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();

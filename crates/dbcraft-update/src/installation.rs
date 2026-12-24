@@ -76,7 +76,7 @@ impl Installation {
     /// Names of the programs there are, in the order they are replaced. The server may be
     /// missing if the user does not want it.
     pub(crate) fn programs(&self) -> Vec<String> {
-        let mut names = vec![file_name(SERVER), file_name(APP)];
+        let mut names = known_programs();
         names.retain(|name| self.folder.join(name).is_file());
         names
     }
@@ -100,6 +100,11 @@ impl Installation {
         };
         self.programs().iter().any(is_link)
     }
+}
+
+/// The only names that an update can write.
+pub(crate) fn known_programs() -> Vec<String> {
+    vec![file_name(SERVER), file_name(APP)]
 }
 
 fn file_name(program: &str) -> String {

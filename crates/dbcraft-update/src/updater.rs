@@ -131,7 +131,7 @@ impl Updater {
         if *version <= self.current {
             return Err(UpdateError::OtherVersion);
         }
-        let folder = UpdateFolder::open(&installation)?;
+        let folder = UpdateFolder::open(&installation, &self.current)?;
         if programs::version_of(&installation.app()).is_some_and(|there| there >= *version) {
             return Ok(Outcome::AlreadyInstalled);
         }
@@ -152,15 +152,19 @@ impl Updater {
         programs::check(&new, &names, version)?;
         go_on(&cancel)?;
         tell(Stage::Installing);
-        folder.replace(&names)?;
+        folder.replace(&names, version)?;
         Ok(Outcome::Installed)
     }
 
     /// Puts in order what an earlier update left. Once the window is open: this version works.
+    /// Without keys there cannot have been any.
     pub fn tidy(&self) {
+        if self.source.keys.is_empty() {
+            return;
+        }
         let installation = self.program.as_deref().map(Installation::of);
         if let Some(Ok(installation)) = installation {
-            if let Err(err) = UpdateFolder::tidy(&installation) {
+            if let Err(err) = UpdateFolder::tidy(&installation, &self.current) {
                 tracing::warn!("no se pudo ordenar la carpeta de actualizaciones: {err}");
             }
         }

@@ -4,16 +4,22 @@
 //! lock      only one window at a time
 //! package   while it is downloaded
 //! new/      the new programs
-//! old-1/    the previous programs, and `done` once all of them have been replaced
+//! old-1/    the previous programs, a `note` of what was being done, and `done` once there is
+//!           nothing to put back from here
 //! ```
+//!
+//! What is found here is only believed as far as the note goes, and links are never followed.
 
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use semver::Version;
+
 use crate::error::UpdateError;
-use crate::installation::Installation;
+use crate::installation::{known_programs, Installation};
+use crate::note::{is_file, sum_of_file, Note, Replaced};
 
 const NAME: &str = ".dbcraft-update";
 const DONE: &str = "done";
@@ -21,17 +27,23 @@ const DONE: &str = "done";
 pub(crate) struct UpdateFolder {
     programs: PathBuf,
     path: PathBuf,
+    /// The version of this program, which is not always the installed one.
+    current: Version,
     lock: Option<File>,
 }
 
 impl UpdateFolder {
     /// Takes the turn. If another update was left halfway, it first puts back what it replaced.
-    pub fn open(installation: &Installation) -> Result<Self, UpdateError> {
+    pub fn open(installation: &Installation, current: &Version) -> Result<Self, UpdateError> {
         let programs = installation.folder().to_path_buf();
         let path = programs.join(NAME);
         match fs::create_dir(&path) {
             Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err.into()),
             _ => {}
+        }
+        if !is_folder(&path) {
+            let err = io::Error::other(format!("«{NAME}» no es una carpeta"));
+            return Err(UpdateError::Disk(err));
         }
         let mut options = File::options();
         let options = options.create(true).write(true).truncate(false);
@@ -44,6 +56,7 @@ impl UpdateFolder {
         let folder = Self {
             programs,
             path,
+            current: current.clone(),
             lock: Some(lock),
         };
         folder.recover()?;
@@ -52,9 +65,9 @@ impl UpdateFolder {
     }
 
     /// After starting: finishes or undoes what was left, and deletes what is no longer needed.
-    pub fn tidy(installation: &Installation) -> Result<(), UpdateError> {
-        if installation.folder().join(NAME).is_dir() {
-            Self::open(installation)?;
+    pub fn tidy(installation: &Installation, current: &Version) -> Result<(), UpdateError> {
+        if is_folder(&installation.folder().join(NAME)) {
+            Self::open(installation, current)?;
         }
         Ok(())
     }
@@ -71,55 +84,93 @@ impl UpdateFolder {
     }
 
     /// Puts the new programs in place. If one fails, all of them are as before.
-    pub fn replace(&self, names: &[String]) -> Result<(), UpdateError> {
-        let old = self.new_old()?;
+    pub fn replace(&self, names: &[String], version: &Version) -> Result<(), UpdateError> {
         let new = self.path.join("new");
-        for (done, name) in names.iter().enumerate() {
+        let sums = |name: &String| {
+            let sum = |folder: &Path| {
+                let sum = sum_of_file(&folder.join(name))?;
+                sum.ok_or(io::Error::from(io::ErrorKind::NotFound))
+            };
+            Ok(Replaced {
+                name: name.clone(),
+                old: sum(&self.programs)?,
+                new: sum(&new)?,
+            })
+        };
+        let note = Note {
+            from: self.current.clone(),
+            to: version.clone(),
+            programs: names.iter().map(sums).collect::<io::Result<_>>()?,
+        };
+        let old = self.new_old()?;
+        note.write(&old)?;
+        let replaced = names.iter().try_for_each(|name| {
             let current = self.programs.join(name);
-            let result = keep_permissions(&current, &new.join(name))
-                .and_then(|()| swap(&current, &new.join(name), &old.join(name)));
-            if let Err(err) = result {
-                self.put_back(&old, &names[..done])?;
-                return Err(err.into());
-            }
-        }
-        let done = File::create(old.join(DONE)).and_then(|file| file.sync_all());
-        if let Err(err) = done {
-            self.put_back(&old, names)?;
-            return Err(err.into());
-        }
-        Ok(())
+            keep_permissions(&current, &new.join(name))?;
+            swap(&current, &new.join(name), &old.join(name))
+        });
+        let finished = replaced.and_then(|()| mark_done(&old));
+        finished.or_else(|err| {
+            self.put_back(&old, &note)?;
+            Err(err.into())
+        })
     }
 
     /// Without `done`, the programs could be of two different versions.
     fn recover(&self) -> Result<(), UpdateError> {
         for old in self.olds()? {
-            if !old.join(DONE).exists() {
-                let names =
-                    fs::read_dir(&old)?.filter_map(|e| e.ok()?.file_name().into_string().ok());
-                self.put_back(&old, &names.collect::<Vec<_>>())?;
+            if is_done(&old) {
+                continue;
+            }
+            // It is written before replacing anything.
+            let Some(note) = Note::read(&old, &known_programs()) else {
+                mark_done(&old)?;
+                continue;
+            };
+            let mut installed = Vec::new();
+            for program in &note.programs {
+                installed.push((program, sum_of_file(&self.programs.join(&program.name))?));
+            }
+            if installed.iter().all(|(p, sum)| *sum == Some(p.new)) {
+                // Only the mark was left to do.
+                mark_done(&old)?;
+            } else if installed
+                .iter()
+                .any(|(p, sum)| sum.is_some_and(|sum| sum != p.old && sum != p.new))
+            {
+                tracing::info!(
+                    "no se vuelve de la {} a la {}: se ha instalado otra a mano",
+                    note.to,
+                    note.from
+                );
+                close(&old)?;
+            } else {
+                self.put_back(&old, &note)?;
             }
         }
         Ok(())
     }
 
-    fn put_back(&self, old: &Path, names: &[String]) -> Result<(), UpdateError> {
-        for name in names {
-            let current = self.programs.join(name);
+    fn put_back(&self, old: &Path, note: &Note) -> Result<(), UpdateError> {
+        let restored = note.programs.iter().try_for_each(|program| {
+            let (current, previous) = (self.programs.join(&program.name), old.join(&program.name));
+            let installed = sum_of_file(&current)?;
+            // Also when both are names of the same file: for Unix, renaming one over the other is
+            // doing nothing, and the second name would stay here.
+            if installed == Some(program.old) || !is_file(&previous) {
+                return Ok(());
+            }
+            if installed.is_none() {
+                return fs::rename(previous, current);
+            }
             // It may even be running already: an AI client can start it at any moment. The mark
             // goes first, so that nobody ever puts this one back.
-            let rejected = self.new_old()?;
-            File::create(rejected.join(DONE))?;
-            let is_missing = !current.exists();
-            let result = if is_missing {
-                fs::rename(old.join(name), &current)
-            } else {
-                swap(&current, &old.join(name), &rejected.join(name))
-            };
-            result.map_err(|_| UpdateError::NotRestored(old.to_path_buf()))?;
-        }
-        let _ = fs::remove_dir(old);
-        Ok(())
+            let rejected = self.new_old().map_err(io::Error::other)?;
+            mark_done(&rejected)?;
+            swap(&current, &previous, &rejected.join(&program.name))
+        });
+        let closed = restored.and_then(|()| close(old));
+        closed.map_err(|_| UpdateError::NotRestored(old.to_path_buf()))
     }
 
     /// A folder of its own each time: a program that is still running cannot be deleted from the
@@ -139,21 +190,26 @@ impl UpdateFolder {
     fn olds(&self) -> io::Result<Vec<PathBuf>> {
         let entries = fs::read_dir(&self.path)?.filter_map(Result::ok);
         let is_old = |e: &fs::DirEntry| e.file_name().to_string_lossy().starts_with("old-");
-        Ok(entries.filter(is_old).map(|e| e.path()).collect())
+        let olds = entries.filter(is_old).map(|e| e.path());
+        Ok(olds.filter(|path| is_folder(path)).collect())
     }
 
-    /// What cannot be deleted because it is running stays for another time.
+    /// The previous version stays until this program is the one that took its place, or a later
+    /// one: that is how it is known that it can open. What cannot be deleted because it is running
+    /// stays for another time.
     fn clean(&self) {
         let _ = fs::remove_file(self.package());
         let _ = fs::remove_dir_all(self.path.join("new"));
         for old in self.olds().unwrap_or_default() {
+            let note = Note::read(&old, &known_programs());
+            if !is_done(&old) || note.is_some_and(|note| note.to > self.current) {
+                continue;
+            }
             let done = old.join(DONE);
-            if done.exists() {
-                delete_all_but(&old, &done);
-                // The mark goes last, or what is left would be put back.
-                if fs::read_dir(&old).is_ok_and(|entries| entries.count() == 1) {
-                    let _ = fs::remove_file(done);
-                }
+            delete_all_but(&old, &done);
+            // The mark goes last, or what is left would be put back.
+            if fs::read_dir(&old).is_ok_and(|entries| entries.count() == 1) {
+                let _ = fs::remove_file(done);
             }
             let _ = fs::remove_dir(&old);
         }
@@ -172,6 +228,26 @@ impl Drop for UpdateFolder {
         self.lock.take();
         let _ = fs::remove_dir(&self.path);
     }
+}
+
+/// A folder of its own, not a link to another one.
+fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|data| data.is_dir())
+}
+
+fn is_done(old: &Path) -> bool {
+    is_file(&old.join(DONE))
+}
+
+fn mark_done(old: &Path) -> io::Result<()> {
+    File::create(old.join(DONE))?.sync_all()
+}
+
+/// There is nothing to keep here: neither to go back, nor until the new version opens.
+fn close(old: &Path) -> io::Result<()> {
+    mark_done(old)?;
+    Note::delete(old);
+    Ok(())
 }
 
 fn delete_all_but(folder: &Path, kept: &Path) {
@@ -232,6 +308,9 @@ mod tests {
     use super::*;
     use crate::archive::tests::TempDir;
 
+    const OLD: Version = Version::new(0, 4, 0);
+    const NEW: Version = Version::new(0, 5, 0);
+
     struct World {
         dir: TempDir,
         installation: Installation,
@@ -256,7 +335,7 @@ mod tests {
         }
 
         fn open(&self) -> UpdateFolder {
-            UpdateFolder::open(&self.installation).unwrap()
+            UpdateFolder::open(&self.installation, &OLD).unwrap()
         }
 
         fn with_new(&self) -> UpdateFolder {
@@ -268,9 +347,36 @@ mod tests {
             folder
         }
 
+        /// As if the power had failed with that many programs in their place.
+        fn cut_after(&self, replaced: usize) -> PathBuf {
+            let folder = self.with_new();
+            let old = folder.new_old().unwrap();
+            let sum = |path: PathBuf| sum_of_file(&path).unwrap().unwrap();
+            let new = folder.path.join("new");
+            let programs = self.names.iter().map(|name| Replaced {
+                name: name.clone(),
+                old: sum(self.dir.0.join(name)),
+                new: sum(new.join(name)),
+            });
+            let note = Note {
+                from: OLD,
+                to: NEW,
+                programs: programs.collect(),
+            };
+            note.write(&old).unwrap();
+            for name in &self.names[..replaced] {
+                swap(&self.dir.0.join(name), &new.join(name), &old.join(name)).unwrap();
+            }
+            old
+        }
+
         fn contents(&self) -> Vec<String> {
             let read = |name| fs::read_to_string(self.dir.0.join(name)).unwrap();
             self.names.iter().map(read).collect()
+        }
+
+        fn tidy(&self) {
+            UpdateFolder::tidy(&self.installation, &OLD).unwrap();
         }
 
         fn is_clean(&self) -> bool {
@@ -282,14 +388,17 @@ mod tests {
     fn replaces_everything_and_keeps_the_previous_one_until_the_next_start() {
         let world = World::new();
         let folder = world.with_new();
-        folder.replace(&world.names).unwrap();
+        folder.replace(&world.names, &NEW).unwrap();
         drop(folder);
         assert_eq!(world.contents(), ["new", "new"]);
         let old = world.dir.0.join(NAME).join("old-1");
         for name in &world.names {
             assert_eq!(fs::read_to_string(old.join(name)).unwrap(), "old");
         }
-        UpdateFolder::tidy(&world.installation).unwrap();
+        // Another window of the old version does not know whether the new one works.
+        world.tidy();
+        assert!(old.exists());
+        UpdateFolder::tidy(&world.installation, &NEW).unwrap();
         assert_eq!(world.contents(), ["new", "new"]);
         assert!(world.is_clean());
     }
@@ -300,10 +409,10 @@ mod tests {
         let folder = world.with_new();
         // The server is replaced before the app fails.
         fs::remove_file(folder.path.join("new").join(&world.names[1])).unwrap();
-        assert!(folder.replace(&world.names).is_err());
+        assert!(folder.replace(&world.names, &NEW).is_err());
         assert_eq!(world.contents(), ["old", "old"]);
         drop(folder);
-        UpdateFolder::tidy(&world.installation).unwrap();
+        world.tidy();
         assert_eq!(world.contents(), ["old", "old"]);
         assert!(world.is_clean());
     }
@@ -312,21 +421,14 @@ mod tests {
     fn the_next_start_undoes_what_a_power_cut_left_halfway() {
         for replaced in 0..=2 {
             let world = World::new();
-            let folder = world.with_new();
-            let old = folder.new_old().unwrap();
-            for name in &world.names[..replaced] {
-                let current = world.dir.0.join(name);
-                swap(
-                    &current,
-                    &folder.path.join("new").join(name),
-                    &old.join(name),
-                )
-                .unwrap();
-            }
-            drop(folder);
-            UpdateFolder::tidy(&world.installation).unwrap();
-            assert_eq!(world.contents(), ["old", "old"], "{replaced}");
-            UpdateFolder::tidy(&world.installation).unwrap();
+            world.cut_after(replaced);
+            world.tidy();
+            // With both in their place, only the mark was missing.
+            let expected = if replaced == 2 { "new" } else { "old" };
+            assert_eq!(world.contents(), [expected, expected], "{replaced}");
+            assert_eq!(world.is_clean(), replaced < 2, "{replaced}");
+            UpdateFolder::tidy(&world.installation, &NEW).unwrap();
+            assert_eq!(world.contents(), [expected, expected], "{replaced}");
             assert!(world.is_clean(), "{replaced}");
         }
     }
@@ -335,19 +437,28 @@ mod tests {
     fn a_missing_program_comes_back() {
         // Only possible in a disk without hard links.
         let world = World::new();
-        let folder = world.open();
-        let old = folder.new_old().unwrap();
+        let old = world.cut_after(0);
         fs::rename(world.dir.0.join(&world.names[0]), old.join(&world.names[0])).unwrap();
-        drop(folder);
-        UpdateFolder::tidy(&world.installation).unwrap();
+        world.tidy();
         assert_eq!(world.contents(), ["old", "old"]);
+        assert!(world.is_clean());
+    }
+
+    #[test]
+    fn without_a_whole_note_nothing_is_put_back() {
+        let world = World::new();
+        let old = world.cut_after(1);
+        fs::write(old.join("note"), "0.4.0 -> 0.5").unwrap();
+        world.tidy();
+        assert_eq!(world.contents(), ["new", "old"]);
+        assert!(world.is_clean());
     }
 
     #[test]
     fn only_one_window_at_a_time() {
         let world = World::new();
         let first = world.open();
-        let second = UpdateFolder::open(&world.installation);
+        let second = UpdateFolder::open(&world.installation, &OLD);
         assert!(matches!(second, Err(UpdateError::Busy)));
         drop(first);
         drop(world.open());
@@ -371,5 +482,83 @@ mod tests {
         .unwrap();
         assert_eq!(world.contents(), ["new", "old"]);
         assert_eq!(fs::read_to_string(old.join(name)).unwrap(), "old");
+    }
+
+    #[test]
+    fn what_was_installed_by_hand_after_a_cut_stays() {
+        let world = World::new();
+        world.cut_after(1);
+        for name in &world.names {
+            fs::write(world.dir.0.join(name), "by hand").unwrap();
+        }
+        world.tidy();
+        assert_eq!(world.contents(), ["by hand", "by hand"]);
+        assert!(world.is_clean());
+    }
+
+    /// Cut after the second name and before the new file takes the first one.
+    #[test]
+    fn a_second_name_of_the_same_file_does_not_come_back_later() {
+        let world = World::new();
+        let old = world.cut_after(0);
+        let name = &world.names[0];
+        fs::hard_link(world.dir.0.join(name), old.join(name)).unwrap();
+        world.tidy();
+        assert_eq!(world.contents(), ["old", "old"]);
+        assert!(world.is_clean());
+
+        world.with_new().replace(&world.names, &NEW).unwrap();
+        world.tidy();
+        world.tidy();
+        assert_eq!(world.contents(), ["new", "new"]);
+    }
+
+    #[cfg(windows)]
+    fn link_folder(from: &Path, to: &Path) {
+        let mut cmd = std::process::Command::new("cmd");
+        let cmd = cmd.args(["/c", "mklink", "/J"]).arg(from).arg(to);
+        assert!(cmd.output().unwrap().status.success());
+    }
+
+    #[cfg(unix)]
+    fn link_folder(from: &Path, to: &Path) {
+        std::os::unix::fs::symlink(to, from).unwrap();
+    }
+
+    #[test]
+    fn links_are_neither_followed_nor_emptied() {
+        for has_mark in [true, false] {
+            for is_whole_folder in [true, false] {
+                let world = World::new();
+                let other = TempDir::new();
+                let inside = if is_whole_folder {
+                    other.0.join("old-9")
+                } else {
+                    other.0.clone()
+                };
+                fs::create_dir_all(&inside).unwrap();
+                for name in world.names.iter().map(String::as_str).chain(["letter.txt"]) {
+                    fs::write(inside.join(name), "of the user").unwrap();
+                }
+                if has_mark {
+                    fs::write(inside.join(DONE), "").unwrap();
+                }
+                let root = world.dir.0.join(NAME);
+                if is_whole_folder {
+                    link_folder(&root, &other.0);
+                } else {
+                    fs::create_dir(&root).unwrap();
+                    link_folder(&root.join("old-9"), &other.0);
+                }
+                world.tidy();
+                assert_eq!(world.contents(), ["old", "old"]);
+                assert!(!world.dir.0.join("letter.txt").exists());
+                let left = fs::read_dir(&inside).unwrap().count();
+                assert_eq!(left, 3 + usize::from(has_mark));
+                if is_whole_folder {
+                    assert!(UpdateFolder::open(&world.installation, &OLD).is_err());
+                }
+            }
+        }
     }
 }
