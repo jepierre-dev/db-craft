@@ -129,7 +129,7 @@ fn connection_row(connection: &AgentConnection, ui: &mut egui::Ui, p: &Palette) 
     ui.push_id(connection.id, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for level in AgentAccess::ALL {
+            for level in AgentAccess::SELECTABLE {
                 // What really applies, not what was asked for and nobody has confirmed.
                 let selected = connection.effective() == level;
                 let response = ui.selectable_label(selected, level.label());

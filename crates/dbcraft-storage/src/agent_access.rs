@@ -373,7 +373,7 @@ mod tests {
         store.set_agent_access(cfg.id, AgentAccess::Read).unwrap();
         store
             .conn
-            .execute("UPDATE agent_access SET level = 'write'", [])
+            .execute("UPDATE agent_access SET level = 'admin'", [])
             .unwrap();
         assert_eq!(access(&store), None);
     }

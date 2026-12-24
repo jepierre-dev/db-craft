@@ -4,7 +4,9 @@ use std::sync::Arc;
 use crate::domain::{
     ConnectionConfig, DbError, EngineCapabilities, EngineKind, ServerInfo, SshError,
 };
-use crate::ports::{DatabaseDriver, DatabaseSession, StreamConnector, TunnelProvider};
+use crate::ports::{
+    DatabaseDriver, DatabaseSession, StreamConnector, TunnelProvider, WriteSession,
+};
 
 /// Multi-engine registry mapping `EngineKind` to its concrete `DatabaseDriver` adapter.
 #[derive(Default, Clone)]
@@ -59,6 +61,22 @@ impl DriverRegistry {
         match self.tunnel(config).await? {
             Some(tunnel) => driver.open_session_through(config, tunnel).await,
             None => driver.open_session(config).await,
+        }
+    }
+
+    /// For a change that an agent proposed and the user approved. The connections where agents may
+    /// not write are refused here, before going anywhere, so no caller can forget it.
+    pub async fn open_writer(
+        &self,
+        config: &ConnectionConfig,
+    ) -> Result<Box<dyn WriteSession>, DbError> {
+        if let Some(refusal) = config.refuses_agent_writes() {
+            return Err(DbError::Blocked(refusal.to_string()));
+        }
+        let driver = self.driver(config)?;
+        match self.tunnel(config).await? {
+            Some(tunnel) => driver.open_writer_through(config, tunnel).await,
+            None => driver.open_writer(config).await,
         }
     }
 

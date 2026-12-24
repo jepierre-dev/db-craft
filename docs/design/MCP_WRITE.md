@@ -1,9 +1,9 @@
 # Agent writes with the user's approval (0.4.0)
 
-Status: design, nothing implemented. Base: `99c3799`.
+Status: design approved by the user, implementation in progress. Base: `99c3799`.
 
-An agent proposes SQL. DB Craft shows it, and runs it only after the user approves it there. The
-decisions that belong to the user are in [section 11](#11-decisions-for-the-user).
+An agent proposes SQL. DB Craft shows it, and runs it only after the user approves it there. What the
+user decided is in [section 11](#11-decisions-of-the-user).
 
 ## 1. The idea in five rules
 
@@ -324,21 +324,16 @@ In parallel: 1, 2 and 3; then 4, 5, 6, 7 and 10; then 8 and 9. Task 11 goes last
 then nobody can turn the feature on. `AGENTS.md` keeps its rule that `dbcraft-mcp` never writes, and
 gains one: an approval only exists in the memory of the application.
 
-## 11. Decisions for the user
+## 11. Decisions of the user
 
-**A. What an agent may propose in the first version.** Recommended: rows and structure (tables, indexes,
-views, sequences, types, schemas). Functions, triggers, `DO`, `CALL`, roles and permissions only as a
-script: they run code later or decide who can enter, and that is hard to judge in a dialog.
+All approved as recommended.
 
-**B. Connections without an environment.** Recommended: ask for one before turning «Escritura» on. DB
-Craft only blocks production if the connection is marked, and an unmarked production is the most
-expensive mistake here.
-
-**C. DB Craft closed.** Recommended: refuse. The alternative is to keep proposals for the next start,
-which means questions about something asked long ago and SQL recoverable from disk.
-
-**D. «Escritura» includes «Lectura».** Recommended: yes, one scale from less to more. Error messages
-and affected rows already reveal data, so «writes but does not read» would promise too much.
-
-**E. A maximum of rows, mandatory and enforced.** Recommended: yes. The cost is that an agent that
-counts badly has to propose again.
+- **A. What an agent may propose in the first version:** rows and structure (tables, indexes, views,
+  sequences, types, schemas). Functions, triggers, `DO`, `CALL`, roles and permissions only come back as
+  a script: they run code later or decide who can enter, and that is hard to judge in a dialog.
+- **B. Connections without an environment:** one has to be chosen before turning «Escritura» on.
+  Production is only blocked if it is marked, and an unmarked one is the most expensive mistake here.
+- **C. DB Craft closed:** proposals are refused, not kept for the next start.
+- **D. «Escritura» includes «Lectura»:** one scale, from less to more. Error messages and affected rows
+  already reveal data.
+- **E. A maximum of rows is mandatory and enforced.** An agent that counts badly has to propose again.

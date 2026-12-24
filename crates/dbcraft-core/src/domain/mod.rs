@@ -9,6 +9,7 @@ pub mod schema;
 pub mod ssh;
 pub mod transport;
 pub mod value;
+pub mod write_target;
 
 pub use agent_access::{AgentAccess, AgentGrant};
 pub use cell::{ArrayRef, CellRef};
@@ -22,3 +23,4 @@ pub use rows::{PendingRows, RowAccess, RowPool, RowSpace, RowStore, RowStoreBuil
 pub use ssh::{HostFingerprint, SshAuthMethod, SshConfig, SshError, DEFAULT_SSH_PORT};
 pub use transport::TlsMode;
 pub use value::DbValue;
+pub use write_target::{WriteRefusal, WriteTarget};

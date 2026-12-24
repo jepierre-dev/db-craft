@@ -8,12 +8,13 @@ pub use domain::{
     HostFingerprint, IndexMeta, MetadataNode, ObjectKind, ObjectPath, OpenRead, PendingRows,
     QueryOptions, ResultSet, RowAccess, RowPage, RowPool, RowSpace, RowStore, RowStoreBuilder,
     RowView, ServerInfo, SshAuthMethod, SshConfig, SshError, TableDetails, TlsMode, TxState,
-    DEFAULT_SSH_PORT,
+    WriteRefusal, WriteTarget, DEFAULT_SSH_PORT,
 };
 pub use ports::{
-    ByteStream, CancelHandle, DatabaseDriver, DatabaseSession, GuardedAction, GuardedDriver,
-    GuardedRequest, GuardedRows, GuardedSession, HostKeyStore, ReadLimits, SpillFile, SpillStorage,
-    StreamConnector, Truncation, TunnelProvider,
+    ApprovedWrite, ByteStream, CancelHandle, CommitPermit, DatabaseDriver, DatabaseSession,
+    GuardedAction, GuardedDriver, GuardedRequest, GuardedRows, GuardedSession, HostKeyStore,
+    ReadLimits, SpillFile, SpillStorage, StreamConnector, Truncation, TunnelProvider, WriteError,
+    WriteLimits, WriteReport, WriteSession,
 };
 pub use services::{
     apply_row_edits, assess_risk, build_diff_sql, build_explain_sql, build_table_query,

@@ -49,7 +49,9 @@ impl ConfirmedAction {
         match self {
             Self::AllowAgentRead { current, .. } => match current {
                 AgentAccess::None => "Mantener sin acceso",
-                AgentAccess::Schema | AgentAccess::Read => "Mantener solo el esquema",
+                AgentAccess::Schema | AgentAccess::Read | AgentAccess::Write => {
+                    "Mantener solo el esquema"
+                }
             },
             _ => "Cancelar",
         }

@@ -58,6 +58,18 @@ impl DatabaseDriver for FakeDriver {
     ) -> Result<Box<dyn DatabaseSession>, DbError> {
         Err(opened("por el túnel"))
     }
+
+    async fn open_writer(&self, _: &ConnectionConfig) -> Result<Box<dyn WriteSession>, DbError> {
+        Err(opened("directa"))
+    }
+
+    async fn open_writer_through(
+        &self,
+        _: &ConnectionConfig,
+        _: Arc<dyn StreamConnector>,
+    ) -> Result<Box<dyn WriteSession>, DbError> {
+        Err(opened("por el túnel"))
+    }
 }
 
 #[derive(Default)]
@@ -150,4 +162,44 @@ async fn a_connection_with_a_tunnel_never_goes_direct() {
         .contains("por el túnel"));
     let events = tunnels.0.lock().unwrap().clone();
     assert_eq!(events, ["nuevo clave", "compartido clave", "ya abierto -"]);
+}
+
+async fn writer_error(registry: &DriverRegistry, config: &ConnectionConfig) -> DbError {
+    registry.open_writer(config).await.err().unwrap()
+}
+
+#[tokio::test]
+async fn an_approved_change_goes_the_same_way_as_the_connection() {
+    let mut registry = DriverRegistry::new();
+    registry.register(FakeDriver);
+    let mut config = ConnectionConfig::postgres("pg", "db", 5432, "app", "ana", None);
+    config.color_tag = Some("dev".to_string());
+    let text = writer_error(&registry, &config).await.to_string();
+    assert!(text.contains("directa"), "{text}");
+
+    config.ssh = Some(SshConfig {
+        host: "bastion".to_string(),
+        port: 22,
+        username: "ana".to_string(),
+        auth: SshAuthMethod::Password,
+    });
+    let text = writer_error(&registry, &config).await.to_string();
+    assert!(text.contains("no admite túneles"), "{text}");
+    let tunnels = Arc::new(FakeTunnels::default());
+    registry.set_tunnels(tunnels.clone());
+    let text = writer_error(&registry, &config).await.to_string();
+    assert!(text.contains("por el túnel"), "{text}");
+
+    // Where agents may not write, not even the tunnel is opened.
+    tunnels.0.lock().unwrap().clear();
+    for tag in [Some("prod".to_string()), None] {
+        config.color_tag = tag;
+        let error = writer_error(&registry, &config).await;
+        assert!(matches!(error, DbError::Blocked(_)), "{error}");
+    }
+    config.color_tag = Some("dev".to_string());
+    config.read_only = true;
+    let error = writer_error(&registry, &config).await;
+    assert!(matches!(error, DbError::Blocked(_)), "{error}");
+    assert!(tunnels.0.lock().unwrap().is_empty());
 }

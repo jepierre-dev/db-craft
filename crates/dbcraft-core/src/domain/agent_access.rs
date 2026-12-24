@@ -14,10 +14,15 @@ pub enum AgentAccess {
     Schema,
     /// Also the rows, through queries that cannot write.
     Read,
+    /// Also proposes changes, which only run if the user approves each one in the application.
+    Write,
 }
 
 impl AgentAccess {
-    pub const ALL: [Self; 3] = [Self::None, Self::Schema, Self::Read];
+    pub const ALL: [Self; 4] = [Self::None, Self::Schema, Self::Read, Self::Write];
+
+    /// What the user can choose. `Write` joins once everything behind it is ready.
+    pub const SELECTABLE: [Self; 3] = [Self::None, Self::Schema, Self::Read];
 
     /// Name shown to the user.
     pub fn label(self) -> &'static str {
@@ -25,6 +30,7 @@ impl AgentAccess {
             Self::None => "Sin acceso",
             Self::Schema => "Solo esquema",
             Self::Read => "Lectura",
+            Self::Write => "Escritura",
         }
     }
 
@@ -33,6 +39,7 @@ impl AgentAccess {
             Self::None => "none",
             Self::Schema => "schema",
             Self::Read => "read",
+            Self::Write => "write",
         }
     }
 
@@ -51,12 +58,23 @@ pub struct AgentGrant {
 }
 
 impl AgentGrant {
-    /// What is actually allowed right now, once the environment is taken into account.
+    /// What is actually allowed right now, once the environment is taken into account. Nothing
+    /// allows writing in production: there, `Write` is a reading that nobody has confirmed.
     pub fn effective(self, is_production: bool) -> AgentAccess {
-        if is_production && !self.production_read_confirmed {
+        let confirmed = self.level == AgentAccess::Read && self.production_read_confirmed;
+        if is_production && !confirmed {
             self.level.min(AgentAccess::Schema)
         } else {
             self.level
+        }
+    }
+
+    /// The same, also without `Write` where agents may not write for any other reason.
+    pub fn access_to(self, config: &ConnectionConfig) -> AgentAccess {
+        let access = self.effective(config.is_production());
+        match config.refuses_agent_writes() {
+            Some(_) => access.min(AgentAccess::Read),
+            None => access,
         }
     }
 }
@@ -115,6 +133,40 @@ mod tests {
         for level in AgentAccess::ALL {
             assert_eq!(AgentAccess::parse(level.as_str()), Some(level));
         }
-        assert_eq!(AgentAccess::parse("write"), None);
+        for damaged in ["", "Write", "write ", "admin"] {
+            assert_eq!(AgentAccess::parse(damaged), None);
+        }
+    }
+
+    #[test]
+    fn writing_is_never_allowed_in_production() {
+        for production_read_confirmed in [false, true] {
+            let grant = AgentGrant {
+                level: AgentAccess::Write,
+                production_read_confirmed,
+            };
+            assert_eq!(grant.effective(true), AgentAccess::Schema);
+            assert_eq!(grant.effective(false), AgentAccess::Write);
+        }
+    }
+
+    #[test]
+    fn writing_is_only_allowed_where_agents_may_write() {
+        let grant = AgentGrant {
+            level: AgentAccess::Write,
+            production_read_confirmed: true,
+        };
+        let mut config = ConnectionConfig::sqlite_file("x", "x.db");
+        assert_eq!(grant.access_to(&config), AgentAccess::Write);
+        config.read_only = true;
+        assert_eq!(grant.access_to(&config), AgentAccess::Read);
+        config.color_tag = Some("prod".to_string());
+        assert_eq!(grant.access_to(&config), AgentAccess::Schema);
+        assert_eq!(AgentGrant::default().access_to(&config), AgentAccess::None);
+    }
+
+    #[test]
+    fn writing_cannot_be_chosen_yet() {
+        assert!(!AgentAccess::SELECTABLE.contains(&AgentAccess::Write));
     }
 }

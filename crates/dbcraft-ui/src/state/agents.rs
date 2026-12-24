@@ -132,6 +132,7 @@ pub fn access_help(level: AgentAccess) -> &'static str {
         AgentAccess::None => "El agente no sabe que existe.",
         AgentAccess::Schema => "Ve tablas y columnas, no filas.",
         AgentAccess::Read => "También consulta filas. No puede escribir.",
+        AgentAccess::Write => "También propone cambios. Solo se hacen los que apruebes.",
     }
 }
 
