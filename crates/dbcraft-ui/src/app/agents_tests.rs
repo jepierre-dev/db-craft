@@ -286,6 +286,12 @@ fn closing_with_unsaved_work_replaces_the_question_without_accepting_it() {
     let changes = &mut panel.h.app.tabs[0].changes;
     changes.stage_update(0, 1, DbValue::Null);
     panel.close_window();
+    if panel.h.app.confirmation.is_none() {
+        // The consoles were still being saved: it asks when that is answered.
+        let is_saved = |app: &crate::app::DbCraftApp| app.autosave.unanswered == 0;
+        panel.h.wait_for("guardado", is_saved);
+        panel.close_window();
+    }
     let action = panel.h.app.confirmation.as_ref().map(|c| &c.action);
     assert!(matches!(action, Some(ConfirmedAction::CloseApp)));
     panel.h.key(Modifiers::NONE, Key::Escape);

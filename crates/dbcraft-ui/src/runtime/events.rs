@@ -71,7 +71,7 @@ pub enum AppEvent {
     /// so nothing has changed there.
     QueryFinished {
         run_id: u64,
-        result: Result<ExecutionOutcome, String>,
+        result: Result<ExecutionOutcome, DbError>,
         tx_state: Option<TxState>,
     },
     RowEditsApplied {

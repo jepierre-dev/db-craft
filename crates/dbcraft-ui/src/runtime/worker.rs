@@ -210,7 +210,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             }
             out.emit(AppEvent::QueryFinished {
                 run_id,
-                result: result.map_err(|e| e.to_string()),
+                result,
                 tx_state,
             });
         }

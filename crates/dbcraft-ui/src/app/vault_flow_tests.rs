@@ -115,7 +115,8 @@ fn it_goes_on_by_itself_when_the_vault_answers() {
         let connecting = app.connecting.as_ref();
         connecting.is_some_and(|c| matches!(c.step, ConnectingStep::Opening(_)))
     });
-    w.server.accept().unwrap();
+    // Dropping it would be an answer: the connection fails, and there is nothing to cancel.
+    let _silent = w.server.accept().unwrap();
 
     // A server that says nothing can be left too, and the next connection is not disturbed.
     w.h.app.cancel_connecting();

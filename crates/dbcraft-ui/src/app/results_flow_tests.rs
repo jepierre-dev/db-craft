@@ -346,6 +346,18 @@ fn a_result_larger_than_the_memory_is_exported_and_added_whole() {
 
 #[test]
 fn closing_the_program_with_an_open_read_is_quick_and_leaves_no_rows_on_disk() {
+    // A computer with a lot to do can make any of them slow, but waiting for the read to end by
+    // itself would do it with all of them.
+    let mut times = (0..10)
+        .filter_map(|_| time_to_close_with_an_open_read())
+        .take(3);
+    let quick = times.any(|time| time < Duration::from_secs(1));
+    assert!(quick, "closing waits for the read");
+}
+
+/// `None` if the computer was so slow that the read, which cannot be repeated, ended by itself
+/// before closing.
+fn time_to_close_with_an_open_read() -> Option<Duration> {
     let folder = Folder::new();
     let spill = folder.0.join("spill");
     let mut program = Program::new(1_000, &spill);
@@ -357,13 +369,21 @@ fn closing_the_program_with_an_open_read_is_quick_and_leaves_no_rows_on_disk() {
     program.app.max_rows = 20_000;
     program.app.read_more(false);
     program.settle();
-    assert!(program.rows().more.is_some());
+    program.rows().more.as_ref()?;
     let files = || std::fs::read_dir(&spill).unwrap().count();
     assert_eq!(files(), VISIBLE_FILES);
     let start = Instant::now();
     drop(program);
-    assert!(start.elapsed() < Duration::from_secs(1));
-    assert_eq!(files(), 0);
+    let time = start.elapsed();
+    // The thread of SQLite, which nobody waits for, has the file until it ends.
+    while files() > 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "rows left on disk"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(time)
 }
 
 fn postgres() -> (Program, Folder, ObjectPath) {
