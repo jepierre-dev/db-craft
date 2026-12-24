@@ -26,9 +26,9 @@ user decided is in [section 11](#11-decisions-of-the-user).
 - `effective()` never returns `Write` in production. There, `Write` counts as an unconfirmed `Read`,
   which is «Solo esquema». No confirmation can raise it.
 - `Write` is lowered to `read` on disk when the engine, host, port, database, URL, user, TLS, SSH or
-  environment of the connection changes. It is a trigger, so it also works if 0.3.0 makes the change.
-  Leaving production does not bring the permission back. The new trigger needs a new name:
-  `CREATE TRIGGER IF NOT EXISTS` does not replace the ones 0.3.0 created.
+  environment of the connection changes, or its read-only mark. It is a trigger, so it also works if
+  0.3.0 makes the change. Leaving production does not bring the permission back. The new
+  trigger needs a new name: `CREATE TRIGGER IF NOT EXISTS` does not replace the ones 0.3.0 created.
 - It cannot be turned on for a connection that is read-only, in memory, in production, or without an
   environment (decision B). Turning it on asks first, starting at «Cancelar».
 - The general switch still wins over everything.

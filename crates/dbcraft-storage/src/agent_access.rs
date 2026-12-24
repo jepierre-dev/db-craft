@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
-use dbcraft_core::{AgentAccess, AgentGrant, ConnectionConfig};
+use dbcraft_core::{AgentAccess, AgentGrant, ConnectionConfig, WriteTarget};
 use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
@@ -15,6 +15,9 @@ const ENABLED_KEY: &str = "agents.enabled";
 /// The triggers live in the database so that they also cover changes made by a version of the
 /// app that knows nothing about agents. Confirming one production database must not open another
 /// one, so pointing the connection somewhere else withdraws the confirmation too.
+///
+/// `CREATE TRIGGER IF NOT EXISTS` does not replace one of an earlier version: a change needs
+/// another name.
 const TABLES: &str = r#"
     CREATE TABLE IF NOT EXISTS agent_access (
         connection_id TEXT PRIMARY KEY,
@@ -57,6 +60,26 @@ const TABLES: &str = r#"
         UPDATE agent_access SET production_read_confirmed = 0 WHERE connection_id = NEW.id;
     END;
 
+    -- The permission to write is for what the user had in front when giving it, and it does not
+    -- come back on its own. Any column of `WriteTarget`, except the name, has to be here.
+    CREATE TRIGGER IF NOT EXISTS agent_access_lower_write
+    AFTER UPDATE ON connections
+    WHEN OLD.engine IS NOT NEW.engine
+        OR OLD.host IS NOT NEW.host
+        OR OLD.port IS NOT NEW.port
+        OR OLD.database_name IS NOT NEW.database_name
+        OR OLD.url IS NOT NEW.url
+        OR OLD.username IS NOT NEW.username
+        OR OLD.tls_mode IS NOT NEW.tls_mode
+        OR OLD.ssh_config IS NOT NEW.ssh_config
+        OR OLD.tunnel_target IS NOT NEW.tunnel_target
+        OR OLD.color_tag IS NOT NEW.color_tag
+        OR OLD.read_only IS NOT NEW.read_only
+    BEGIN
+        UPDATE agent_access SET level = 'read', production_read_confirmed = 0
+        WHERE connection_id = NEW.id AND level = 'write';
+    END;
+
     CREATE TRIGGER IF NOT EXISTS agent_access_forget_connection
     AFTER DELETE ON connections
     BEGIN
@@ -81,7 +104,7 @@ impl AppStore {
         self.set_setting(ENABLED_KEY, if enabled { "1" } else { "0" })
     }
 
-    /// The decision as stored. Use `AgentGrant::effective` to know what it allows.
+    /// The decision as stored. Use `AgentGrant::access_to` to know what it allows.
     pub fn agent_grant(&self, connection_id: Uuid) -> Result<AgentGrant, StorageError> {
         let row = self
             .conn
@@ -96,8 +119,48 @@ impl AppStore {
     }
 
     /// Changes the level. Production connections keep needing `confirm_production_read` to go
-    /// beyond the schema.
+    /// beyond the schema. `Write` fails, changing nothing, where agents may not write: to answer
+    /// a question of the user use `allow_agent_writes`.
     pub fn set_agent_access(
+        &self,
+        connection_id: Uuid,
+        level: AgentAccess,
+    ) -> Result<(), StorageError> {
+        if level < AgentAccess::Write {
+            return self.store_agent_access(connection_id, level);
+        }
+        // One transaction, so the connection cannot change between the check and the permission.
+        let tx = self.conn.unchecked_transaction()?;
+        let config = self.connection_for_agents(connection_id)?;
+        let config = config.ok_or(StorageError::ConnectionChanged)?;
+        if let Some(refusal) = config.refuses_agent_writes() {
+            return Err(StorageError::WritesRefused(refusal));
+        }
+        self.store_agent_access(connection_id, level)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Lets agents propose changes in the connection that was `shown` to the user, once they
+    /// accepted it. Returns `false`, changing nothing, if it is not like that any more.
+    pub fn allow_agent_writes(&self, shown: &WriteTarget) -> Result<bool, StorageError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let now = self.connection_for_agents(shown.connection_id)?;
+        let allowed = now.is_some_and(|config| {
+            WriteTarget::of(&config) == *shown && config.refuses_agent_writes().is_none()
+        });
+        if allowed {
+            self.store_agent_access(shown.connection_id, AgentAccess::Write)?;
+            tx.commit()?;
+        }
+        Ok(allowed)
+    }
+
+    fn connection_for_agents(&self, id: Uuid) -> Result<Option<ConnectionConfig>, StorageError> {
+        Ok(self.list_connections()?.into_iter().find(|c| c.id == id))
+    }
+
+    fn store_agent_access(
         &self,
         connection_id: Uuid,
         level: AgentAccess,
@@ -169,7 +232,7 @@ impl AppStore {
             .filter(|config| !config.is_in_memory())
             .filter_map(|config| {
                 let grant = grants.get(&config.id).copied().unwrap_or_default();
-                let access = grant.effective(config.is_production());
+                let access = grant.access_to(&config);
                 (access != AgentAccess::None).then_some((config, access))
             })
             .collect())
@@ -370,11 +433,172 @@ mod tests {
     #[test]
     fn an_unknown_level_means_no_access() {
         let (store, cfg) = store_with("dev");
-        store.set_agent_access(cfg.id, AgentAccess::Read).unwrap();
-        store
+        store.set_agent_access(cfg.id, AgentAccess::Write).unwrap();
+        for damaged in ["'admin'", "'Write'", "'write '", "''", "x'ff'", "3"] {
+            let sql = format!("UPDATE agent_access SET level = {damaged}");
+            store.conn.execute(&sql, []).unwrap();
+            let all = store.connections_for_agents();
+            assert!(all.is_err() || all.unwrap().is_empty(), "{damaged}");
+        }
+    }
+
+    /// PostgreSQL through a tunnel, which uses every column.
+    fn store_that_writes() -> (AppStore, ConnectionConfig) {
+        let store = AppStore::open_in_memory().unwrap();
+        let mut cfg = ConnectionConfig::postgres("pg", "db", 5432, "app", "ana", None);
+        cfg.color_tag = Some("dev".to_string());
+        cfg.ssh = Some(SshConfig {
+            host: "bastion".to_string(),
+            port: 22,
+            username: "ana".to_string(),
+            auth: SshAuthMethod::Agent,
+        });
+        store.save_connection(&cfg).unwrap();
+        store.set_agents_enabled(true).unwrap();
+        store.set_agent_access(cfg.id, AgentAccess::Write).unwrap();
+        assert_eq!(access(&store), Some(AgentAccess::Write));
+        (store, cfg)
+    }
+
+    #[test]
+    fn writing_is_only_for_what_the_user_saw() {
+        let changes: [fn(&mut ConnectionConfig); 13] = [
+            |c| c.engine = dbcraft_core::EngineKind::Sqlite,
+            |c| c.host = Some("otro".to_string()),
+            |c| c.port = Some(5433),
+            |c| c.database = "otra".to_string(),
+            |c| c.url = Some("postgres://ana@otro/app".to_string()),
+            |c| c.username = Some("admin".to_string()),
+            |c| c.tls = Some(dbcraft_core::TlsMode::Encrypt),
+            |c| c.ssh = None,
+            |c| c.ssh.as_mut().unwrap().host = "otro".to_string(),
+            |c| c.ssh.as_mut().unwrap().username = "otro".to_string(),
+            |c| c.color_tag = Some("staging".to_string()),
+            |c| c.color_tag = None,
+            |c| c.read_only = true,
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let (store, cfg) = store_that_writes();
+            let mut changed = cfg.clone();
+            change(&mut changed);
+            assert_ne!(WriteTarget::of(&changed), WriteTarget::of(&cfg));
+            store.save_connection(&changed).unwrap();
+            assert_eq!(access(&store), Some(AgentAccess::Read), "change {i}");
+            // Putting it back does not give it again.
+            store.save_connection(&cfg).unwrap();
+            assert_eq!(access(&store), Some(AgentAccess::Read), "change {i}");
+        }
+    }
+
+    #[test]
+    fn changes_that_the_permission_does_not_depend_on_keep_it() {
+        let (store, mut cfg) = store_that_writes();
+        store.save_connection(&cfg).unwrap();
+        cfg.name = "ventas".to_string();
+        cfg.group = Some("Clientes".to_string());
+        cfg.password = Some("otra".to_string());
+        store.save_connection(&cfg).unwrap();
+        assert_eq!(access(&store), Some(AgentAccess::Write));
+        store.set_agents_enabled(false).unwrap();
+        assert_eq!(access(&store), None);
+    }
+
+    /// Every column of a connection either lowers the permission or is known not to matter.
+    #[test]
+    fn no_column_is_forgotten() {
+        const IRRELEVANT: [&str; 6] = [
+            "id",
+            "name",
+            "has_password",
+            "group_name",
+            "created_at",
+            "updated_at",
+        ];
+        let (store, cfg) = store_that_writes();
+        let mut stmt = store
             .conn
-            .execute("UPDATE agent_access SET level = 'admin'", [])
+            .prepare("SELECT name FROM pragma_table_info('connections')")
             .unwrap();
+        let columns = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        let columns: Vec<_> = columns.map(Result::unwrap).collect();
+        assert!(columns.len() > IRRELEVANT.len());
+        for column in columns {
+            if IRRELEVANT.contains(&column.as_str()) {
+                continue;
+            }
+            let tx = store.conn.unchecked_transaction().unwrap();
+            // As an earlier version would do it: with SQL that knows nothing of this.
+            let sql = format!("UPDATE connections SET {column} = '7'");
+            store.conn.execute(&sql, []).unwrap();
+            let level = store.agent_grant(cfg.id).unwrap().level;
+            assert_eq!(level, AgentAccess::Read, "{column}");
+            tx.rollback().unwrap();
+        }
+    }
+
+    #[test]
+    fn production_never_gets_to_write_nor_inherits_a_confirmation() {
+        let (store, mut cfg) = store_that_writes();
+        // Neither damaged data does.
+        let sql = "UPDATE agent_access SET production_read_confirmed = 1";
+        store.conn.execute(sql, []).unwrap();
+        cfg.color_tag = Some("prod".to_string());
+        store.save_connection(&cfg).unwrap();
+        assert_eq!(access(&store), Some(AgentAccess::Schema));
+
+        let sql = "UPDATE agent_access SET level = 'write', production_read_confirmed = 1";
+        store.conn.execute(sql, []).unwrap();
+        assert_eq!(access(&store), Some(AgentAccess::Schema));
+        assert!(!store.confirm_production_read(cfg.id).unwrap());
+        assert_eq!(access(&store), Some(AgentAccess::Schema));
+    }
+
+    #[test]
+    fn writing_is_refused_where_agents_may_not_write() {
+        use dbcraft_core::WriteRefusal;
+        for (tag, read_only, expected) in [
+            (Some("prod"), false, WriteRefusal::Production),
+            (Some("dev"), true, WriteRefusal::ReadOnly),
+            (None, false, WriteRefusal::NoEnvironment),
+        ] {
+            let store = AppStore::open_in_memory().unwrap();
+            let mut cfg = ConnectionConfig::sqlite_file("a", "a.db");
+            cfg.color_tag = tag.map(str::to_string);
+            cfg.read_only = read_only;
+            store.save_connection(&cfg).unwrap();
+            store.set_agent_access(cfg.id, AgentAccess::Schema).unwrap();
+            let result = store.set_agent_access(cfg.id, AgentAccess::Write);
+            let refused = matches!(result, Err(StorageError::WritesRefused(r)) if r == expected);
+            assert!(refused, "{expected}");
+            assert!(!store.allow_agent_writes(&WriteTarget::of(&cfg)).unwrap());
+            let level = store.agent_grant(cfg.id).unwrap().level;
+            assert_eq!(level, AgentAccess::Schema);
+
+            // Nor if it was written by other means.
+            let sql = "UPDATE agent_access SET level = 'write'";
+            store.conn.execute(sql, []).unwrap();
+            store.set_agents_enabled(true).unwrap();
+            assert!(access(&store) < Some(AgentAccess::Write));
+        }
+        let store = AppStore::open_in_memory().unwrap();
+        let unknown = store.set_agent_access(Uuid::new_v4(), AgentAccess::Write);
+        assert!(matches!(unknown, Err(StorageError::ConnectionChanged)));
+    }
+
+    #[test]
+    fn accepting_writes_is_for_the_connection_of_the_question() {
+        let (store, mut cfg) = store_with("dev");
+        let shown = WriteTarget::of(&cfg);
+        cfg.name = "otra".to_string();
+        store.save_connection(&cfg).unwrap();
+        assert!(!store.allow_agent_writes(&shown).unwrap());
+        assert_eq!(access(&store), None);
+        assert!(store.allow_agent_writes(&WriteTarget::of(&cfg)).unwrap());
+        assert_eq!(access(&store), Some(AgentAccess::Write));
+
+        store.delete_connection(cfg.id).unwrap();
+        assert!(!store.allow_agent_writes(&WriteTarget::of(&cfg)).unwrap());
+        store.save_connection(&cfg).unwrap();
         assert_eq!(access(&store), None);
     }
 }

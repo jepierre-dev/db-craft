@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
+use dbcraft_core::{AgentAccess, ConnectionConfig, EngineKind, TlsMode, WriteTarget};
 use dbcraft_storage::{AppStore, ConsoleStore, DiagramPosition, MemorySecretStore, SecretStore};
 use uuid::Uuid;
 
@@ -140,4 +140,39 @@ fn data_from_main_before_v0_2_0_is_still_there() {
         }
         check_new(&store);
     }
+}
+
+#[test]
+fn permissions_from_v0_3_0_never_become_permission_to_write() {
+    let folder = Folder::with(include_str!("fixtures/v0.3.0.sql"));
+    let vault = vault();
+    vault.set_password(id(3), "url-inventada").unwrap();
+    for _ in 0..2 {
+        let store = folder.open(&vault);
+        check_common(&store);
+        check_new(&store);
+        let mut access: Vec<_> = store
+            .connections_for_agents()
+            .unwrap()
+            .into_iter()
+            .map(|(config, access)| (config.id, access))
+            .collect();
+        access.sort_by_key(|(id, _)| *id);
+        // The second one is production, and its confirmation is kept.
+        let expected = [
+            (id(1), AgentAccess::Schema),
+            (id(2), AgentAccess::Read),
+            (id(3), AgentAccess::Read),
+        ];
+        assert_eq!(access, expected);
+        assert_eq!(store.list_agent_activity(10).unwrap().len(), 1);
+    }
+    // The new trigger is also there for a database that already had the others.
+    let store = folder.open(&vault);
+    let mut dev = connection(&store, 3);
+    assert!(store.allow_agent_writes(&WriteTarget::of(&dev)).unwrap());
+    dev.username = Some("admin".to_string());
+    store.save_connection(&dev).unwrap();
+    let grant = store.agent_grant(dev.id).unwrap();
+    assert_eq!(grant.level, AgentAccess::Read);
 }

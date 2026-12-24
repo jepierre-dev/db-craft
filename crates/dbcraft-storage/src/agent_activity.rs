@@ -42,10 +42,20 @@ pub enum AgentOutcome {
     Failed,
     TimedOut,
     Cancelled,
+    /// The user approved the change and it was saved.
+    Written,
+    /// The user said no to the change.
+    Rejected,
+    /// Nobody answered in time, so it did not run.
+    Expired,
+    /// Something about the change was not as proposed any more, so it did not run.
+    Void,
+    /// An approved change without an ending: it may be saved or not. Never show it as an error.
+    Unknown,
 }
 
 impl AgentOutcome {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 13] = [
         Self::Started,
         Self::Completed,
         Self::Truncated,
@@ -54,6 +64,11 @@ impl AgentOutcome {
         Self::Failed,
         Self::TimedOut,
         Self::Cancelled,
+        Self::Written,
+        Self::Rejected,
+        Self::Expired,
+        Self::Void,
+        Self::Unknown,
     ];
 
     /// Text shown to the user.
@@ -67,6 +82,11 @@ impl AgentOutcome {
             Self::Failed => "Error",
             Self::TimedOut => "Sin tiempo",
             Self::Cancelled => "Cancelado",
+            Self::Written => "Guardado",
+            Self::Rejected => "Rechazado",
+            Self::Expired => "Caducado",
+            Self::Void => "Anulado",
+            Self::Unknown => "No se sabe si se guardó",
         }
     }
 
@@ -80,6 +100,11 @@ impl AgentOutcome {
             Self::Failed => "failed",
             Self::TimedOut => "timed_out",
             Self::Cancelled => "cancelled",
+            Self::Written => "written",
+            Self::Rejected => "rejected",
+            Self::Expired => "expired",
+            Self::Void => "void",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -121,6 +146,20 @@ impl AgentActivityEntry {
 impl AppStore {
     /// Writes the entry before the call runs, so there is a trace even if the process dies.
     pub fn begin_agent_call(&self, call: &AgentCall) -> Result<i64, StorageError> {
+        self.begin_agent_entry(call, AgentOutcome::Started)
+    }
+
+    /// The same for a change the user has just approved. Until `finish_agent_call` says how it
+    /// ended nobody knows whether it was saved, and that is what stays if the process dies.
+    pub fn begin_agent_write(&self, call: &AgentCall) -> Result<i64, StorageError> {
+        self.begin_agent_entry(call, AgentOutcome::Unknown)
+    }
+
+    fn begin_agent_entry(
+        &self,
+        call: &AgentCall,
+        outcome: AgentOutcome,
+    ) -> Result<i64, StorageError> {
         let sql = call.sql.as_deref().map(|sql| {
             // Masked before cutting: half a statement may not be recognized as holding a secret.
             clip(&redact_sql_secrets(sql), MAX_SQL_CHARS)
@@ -136,7 +175,7 @@ impl AppStore {
                 call.connection.as_ref().map(|(_, name)| name),
                 clip(&call.tool, MAX_CLIENT_CHARS),
                 sql,
-                AgentOutcome::Started.as_str(),
+                outcome.as_str(),
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -254,6 +293,20 @@ mod tests {
 
         store.clear_agent_activity().unwrap();
         assert!(store.list_agent_activity(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_change_is_in_doubt_until_it_ends() {
+        let store = AppStore::open_in_memory().unwrap();
+        let last = || store.list_agent_activity(1).unwrap().remove(0);
+        let sql = "ALTER ROLE a PASSWORD 's3cr3t'";
+        let id = store.begin_agent_write(&call(sql)).unwrap();
+        assert_eq!(last().outcome, AgentOutcome::Unknown);
+        assert_eq!(last().sql.as_deref(), Some("ALTER ROLE a PASSWORD '***'"));
+        for outcome in AgentOutcome::ALL {
+            store.finish_agent_call(id, outcome, Some(1), 1).unwrap();
+            assert_eq!(last().outcome, outcome);
+        }
     }
 
     #[test]

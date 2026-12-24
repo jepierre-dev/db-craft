@@ -130,9 +130,13 @@ fn who(entry: &AgentActivityEntry) -> String {
 
 pub(super) fn outcome_color(outcome: AgentOutcome, p: &Palette) -> Color32 {
     match outcome {
-        AgentOutcome::Completed => p.success,
-        AgentOutcome::Truncated | AgentOutcome::TimedOut => p.warning,
+        AgentOutcome::Completed | AgentOutcome::Written => p.success,
+        AgentOutcome::Truncated | AgentOutcome::TimedOut | AgentOutcome::Unknown => p.warning,
         AgentOutcome::Denied | AgentOutcome::Blocked | AgentOutcome::Failed => p.danger,
-        AgentOutcome::Started | AgentOutcome::Cancelled => p.text_muted,
+        AgentOutcome::Started
+        | AgentOutcome::Cancelled
+        | AgentOutcome::Rejected
+        | AgentOutcome::Expired
+        | AgentOutcome::Void => p.text_muted,
     }
 }

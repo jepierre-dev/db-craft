@@ -1,3 +1,4 @@
+use dbcraft_core::WriteRefusal;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -53,6 +54,10 @@ pub enum StorageError {
     /// Whoever saves several times in a row, each one over the one before.
     #[error("no se pudo guardar el cambio anterior de esta conexión")]
     EarlierSaveFailed,
+
+    /// The permission stays as it was.
+    #[error("Los agentes no pueden escribir aquí: {0}")]
+    WritesRefused(WriteRefusal),
 
     #[error("Datos corruptos en almacenamiento local: {0}")]
     CorruptData(String),
