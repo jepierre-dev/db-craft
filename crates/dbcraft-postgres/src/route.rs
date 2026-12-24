@@ -92,6 +92,10 @@ impl Route {
         }))
     }
 
+    pub fn tells_when_it_arrives(&self) -> bool {
+        !matches!(self, Self::Direct { place: None, .. })
+    }
+
     /// Returns once the server has passed the request on to the session, which it tells by
     /// closing the connection.
     pub async fn cancel(&self, token: &CancelToken) -> Result<(), DbError> {

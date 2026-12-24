@@ -241,6 +241,15 @@ that. If not even that is enough, the history keeps saying that nobody knows.
 user and the agent, and nothing is retried. Later, PostgreSQL could be asked with `txid_status` whether
 that transaction was saved, on request of the user. It is not in the first version.
 
+**Cancelling.** In PostgreSQL a request to cancel travels on a connection of its own and stops whatever the
+session is running when it arrives. So whoever cancels only leaves a mark, and the writer is the only one that
+asks the server: first it stops sending, then it asks and waits until the request has arrived, and only then
+it sends the `ROLLBACK`. Before the `COMMIT` it closes the door in one step: either somebody had asked, and it
+is undone, or nobody can any more, and no request is ever sent. If it is not known whether a request arrived,
+nothing else is sent and the connection is closed: without a `COMMIT`, that undoes everything. In SQLite the
+mark and the interruption belong to the operation, and the limit of time shares with them the only function
+that SQLite lets watch its progress.
+
 If an SSH tunnel is cut, PostgreSQL notices when the statement ends, 30 s at most. Until then it keeps its
 locks, and the next proposal on those rows can fail waiting for them.
 

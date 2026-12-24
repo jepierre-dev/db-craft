@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - AI agents can propose changes, and DB Craft runs them only if you approve them. The new level "Escritura" is off by default, asks before it is turned on, and cannot be chosen in connections that are production, read-only or without an environment. The app shows all the SQL, the connection, the limit of rows and warnings about what deletes or changes whole tables. What you approve runs once, in one transaction: if it fails or changes more rows than announced, everything is undone. An approval protects from the mistakes of an agent, not from other programs on your computer. See [docs/MCP.md](./docs/MCP.md#cambios-que-propone-un-agente).
 - The activity of the agents says how each proposed change ended: saved, rejected, expired, cancelled, failed or, if the connection was lost at the last moment, that it is not known.
 
+### Fixed
+- Cancelling a query can no longer stop the next one.
+- If a diagram cannot be refreshed, the app says so for as long as the earlier version stays on screen.
+
 ## [0.3.2] - 2026-12-24
 
 ### Added

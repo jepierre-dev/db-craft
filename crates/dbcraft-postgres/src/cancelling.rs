@@ -46,6 +46,12 @@ impl PostgresCancelHandle {
         drop(self.requests.on_their_way.write().await);
         self.requests.were_any.swap(false, Ordering::SeqCst)
     }
+
+    /// Whether it is certain that the server has already dealt with the request. If not, it may
+    /// still arrive at any moment, and nothing else should be sent in this session.
+    pub(crate) async fn cancel_and_know(&self) -> bool {
+        self.cancel().await.is_ok() && self.route.tells_when_it_arrives()
+    }
 }
 
 #[async_trait]

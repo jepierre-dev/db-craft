@@ -129,8 +129,8 @@ fn in_statement(statement: &Option<usize>) -> String {
 /// A connection of its own for a single change, opened through `DriverRegistry::open_writer`.
 #[async_trait]
 pub trait WriteSession: Send {
-    /// It may arrive between two statements and have no effect, so whoever cancels also has to
-    /// make `CommitPermit` refuse.
+    /// It has no effect once the `COMMIT` has been sent. Until then the change is undone, but
+    /// whoever cancels also has to make `CommitPermit` refuse.
     fn cancel_handle(&self) -> Arc<dyn CancelHandle>;
 
     /// Runs every statement in one transaction, all or nothing. The engine has to refuse whatever
