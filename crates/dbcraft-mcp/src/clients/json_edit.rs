@@ -7,6 +7,8 @@ use super::json::{parse, Member, Node};
 use super::{ClientConfigError, ClientKind, ServerEntry, DATA_DIR_VAR, SERVER_NAME};
 
 const SERVERS: &str = "mcpServers";
+/// Other ways to reach a server, which the applications of Google prefer to `command`.
+const REMOTE: [&str; 4] = ["url", "httpUrl", "serverUrl", "tcp"];
 
 pub(super) fn is_registered(text: &str) -> Result<bool, ClientConfigError> {
     let text = or_empty_object(text.trim_start_matches('\u{feff}'));
@@ -136,9 +138,18 @@ fn merge(
     };
     new.insert("command".to_string(), json!(entry.command_text()?));
     new.insert("args".to_string(), json!([]));
-    // Claude Desktop only starts local programs, so it has no field for the transport.
-    if kind != ClientKind::ClaudeDesktop {
-        new.insert("type".to_string(), json!("stdio"));
+    match kind {
+        // It only starts local programs, so it has no field for the transport.
+        ClientKind::ClaudeDesktop => {}
+        // Their documentation deduces the transport from `command`. `trust`, which would stop
+        // Gemini CLI from asking the user before each call, is never added.
+        ClientKind::Antigravity | ClientKind::GeminiCli => {
+            new.remove("type");
+            new.retain(|key, _| !REMOTE.iter().any(|name| name.eq_ignore_ascii_case(key)));
+        }
+        _ => {
+            new.insert("type".to_string(), json!("stdio"));
+        }
     }
     if kind == ClientKind::VsCode && is_new {
         new.insert("tools".to_string(), json!(["*"]));

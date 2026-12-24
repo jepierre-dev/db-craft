@@ -150,13 +150,31 @@ pub struct AppView {
 
 impl AppView {
     pub fn status_text(&self) -> &str {
+        let is_shared = self.kind == ClientKind::Antigravity;
         match &self.status {
+            ClientStatus::Registered if is_shared => "Conectadas.",
+            ClientStatus::Outdated if is_shared => "Conectadas con otra ubicación de DB Craft.",
             ClientStatus::NotInstalled => "No se ha encontrado en este equipo.",
             ClientStatus::NotRegistered => "Sin conectar.",
             ClientStatus::Registered => "Conectada.",
             ClientStatus::Outdated => "Conectada con otra ubicación de DB Craft.",
             ClientStatus::Unreadable(reason) => reason,
         }
+    }
+}
+
+/// What the user has to know about an application before connecting it.
+pub fn app_hint(kind: ClientKind) -> Option<&'static str> {
+    match kind {
+        ClientKind::Antigravity => Some(
+            "Comparten este archivo con el programa de terminal «agy»: se conectan y se \
+             desconectan a la vez.",
+        ),
+        ClientKind::GeminiCli => Some(
+            "Gemini CLI solo inicia DB Craft en las carpetas en las que confías. Sus permisos \
+             no cambian.",
+        ),
+        _ => None,
     }
 }
 
@@ -191,6 +209,23 @@ pub fn call_label(entry: &AgentActivityEntry) -> &str {
     match entry.sql.as_deref() {
         Some(sql) if tries_to_write(sql) => "Intentó escribir",
         _ => "Intentó algo no permitido",
+    }
+}
+
+/// Who the agent says it is. Some names say little to the user, so the one of the application
+/// goes before. Nobody checks either of them.
+pub fn client_label(client: Option<&str>) -> String {
+    let Some(client) = client else {
+        return "No se identificó".to_string();
+    };
+    let known = [
+        ("antigravity-client", "Antigravity"),
+        ("gemini-cli-mcp-client", "Gemini CLI"),
+    ];
+    let name = client.split(' ').next().unwrap_or_default();
+    match known.iter().find(|(id, _)| *id == name) {
+        Some((_, app)) => format!("Dice ser {app} ({client})"),
+        None => format!("Dice ser {client}"),
     }
 }
 
@@ -265,5 +300,19 @@ mod tests {
         assert!(!confirmed.needs_confirmation() && confirmed.reads_production());
         assert!(!connection("dev", AgentAccess::Read, false).needs_confirmation());
         assert!(!connection("prod", AgentAccess::Schema, false).needs_confirmation());
+    }
+
+    #[test]
+    fn known_names_say_which_application_they_are() {
+        let label = client_label;
+        let shown = "Dice ser Antigravity (antigravity-client v1.0.0)";
+        assert_eq!(label(Some("antigravity-client v1.0.0")), shown);
+        let shown = "Dice ser Gemini CLI (gemini-cli-mcp-client 1.2)";
+        assert_eq!(label(Some("gemini-cli-mcp-client 1.2")), shown);
+        assert_eq!(
+            label(Some("antigravity-client-2 1")),
+            "Dice ser antigravity-client-2 1"
+        );
+        assert_eq!(label(None), "No se identificó");
     }
 }
