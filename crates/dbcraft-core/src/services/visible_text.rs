@@ -1,0 +1,193 @@
+//! Text written by someone else, prepared so that nothing in it goes unnoticed: what cannot be
+//! seen, or looks like something else, is replaced with its code and counted.
+
+use std::borrow::Cow;
+use std::ops::Range;
+
+use super::sql_lexer::{tokens, TokenKind};
+
+/// Why a character is shown as its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// It draws nothing, looks like an ordinary space, or changes how the rest is drawn.
+    Hidden,
+    /// The font has no drawing for it, or the one it has means nothing outside this program.
+    Undrawable,
+    /// Not Latin, where SQL code is expected: it may pass for a Latin letter or a sign.
+    Foreign,
+}
+
+/// A piece to paint: a run of ordinary text, or the code of one marked character.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibleSegment<'a> {
+    pub text: Cow<'a, str>,
+    pub mark: Option<Mark>,
+    /// The bytes of the original it stands for.
+    pub source: Range<usize>,
+}
+
+/// How many characters were marked for each reason. Each one counts once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MarkCounts {
+    pub hidden: usize,
+    pub undrawable: usize,
+    pub foreign: usize,
+}
+
+impl MarkCounts {
+    pub fn total(&self) -> usize {
+        self.hidden + self.undrawable + self.foreign
+    }
+
+    fn add(&mut self, mark: Mark) {
+        match mark {
+            Mark::Hidden => self.hidden += 1,
+            Mark::Undrawable => self.undrawable += 1,
+            Mark::Foreign => self.foreign += 1,
+        }
+    }
+}
+
+/// The sources of the segments, one after another, are the whole original.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VisibleText<'a> {
+    pub segments: Vec<VisibleSegment<'a>>,
+    pub counts: MarkCounts,
+}
+
+/// SQL of several lines. `can_draw` tells whether the font has a character; it is not asked
+/// about tabs and line breaks, which stay in the text.
+pub fn visible_sql(sql: &str, can_draw: impl FnMut(char) -> bool) -> VisibleText<'_> {
+    let mut tokens = tokens(sql).peekable();
+    let mut after_latin = false;
+    let foreign = move |at: usize, c: char| {
+        while tokens.next_if(|token| token.end <= at).is_some() {}
+        // Comments are not tokens.
+        let in_code = tokens
+            .peek()
+            .is_some_and(|t| t.start <= at && t.kind != TokenKind::StringLiteral);
+        let accent = after_latin && is_accent(c);
+        after_latin = accent || c.is_ascii_alphabetic() || is_latin(c);
+        in_code && !c.is_ascii() && !after_latin
+    };
+    mark(sql, true, can_draw, foreign)
+}
+
+/// A text of one line that is not SQL, such as a name or a reason. Tabs and line breaks are
+/// marked too: they could imitate the lines around it. Other alphabets are not.
+pub fn visible_line(text: &str, can_draw: impl FnMut(char) -> bool) -> VisibleText<'_> {
+    mark(text, false, can_draw, |_, _| false)
+}
+
+/// The first character that no proposal may have: NUL, or a control character other than a tab
+/// and those of a line break.
+pub fn forbidden_control(text: &str) -> Option<char> {
+    text.chars()
+        .find(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+}
+
+fn mark(
+    text: &str,
+    keeps_lines: bool,
+    mut can_draw: impl FnMut(char) -> bool,
+    mut is_foreign: impl FnMut(usize, char) -> bool,
+) -> VisibleText<'_> {
+    let mut out = VisibleText::default();
+    let mut plain = 0;
+    for (at, c) in text.char_indices() {
+        let end = at + c.len_utf8();
+        // Asked always, because it follows the text.
+        let foreign = is_foreign(at, c);
+        let layout = match c {
+            '\t' | '\n' => true,
+            // Alone it is drawn as nothing, and some engines end a comment there.
+            '\r' => text.as_bytes().get(end) == Some(&b'\n'),
+            _ => false,
+        };
+        let mark = if layout && keeps_lines {
+            continue;
+        } else if is_hidden(c) {
+            Mark::Hidden
+        } else if is_private(c) || !can_draw(c) {
+            Mark::Undrawable
+        } else if foreign {
+            Mark::Foreign
+        } else {
+            continue;
+        };
+        out.push_plain(text, plain..at);
+        out.counts.add(mark);
+        out.segments.push(VisibleSegment {
+            text: Cow::Owned(format!("⟦U+{:04X}⟧", u32::from(c))),
+            mark: Some(mark),
+            source: at..end,
+        });
+        plain = end;
+    }
+    out.push_plain(text, plain..text.len());
+    out
+}
+
+impl<'a> VisibleText<'a> {
+    fn push_plain(&mut self, text: &'a str, source: Range<usize>) {
+        if !source.is_empty() {
+            self.segments.push(VisibleSegment {
+                text: Cow::Borrowed(&text[source.clone()]),
+                mark: None,
+                source,
+            });
+        }
+    }
+}
+
+/// Controls, every space but the ordinary one, what Unicode says to draw as nothing
+/// (`Default_Ignorable_Code_Point`), and a few that are blank without saying so.
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(c,
+            '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d159}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Without a meaning of their own. An icon font uses them, so they could imitate the interface.
+fn is_private(c: char) -> bool {
+    matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}')
+}
+
+/// Letters of the languages written in Latin. Not the ones of phonetics, the full-width ones nor
+/// the mathematical ones, which imitate the ordinary letters.
+fn is_latin(c: char) -> bool {
+    matches!(c,
+        'ª' | 'º'
+        | 'À'..='Ö'
+        | 'Ø'..='ö'
+        | 'ø'..='\u{1bf}'
+        | '\u{1c4}'..='\u{24f}'
+        | '\u{1e00}'..='\u{1eff}')
+}
+
+/// Accents written apart from their letter, as macOS does in the names of files.
+fn is_accent(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{333}')
+}
+
+#[cfg(test)]
+mod tests;
