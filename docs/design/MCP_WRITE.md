@@ -296,7 +296,7 @@ Un agente quiere cambiar datos
   │ …                                                            │
   └──────────────────────────────────────────────────────────────┘
   Si cambia más de 20 filas, se deshace todo.
-  Los triggers, las reglas y los borrados en cascada también cuentan para ese límite.
+  Las filas que cambien por triggers, por reglas o en cascada también cuentan para el máximo.
 
   Faltan 12 líneas por ver.  [Ir a la primera]
 
@@ -363,10 +363,11 @@ The count is every row the statement touches, not only the ones named in it. A c
 rule that changes a second table is counted too, and counts against `max_rows`: in SQLite with
 `total_changes()`, which includes `ON DELETE CASCADE`, `INSERT OR REPLACE`, `UPDATE OR REPLACE`, the
 rebuild that a strict `ALTER TABLE` does, and the writes of triggers; in PostgreSQL with the difference
-in `pg_stat_xact_user_tables`, which includes cascades, triggers and rules. What that difference does
-**not** see is said plainly: writes to foreign tables (they do not appear in the view) and to the
-catalogue, and values taken from a sequence, which a rollback does not give back. When a count cannot be
-trusted the proposal is refused rather than approved on a wrong number.
+in `pg_stat_xact_user_tables`, which includes cascades, triggers and rules. That difference does **not**
+see writes to foreign tables or to the catalogue, so a statement that goes to them, also through a view or
+a rule, is refused before it runs. A trigger that writes in a foreign table is only known afterwards, and
+then everything here is undone, but not what it did in the other server. When a count cannot be trusted the
+change is undone rather than saved on a wrong number. Values taken from a sequence do not come back.
 
 **Children that would lose rows.** Before asking, SQLite runs the statements on an empty in-memory copy
 of the schema to see which other tables a cascade would reach, and the dialog names them: «Borra también

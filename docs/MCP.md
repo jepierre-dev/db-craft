@@ -12,7 +12,8 @@ contraseñas antiguas y compactar el archivo lo hace únicamente la aplicación.
 
 ## Permisos
 
-Todo empieza apagado. Hay un interruptor general y un nivel por conexión:
+Todo empieza apagado. Los permisos están en el panel «Agentes de IA», que se abre con el icono de la barra
+de la izquierda, en la pestaña «Acceso». Hay un interruptor general y un nivel por conexión:
 
 | Nivel | Qué puede hacer el agente |
 |---|---|
@@ -31,16 +32,31 @@ Todo empieza apagado. Hay un interruptor general y un nivel por conexión:
   lectura o sin entorno; el panel dice por qué y qué hacer.
 - «Escritura» baja a «Lectura» si cambia algo de la conexión: motor, servidor, puerto, base, usuario,
   cifrado, SSH, entorno o la marca de solo lectura. Recuperar el valor de antes no la devuelve.
-- Si vuelves a la versión 0.3.1, esa versión no conoce «Escritura» y no da ningún acceso a esas
+- Si vuelves a una versión 0.3, esa versión no conoce «Escritura» y no da ningún acceso a esas
   conexiones. El nivel sigue guardado: al regresar a la 0.4.0 **vuelve a valer sin preguntar**, salvo que
-  mientras tanto hayas elegido otro o cambiado la conexión. Si no lo quieres, quítalo antes. La 0.3.1
+  mientras tanto hayas elegido otro o cambiado la conexión. Si no lo quieres, quítalo antes. La 0.3
   tampoco sabe nada del sitio aparte de los cambios aprobados y puede borrarlos del registro.
+
+### Cómo activar «Escritura»
+
+1. Comprueba que la conexión tiene un entorno que no sea producción: se elige en «Color», al editarla. Tiene
+   que ser el verdadero, porque DB Craft no tiene otra forma de saberlo. Si está marcada como «Solo
+   lectura», desmárcala.
+2. Mejor si su usuario de la base de datos solo puede hacer lo que el agente necesite.
+3. En «Agentes de IA» → «Acceso», marca «Permitir el acceso de agentes de IA».
+4. En esa conexión, elige «Escritura» y acepta con «Permitir proponer cambios».
+5. Si tu aplicación de IA no está conectada todavía, hazlo en «Aplicaciones» y reiníciala.
+6. Deja DB Craft abierto. **Con DB Craft cerrado no se puede proponer nada**: el agente recibe `not_allowed`
+   y lo sabe. Consultar sí funciona. Si lo cierras con una propuesta sin responder, deja de valer; si lo
+   cierras mientras se ejecuta, se detiene y se deshace, salvo que ya se estuviera guardando.
+
+Para quitarla, elige otro nivel o apaga el interruptor general.
 
 ## El panel «Agentes de IA»
 
 Reúne los permisos, las aplicaciones y la actividad. Nunca activa nada por su cuenta.
 
-- **Permisos.** Sale marcado el nivel que se aplica, no el elegido. En producción, una lectura sin
+- **Acceso.** Sale marcado el nivel que se aplica, no el elegido. En producción, una lectura sin
   confirmar es una petición pendiente: se aplica «Solo esquema» hasta que la confirmes. Responder que
   no, pulsar Escape o cerrar la pregunta nunca da más permiso del que había. Apagar el interruptor
   general conserva los permisos de cada conexión.
@@ -106,7 +122,27 @@ una transacción, como `VACUUM` o `CREATE INDEX CONCURRENTLY`.
 y la de SSH ocultas. Ese mensaje puede llevar valores de tus filas, como `Key (email)=(ana@…) already
 exists`. De un fallo al conectar solo sabe que no se pudo: el motivo lo ves tú.
 
-**Qué no se deshace.** Los números que ya dio una secuencia, y lo que un trigger haga fuera de la base.
+Tampoco se admiten las tablas temporales, `setval` (usa `ALTER SEQUENCE … RESTART`), ni crear algo con
+una consulta que cambia filas por dentro, como `CREATE TABLE … AS WITH x AS (DELETE …)`: nadie las contaría.
+
+**Qué no se deshace.** Los números que ya dio una secuencia, y lo que un trigger o una función haga fuera de
+la base.
+
+### Qué cuenta para el máximo de filas
+
+Todas las filas que cambian con las sentencias `INSERT`, `UPDATE`, `DELETE` y `MERGE`, sumadas: las que
+nombra el SQL y las que cambien en cascada, por triggers o por reglas. Si entre todas pasan del máximo, se
+deshace todo. `TRUNCATE` y `DROP` no dicen cuántas filas se pierden y ningún máximo las limita: la pregunta
+lo avisa.
+
+- **PostgreSQL.** No se ejecuta lo que cambia una tabla de otro servidor (`FOREIGN TABLE`) o las tablas
+  internas, ni nada que cambie filas si el servidor tiene `track_counts` desactivado, porque no se podrían
+  contar. Si es un trigger quien escribe en otro servidor, solo se sabe después: aquí se deshace todo, pero
+  allí puede quedar hecho.
+- **SQLite.** Antes de preguntar, DB Craft mira la estructura y nombra las otras tablas que perderían filas o
+  se quedarían sin su referencia. Un `DROP TABLE` que cambiaría filas de otras tablas no se ejecuta. Eso no lo
+  hace con PostgreSQL: ahí solo avisa de `CASCADE`. Si no puede mirar la estructura a tiempo, pregunta sin
+  esos nombres, y el límite sigue valiendo.
 
 **Si se corta un túnel SSH** a mitad de un cambio, PostgreSQL lo deshace, pero puede tardar en
 enterarse: hasta que termina la sentencia, como mucho 30 segundos, las filas siguen bloqueadas y otra
@@ -157,13 +193,9 @@ herramienta aprueba.
   comandos.** Puede conectarse a la base por su cuenta, cambiar los permisos en los datos locales, mover
   el ratón y pulsar «Aprobar», o sustituir DB Craft. El sistema no separa los programas de un mismo
   usuario.
-- **De lo que no se ve en el SQL.** Un trigger, una regla, una función, una vista o un borrado en
-  cascada pueden cambiar más filas de las que nombra la sentencia. Esas filas ahora **sí** cuentan para
-  el máximo: en SQLite por `total_changes()` y en PostgreSQL por `pg_stat_xact_user_tables`, y pasarse
-  deshace todo. Lo que ese recuento no ve son las escrituras a tablas externas (`FOREIGN TABLE`) y al
-  catálogo, y los valores que ya dio una secuencia. En SQLite, además, la aprobación nombra las tablas
-  hijas que perderían filas y rechaza un `DROP TABLE` que vaciaría en cascada una tabla que no estaba
-  vacía.
+- **De lo que no se ve en el SQL.** Un trigger, una regla, una función o una vista pueden cambiar otras
+  tablas o hacer algo fuera de la base, y la pregunta no lo enseña. Las filas que cambien así
+  [cuentan para el máximo](#qué-cuenta-para-el-máximo-de-filas), pero no sabrás cuáles son.
 - **De nombres que llevan a otro sitio.** Sin esquema, `pedido` es la primera tabla con ese nombre en el
   `search_path` del usuario.
 - **De aprobar sin leer.** DB Craft comprueba que cada línea ha estado en pantalla, no que la hayas

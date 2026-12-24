@@ -266,7 +266,7 @@ fn in_sentence(text: &str) -> String {
     }
 }
 
-/// What the maximum of rows does, and what it does not see.
+/// What the maximum of rows does, and what it cannot limit.
 pub fn row_notes(proposal: &WriteProposal) -> Vec<String> {
     let mut out = Vec::new();
     match proposal.max_rows() {
@@ -285,8 +285,8 @@ pub fn row_notes(proposal: &WriteProposal) -> Vec<String> {
         out.push(text.to_string());
     }
     if proposal.changes_rows() {
-        let text = "Los triggers y los borrados en cascada pueden cambiar otras filas, que no se \
-                    cuentan.";
+        let text = "Las filas que cambien por triggers, por reglas o en cascada también cuentan \
+                    para el máximo.";
         out.push(text.to_string());
     }
     out
