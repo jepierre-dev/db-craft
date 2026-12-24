@@ -50,12 +50,16 @@ pub(crate) fn identifiers(sql: &str) -> impl Iterator<Item = String> + '_ {
         .filter_map(move |token| identifier(&token, sql))
 }
 
-/// Every name written in `sql` with its qualifier, if any, ignoring strings and comments.
+/// Every name written in `sql` with its qualifier, if any, ignoring strings and comments. In
+/// `users.mail`, `users` is not one by itself: it is a schema, or what `FROM` calls a table that
+/// is written there too.
 pub(crate) fn references(sql: &str) -> impl Iterator<Item = (Option<String>, String)> + '_ {
     let tokens = tokenize(sql);
     (0..tokens.len()).filter_map(move |i| {
         let name = identifier(&tokens[i], sql)?;
-        Some((qualifier(&tokens, i, sql), name))
+        let qualifier = qualifier(&tokens, i, sql);
+        let is_qualifier = tokens.get(i + 1).is_some_and(|t| t.is_symbol(sql, "."));
+        (qualifier.is_some() || !is_qualifier).then_some((qualifier, name))
     })
 }
 

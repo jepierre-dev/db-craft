@@ -6,6 +6,7 @@ mod diff;
 mod enum_names;
 mod migration;
 mod rename;
+mod scope;
 mod sql_text;
 mod validate;
 

@@ -370,6 +370,43 @@ async fn renames_swaps_and_moves_keep_the_rows() {
     assert_eq!(result.differences.rewritten.len(), 1, "{result:#?}");
 }
 
+/// Views with the same name in two schemas, one of them over the other: both are recreated.
+#[tokio::test]
+#[ignore = "needs DBCRAFT_TEST_PG_URL"]
+async fn views_with_the_same_name_in_two_schemas_are_recreated_in_order() {
+    let _turn = Turn::take();
+    for (used, user) in [("a", "b"), ("b", "a")] {
+        let used = format!("dbc_test_mig_same_{used}");
+        let user = format!("dbc_test_mig_same_{user}");
+        let mut session = create(
+            &used,
+            &[
+                "CREATE SCHEMA @",
+                "CREATE TABLE @.t (id integer PRIMARY KEY, n integer)",
+                "CREATE VIEW @.v AS SELECT id, n FROM @.t",
+                "INSERT INTO @.t VALUES (1, 7)",
+            ],
+        )
+        .await;
+        let view = format!("SELECT v.n FROM {used}.v JOIN {used}.t ON t.id = v.id");
+        run(&mut session, &format!("CREATE SCHEMA {user}")).await;
+        run(&mut session, &format!("CREATE VIEW {user}.v AS {view}")).await;
+
+        let result = migrate(&mut session, |m| {
+            set_type(column(table(m, &used, "t"), "n"), "numeric(10,2)")
+        })
+        .await;
+        let result = result.unwrap_or_else(|e| panic!("{user} over {used}: {e}"));
+        assert_eq!(result.differences.structural, Vec::<String>::new());
+        assert_eq!(result.differences.rewritten, Vec::<String>::new());
+        let found = text(&mut session, &format!("SELECT n::text FROM {user}.v")).await;
+        assert_eq!(found, "7.00");
+        for schema in [&user, &used] {
+            run(&mut session, &format!("DROP SCHEMA {schema} CASCADE")).await;
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn rows_that_prevent_the_change_are_counted() {

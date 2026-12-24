@@ -151,6 +151,11 @@ fn only_the_views_of_the_table_that_changes_are_recreated() {
             assert!(why.contains("mientras cambia lo que usa"), "{why}");
             assert_eq!(why_dropped(engine, "old", view, &[]), None, "{view}");
         }
+        // This is how PostgreSQL writes a join: the table gives its name to its columns.
+        let view = "CREATE VIEW app.mails AS SELECT users.mail FROM (app.users \
+                    JOIN app.orders ON ((orders.id = users.id)))";
+        assert!(why_dropped(engine, "app", view, &[]).is_some());
+        assert_eq!(why_dropped(engine, "old", view, &[]), None);
         // A column with the name of the table.
         let view = "CREATE VIEW app.mails AS SELECT o.users FROM app.orders o";
         assert_eq!(why_dropped(engine, "app", view, &[]), None);
@@ -180,6 +185,55 @@ fn a_name_without_schema_is_looked_for_in_the_search_path() {
     // A SQLite view only sees its own database.
     assert!(why_dropped(Sqlite, "app", view, &[]).is_some());
     assert_eq!(why_dropped(Sqlite, "old", view, &[]), None);
+}
+
+/// Where each view is created, when the model has them in this order.
+fn created(views: &[(&str, &str)], path: &[&str]) -> Vec<usize> {
+    let base = model(Postgres, vec![]);
+    let mut design = base.clone();
+    for (schema, query) in views {
+        let sql = format!("CREATE VIEW {schema}.v AS {query}");
+        let view = opaque(OpaqueKind::View, name(schema, "v"), &sql);
+        design.opaque.push(view);
+    }
+    let options = MigrationOptions {
+        search_path: path.iter().map(|s| s.to_string()).collect(),
+        ..MigrationOptions::default()
+    };
+    let plan = plan_migration(&base, &design, options);
+    let place = |(schema, _): &(&str, &str)| {
+        let start = format!("CREATE VIEW {schema}.v ");
+        let position = plan.steps.iter().position(|s| s.sql.starts_with(&start));
+        position.unwrap()
+    };
+    views.iter().map(place).collect()
+}
+
+#[test]
+fn views_with_the_same_name_are_created_after_the_one_they_use() {
+    for (first, second) in [("a", "b"), ("b", "a")] {
+        let used = (first, "SELECT 1 AS n");
+        let direct = format!("SELECT n FROM {first}.v");
+        let joined = format!("SELECT v.n FROM ({first}.v JOIN {first}.t ON ((v.n = t.n)))");
+        for query in [&direct, &joined] {
+            let user = (second, query.as_str());
+            for path in [&[][..], &["a", "b"], &["b", "a"]] {
+                assert_eq!(created(&[used, user], path), [0, 1], "{query}");
+                assert_eq!(created(&[user, used], path), [1, 0], "{query}");
+            }
+        }
+        // Three in a row, so the names given to the columns could close a circle.
+        let last = format!("SELECT v.n FROM ({second}.v JOIN {first}.t ON ((v.n = t.n)))");
+        let views = [("c", last.as_str()), (second, joined.as_str()), used];
+        assert_eq!(created(&views, &[]), [2, 1, 0]);
+        // Without its schema, the first one of the path.
+        let user = ("c", "SELECT n FROM v");
+        let other = (second, "SELECT n FROM c.v");
+        assert_eq!(created(&[other, user, used], &[first, second]), [2, 1, 0]);
+        // And if the path is not known, after any that could be the one.
+        let other = (second, "SELECT 2 AS n");
+        assert_eq!(created(&[user, other, used], &[])[0], 2);
+    }
 }
 
 #[test]

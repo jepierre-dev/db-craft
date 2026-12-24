@@ -173,7 +173,7 @@ impl<'a> Planner<'a> {
 
         let order = |model: &'a SchemaModel, wanted: &HashSet<ObjectId>| {
             let mut objects: Vec<&'a OpaqueObject> = Vec::new();
-            for node in creation_order(model) {
+            for node in creation_order(model, &self.options.search_path) {
                 if let Node::Opaque(object) = node {
                     objects.push(object);
                 }

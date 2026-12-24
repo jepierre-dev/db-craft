@@ -138,7 +138,7 @@ fn create(planner: &mut Planner) {
         }
     }
 
-    for node in creation_order(model) {
+    for node in creation_order(model, &planner.options.search_path.clone()) {
         match node {
             Node::Enum(e) if is_new(&e.id, &planner.changes) => {
                 let explanation = Action::CreateEnum(e.name.clone()).to_string();
