@@ -31,17 +31,16 @@ struct State {
     running: HashMap<Uuid, Vec<Arc<Turn>>>,
     closed_tabs: HashSet<Uuid>,
     schema_reads: schema_read::SchemaReads,
-    /// Of this connection only.
+    /// Of this connection only, like its visits.
     schema: Arc<SchemaCache>,
+    visits: Arc<Visits>,
 }
 
 impl State {
     fn check(&self, epoch: Epoch) -> Result<&ConnectionConfig, DbError> {
         match &self.config {
             Some(config) if self.epoch == epoch => Ok(config),
-            _ => Err(DbError::Connection(
-                "la conexión cambió mientras tanto; vuelve a intentarlo".to_string(),
-            )),
+            _ => Err(connection_changed()),
         }
     }
 
@@ -53,6 +52,7 @@ impl State {
         self.tabs.clear();
         self.schema_reads.cancel_all();
         self.schema = Arc::default();
+        std::mem::take(&mut self.visits).close();
         cancel_all(self.running.drain().flat_map(|(_, turns)| turns));
     }
 }
@@ -62,7 +62,6 @@ impl State {
 pub struct Sessions {
     registry: DriverRegistry,
     state: Mutex<State>,
-    visits: Visits,
 }
 
 impl Sessions {
@@ -70,7 +69,6 @@ impl Sessions {
         Self {
             registry,
             state: Mutex::default(),
-            visits: Visits::default(),
         }
     }
 
@@ -190,10 +188,12 @@ impl Sessions {
 
     /// To be held while using the explorer for somebody who is waiting. A read in the background
     /// either sees the visit before it starts, or is already there to be cancelled.
-    async fn visit(&self) -> Visit<'_> {
-        let visit = self.visits.start();
-        self.state.lock().await.schema_reads.give_way();
-        visit
+    async fn visit(&self, epoch: Epoch) -> Result<Visit, DbError> {
+        let mut state = self.state.lock().await;
+        state.check(epoch)?;
+        let visit = state.visits.start();
+        state.schema_reads.give_way();
+        Ok(visit)
     }
 
     pub async fn list_children(
@@ -201,17 +201,20 @@ impl Sessions {
         epoch: Epoch,
         parent: Option<&ObjectPath>,
     ) -> Result<Vec<MetadataNode>, DbError> {
-        let _visit = self.visit().await;
-        let session = self.explorer(epoch).await?;
-        let result = session.lock().await.list_children(parent).await;
-        match result {
-            Err(DbError::Connection(_)) => {
-                let session = self.reopen_explorer(epoch).await?;
-                let retried = session.lock().await.list_children(parent).await;
-                retried
+        let visit = self.visit(epoch).await?;
+        let work = async {
+            let session = self.explorer(epoch).await?;
+            let result = session.lock().await.list_children(parent).await;
+            match result {
+                Err(DbError::Connection(_)) => {
+                    let session = self.reopen_explorer(epoch).await?;
+                    let retried = session.lock().await.list_children(parent).await;
+                    retried
+                }
+                other => other,
             }
-            other => other,
-        }
+        };
+        visit.while_open(work).await
     }
 
     pub async fn table_details(
@@ -219,17 +222,20 @@ impl Sessions {
         epoch: Epoch,
         path: &ObjectPath,
     ) -> Result<TableDetails, DbError> {
-        let _visit = self.visit().await;
-        let session = self.explorer(epoch).await?;
-        let result = session.lock().await.table_details(path).await;
-        match result {
-            Err(DbError::Connection(_)) => {
-                let session = self.reopen_explorer(epoch).await?;
-                let retried = session.lock().await.table_details(path).await;
-                retried
+        let visit = self.visit(epoch).await?;
+        let work = async {
+            let session = self.explorer(epoch).await?;
+            let result = session.lock().await.table_details(path).await;
+            match result {
+                Err(DbError::Connection(_)) => {
+                    let session = self.reopen_explorer(epoch).await?;
+                    let retried = session.lock().await.table_details(path).await;
+                    retried
+                }
+                other => other,
             }
-            other => other,
-        }
+        };
+        visit.while_open(work).await
     }
 
     async fn explorer(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
@@ -263,6 +269,10 @@ impl Sessions {
         state.explorer = Some(Arc::clone(&session));
         Ok(session)
     }
+}
+
+fn connection_changed() -> DbError {
+    DbError::Connection("la conexión cambió mientras tanto; vuelve a intentarlo".to_string())
 }
 
 fn no_connection() -> DbError {
