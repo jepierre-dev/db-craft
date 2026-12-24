@@ -21,6 +21,7 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
         app.active_connection.is_some() && app.active_tab().is_some_and(|t| !t.is_running());
     let (mut action, typed) = take_input(app, ui);
     let completes = !app.dialog_open();
+    let engine = app.active_engine();
     if let Some(EditorAction::Edit(command)) = action {
         // Before drawing, so the change is already in this frame.
         app.run_editor_command(command);
@@ -145,7 +146,7 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                             output.galley_pos,
                             tab.cursor_line,
                             (!large)
-                                .then(|| tab.current_statement())
+                                .then(|| tab.current_statement(engine))
                                 .flatten()
                                 .filter(|r| r.len() < tab.sql.trim().len())
                                 .map(|r| char_range(&tab.sql, r)),

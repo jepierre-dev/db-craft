@@ -1,5 +1,5 @@
 use dbcraft_core::domain::schema::{ColumnType, LogicalType, SchemaModel};
-use dbcraft_core::services::sql_lexer::tokenize;
+use dbcraft_core::services::sql_lexer::tokenize_for;
 use dbcraft_core::EngineKind;
 
 use crate::edit::EditError;
@@ -70,7 +70,7 @@ pub fn canonical_type(engine: EngineKind, written: &str) -> String {
 
 pub(crate) fn column_type(model: &SchemaModel, written: &str) -> Result<ColumnType, EditError> {
     let native = canonical_type(model.engine, written);
-    check_fragment(&native, "El tipo")?;
+    check_fragment(&native, "El tipo", model.engine)?;
     if model.engine == EngineKind::Postgres {
         if native.is_empty() {
             return Err(EditError::refused("Falta el tipo de la columna."));
@@ -96,8 +96,8 @@ pub(crate) fn column_type(model: &SchemaModel, written: &str) -> Result<ColumnTy
 }
 
 /// Text that goes into the middle of a statement: it cannot end it and start another one.
-pub(crate) fn check_fragment(sql: &str, what: &str) -> Result<(), EditError> {
-    let tokens = tokenize(sql);
+pub(crate) fn check_fragment(sql: &str, what: &str, engine: EngineKind) -> Result<(), EditError> {
+    let tokens = tokenize_for(sql, engine);
     let mut depth = 0_i32;
     for token in &tokens {
         match token.text(sql) {
@@ -154,10 +154,22 @@ mod tests {
             "nextval('a_seq'::regclass)",
             "'it''s'",
         ] {
-            assert!(check_fragment(good, "x").is_ok(), "{good}");
+            assert!(
+                check_fragment(good, "x", EngineKind::Postgres).is_ok(),
+                "{good}"
+            );
+        }
+        for (hidden, engine) in [
+            ("0 -- \r); DROP TABLE a\n + 1", EngineKind::Postgres),
+            ("0 /* /* */ ); DROP TABLE a -- */\n + 1", EngineKind::Sqlite),
+        ] {
+            assert!(check_fragment(hidden, "x", engine).is_err(), "{hidden}");
         }
         for bad in ["0; DROP TABLE a", "1)", "(1", "0 -- x", "'abc", "0 /* "] {
-            assert!(check_fragment(bad, "x").is_err(), "{bad}");
+            assert!(
+                check_fragment(bad, "x", EngineKind::Postgres).is_err(),
+                "{bad}"
+            );
         }
     }
 }

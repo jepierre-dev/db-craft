@@ -7,9 +7,9 @@ use dbcraft_core::domain::schema::{
 };
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
-    escapes_read_only, leading_keywords, tokenize, CancelHandle, ColumnMeta, DatabaseSession,
-    DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage,
-    RowStoreBuilder, ServerInfo, TableDetails, TxState,
+    escapes_read_only, leading_keywords, tokenize_for, CancelHandle, ColumnMeta, DatabaseSession,
+    DbError, EngineKind, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet,
+    RowPage, RowStoreBuilder, ServerInfo, TableDetails, TxState,
 };
 use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
@@ -21,6 +21,7 @@ use crate::cursor::{self, can_use_cursor, ReadError, SharedCursor};
 use crate::driver::map_pg_err;
 use crate::introspection;
 use crate::migrator;
+use crate::preamble::{self, NotPrepared, Scope};
 use crate::route::Route;
 use crate::schema_reader;
 use crate::schema_version;
@@ -83,29 +84,85 @@ impl PostgresSession {
     }
 
     async fn run(&mut self, sql: &str, options: &QueryOptions) -> Result<Output, ReadError> {
-        // If this fails, nothing has run yet.
-        let stmt = self.client.prepare(sql).await?;
-        let failed = match saves_when_it_ends(self.tx_state, sql) {
+        let (scope, stmt) = self.prepare(sql).await;
+        let result = match stmt {
+            Ok(stmt) => self.run_prepared(&stmt, sql, options, scope).await,
+            Err(NotPrepared::Failed(err)) => Err(err),
+            Err(NotPrepared::Settings) => {
+                self.end_own(scope, false).await?;
+                return Err(preamble::restore_settings(&self.client).await);
+            }
+            Err(NotPrepared::NoTransaction) => {
+                Err(DbError::Internal("no hay ninguna transacción abierta".to_string()).into())
+            }
+        };
+        let ended = self.end_own(scope, result.is_ok()).await;
+        if result.is_ok() {
+            ended?;
+        }
+        match scope {
+            Scope::Own | Scope::OwnRead => result.map_err(preamble::explain_own),
+            _ => result,
+        }
+    }
+
+    /// Compiles `sql` in the transaction in which it has to run.
+    async fn prepare(&mut self, sql: &str) -> (Scope, Result<Statement, NotPrepared>) {
+        loop {
+            let scope = match self.read_only {
+                true => Scope::read_only(self.tx_state, sql),
+                false => Scope::Free,
+            };
+            let result = preamble::prepare(&self.client, scope, sql).await;
+            if matches!(result, Err(NotPrepared::NoTransaction)) && self.tx_state != TxState::Idle {
+                self.tx_state = TxState::Idle;
+                continue;
+            }
+            return (scope, result);
+        }
+    }
+
+    /// Ends the transaction that protected a statement, unless it is now one of the user.
+    async fn end_own(&self, scope: Scope, succeeded: bool) -> Result<(), tokio_postgres::Error> {
+        match (scope, succeeded) {
+            // What it leaves in the session, such as a `SET`, has to stay.
+            (Scope::Own, true) => self.client.batch_execute("COMMIT").await,
+            (Scope::Own | Scope::Opened, false) => self.client.batch_execute("ROLLBACK").await,
+            _ => Ok(()),
+        }
+    }
+
+    async fn run_prepared(
+        &self,
+        stmt: &Statement,
+        sql: &str,
+        options: &QueryOptions,
+        scope: Scope,
+    ) -> Result<Output, ReadError> {
+        // A read-only connection has nothing to save.
+        let failed = match !self.read_only && saves_when_it_ends(self.tx_state, sql) {
             true => ReadError::when_saving,
             false => ReadError::Server,
         };
         if stmt.columns().is_empty() {
-            let affected = self.client.execute(&stmt, &[]).await;
+            let affected = self.client.execute(stmt, &[]).await;
             return affected.map(Output::Affected).map_err(failed);
         }
         let page = if can_use_cursor(sql) {
-            let in_transaction = self.tx_state != TxState::Idle;
-            let slot = &self.cursor;
-            cursor::open(&self.client, slot, &stmt, sql, options, in_transaction).await?
+            let own = match self.tx_state {
+                TxState::Idle => Some(scope.begin_read()),
+                _ => None,
+            };
+            cursor::open(&self.client, &self.cursor, stmt, sql, options, own).await?
         } else {
-            let page = self.run_as_written(&stmt, options, failed).await;
-            match saves_when_it_ends(TxState::Idle, sql) {
+            let page = self.run_as_written(stmt, options, failed).await;
+            match !self.read_only && saves_when_it_ends(TxState::Idle, sql) {
                 true => page.map_err(ReadError::after_a_done_write)?,
                 false => page?,
             }
         };
         Ok(Output::Rows {
-            columns: column_metadata(&stmt),
+            columns: column_metadata(stmt),
             page,
         })
     }
@@ -166,7 +223,7 @@ impl PostgresSession {
         let err = match err {
             ReadError::Server(err) => map_pg_err(err),
             ReadError::Unconfirmed(err) => DbError::Unconfirmed(map_pg_err(err).to_string()),
-            ReadError::Local(err) => err,
+            ReadError::Local(err) | ReadError::NotRun(err) => err,
         };
         if matches!(err, DbError::Connection(_) | DbError::Unconfirmed(_)) {
             self.tx_state = TxState::Idle;
@@ -219,7 +276,7 @@ fn column_metadata(stmt: &Statement) -> Vec<ColumnMeta> {
 
 /// Whether `sql` asks to save the transaction and close it, even if it is rejected.
 fn ends_transaction(sql: &str) -> bool {
-    let words = leading_keywords(sql);
+    let words = leading_keywords(sql, EngineKind::Postgres);
     let first = words.first().map(String::as_str);
     matches!(first, Some("COMMIT" | "END" | "PREPARE"))
 }
@@ -233,7 +290,7 @@ fn next_tx_state(current: TxState, sql: &str, succeeded: bool) -> TxState {
             _ => TxState::FailedTransaction,
         };
     }
-    let words = leading_keywords(sql);
+    let words = leading_keywords(sql, EngineKind::Postgres);
     let has = |w: &str| words.iter().any(|x| x == w);
     let chains = has("CHAIN") && !has("NO");
     match words.first().map(String::as_str) {
@@ -248,7 +305,7 @@ fn next_tx_state(current: TxState, sql: &str, succeeded: bool) -> TxState {
 
 /// Whether what `sql` does, or the transaction it ends, is saved as soon as it finishes.
 fn saves_when_it_ends(current: TxState, sql: &str) -> bool {
-    let words = leading_keywords(sql);
+    let words = leading_keywords(sql, EngineKind::Postgres);
     let second = words.get(1).map(String::as_str);
     match (current, words.first().map(String::as_str)) {
         (TxState::Idle, Some("COMMIT" | "END" | "ROLLBACK" | "ABORT")) => {
@@ -262,7 +319,7 @@ fn saves_when_it_ends(current: TxState, sql: &str) -> bool {
             ),
         ) => false,
         // With `ANALYZE` it runs what it explains, unless told otherwise.
-        (TxState::Idle, Some("EXPLAIN")) => tokenize(sql)
+        (TxState::Idle, Some("EXPLAIN")) => tokenize_for(sql, EngineKind::Postgres)
             .iter()
             .any(|t| t.is_word(sql, "ANALYZE") || t.is_word(sql, "ANALYSE")),
         (TxState::Idle, _) => true,
@@ -351,6 +408,9 @@ impl DatabaseSession for PostgresSession {
         let start = Instant::now();
         let result = self.run(sql, &options).await;
         let elapsed_ms = start.elapsed().as_millis();
+        if let Err(ReadError::NotRun(err)) = result {
+            return Err(err);
+        }
         let accepted = !matches!(
             result,
             Err(ReadError::Server(_) | ReadError::Unconfirmed(_))
@@ -358,7 +418,10 @@ impl DatabaseSession for PostgresSession {
         // The answer of the server says `ROLLBACK`, but `tokio-postgres` does not hand it over.
         let undone =
             result.is_ok() && self.tx_state == TxState::FailedTransaction && ends_transaction(sql);
-        self.tx_state = next_tx_state(self.tx_state, sql, accepted);
+        // A transaction of its own ends with the statement, whatever it says.
+        if !self.read_only || Scope::read_only(self.tx_state, sql).is_of_the_user() {
+            self.tx_state = next_tx_state(self.tx_state, sql, accepted);
+        }
         if !accepted && self.tx_state != TxState::Idle && ends_transaction(sql) {
             self.tx_state = self.state_after_rejecting_the_end().await;
         }

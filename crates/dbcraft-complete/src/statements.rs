@@ -1,10 +1,13 @@
 use dbcraft_core::services::sql_lexer::{tokens, Token};
+use dbcraft_core::EngineKind;
 
 /// Where the statements of a text end, so that the next version of that text does not have to be
 /// read again from the start. Keep one for each text that is being written, and nothing else is
 /// needed: it finds out by itself what is still true.
 #[derive(Debug, Default)]
 pub struct Statements {
+    /// The one they were read for: where a statement ends depends on it.
+    engine: Option<EngineKind>,
     /// The text up to the last known end.
     text: String,
     /// Position after each `;`.
@@ -14,13 +17,21 @@ pub struct Statements {
 impl Statements {
     /// The tokens of the statement around `cursor`, and where the previous one ends. It does not
     /// read further than it needs.
-    pub(crate) fn around(&mut self, sql: &str, cursor: usize) -> (Vec<Token>, usize) {
+    pub(crate) fn around(
+        &mut self,
+        sql: &str,
+        cursor: usize,
+        engine: EngineKind,
+    ) -> (Vec<Token>, usize) {
+        if self.engine.replace(engine) != Some(engine) {
+            self.forget_from(0);
+        }
         self.forget_from(common_length(&self.text, sql));
         let known = self.ends.partition_point(|&end| end <= cursor);
         let mut before = known.checked_sub(1).map_or(0, |i| self.ends[i]);
         let is_last = known == self.ends.len();
         let mut found = Vec::new();
-        for token in tokens(&sql[before..]) {
+        for token in tokens(&sql[before..], engine) {
             let token = Token {
                 start: token.start + before,
                 end: token.end + before,
@@ -80,22 +91,53 @@ mod tests {
     fn only_what_is_still_true_is_remembered() {
         let mut known = Statements::default();
         let sql = "a; b; c d; e";
-        assert_eq!(texts(sql, &known.around(sql, 7).0), "c d");
+        assert_eq!(
+            texts(sql, &known.around(sql, 7, EngineKind::Postgres).0),
+            "c d"
+        );
         assert_eq!(known.ends, [2, 5]);
         // Going back does not forget what comes later.
-        assert_eq!(texts(sql, &known.around(sql, 1).0), "a");
+        assert_eq!(
+            texts(sql, &known.around(sql, 1, EngineKind::Postgres).0),
+            "a"
+        );
         assert_eq!(known.ends, [2, 5]);
-        assert_eq!(texts(sql, &known.around(sql, sql.len()).0), "e");
+        assert_eq!(
+            texts(sql, &known.around(sql, sql.len(), EngineKind::Postgres).0),
+            "e"
+        );
         assert_eq!(known.ends, [2, 5, 10]);
 
         let sql = "a; 'b; c d; e";
-        assert_eq!(texts(sql, &known.around(sql, sql.len()).0), "'b; c d; e");
+        assert_eq!(
+            texts(sql, &known.around(sql, sql.len(), EngineKind::Postgres).0),
+            "'b; c d; e"
+        );
         assert_eq!(
             (known.ends.as_slice(), known.text.as_str()),
             ([2].as_slice(), "a;")
         );
         let sql = "";
-        assert_eq!(known.around(sql, 0), (Vec::new(), 0));
+        assert_eq!(known.around(sql, 0, EngineKind::Postgres), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn another_engine_reads_the_text_again() {
+        let mut known = Statements::default();
+        let sql = "a -- x\r; b";
+        let end = sql.len();
+        assert_eq!(
+            texts(sql, &known.around(sql, end, EngineKind::Postgres).0),
+            "b"
+        );
+        assert_eq!(
+            texts(sql, &known.around(sql, end, EngineKind::Sqlite).0),
+            "a"
+        );
+        assert_eq!(
+            texts(sql, &known.around(sql, end, EngineKind::Postgres).0),
+            "b"
+        );
     }
 
     #[test]

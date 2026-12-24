@@ -1,4 +1,5 @@
-use crate::services::sql_lexer::tokenize;
+use crate::domain::EngineKind;
+use crate::services::sql_lexer::tokenize_for;
 
 /// A single SQL statement extracted from a multi-statement script, with byte offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,12 +11,12 @@ pub struct SqlStatement<'a> {
 
 /// Splits a SQL script into individual non-empty statements. Semicolons inside strings,
 /// quoted identifiers, comments and dollar-quoted bodies never split a statement.
-pub fn split_statements(input: &str) -> Vec<SqlStatement<'_>> {
+pub fn split_statements(input: &str, engine: EngineKind) -> Vec<SqlStatement<'_>> {
     let mut statements = Vec::new();
     let mut stmt_start = 0;
     let mut has_code = false;
 
-    for token in tokenize(input) {
+    for token in tokenize_for(input, engine) {
         if token.is_symbol(input, ";") {
             if has_code {
                 statements.push(trimmed_statement(input, stmt_start, token.start));
@@ -33,8 +34,12 @@ pub fn split_statements(input: &str) -> Vec<SqlStatement<'_>> {
 }
 
 /// Returns the SQL statement containing `cursor_byte_offset` (or the nearest preceding statement).
-pub fn statement_at_offset(input: &str, cursor_byte_offset: usize) -> Option<SqlStatement<'_>> {
-    let stmts = split_statements(input);
+pub fn statement_at_offset(
+    input: &str,
+    cursor_byte_offset: usize,
+    engine: EngineKind,
+) -> Option<SqlStatement<'_>> {
+    let stmts = split_statements(input, engine);
     if stmts.is_empty() {
         return None;
     }
@@ -73,7 +78,7 @@ mod tests {
     #[test]
     fn splits_basic_statements_and_ignores_trailing_comments() {
         let sql = "SELECT 1; SELECT 2; -- trailing comment";
-        let stmts = split_statements(sql);
+        let stmts = split_statements(sql, EngineKind::Postgres);
         assert_eq!(stmts.len(), 2);
         assert_eq!(stmts[0].sql, "SELECT 1");
         assert_eq!(stmts[1].sql, "SELECT 2");
@@ -87,10 +92,29 @@ mod tests {
             /* block; /* nested; */ comment */
             SELECT 42;
         "#;
-        let stmts = split_statements(sql);
+        let stmts = split_statements(sql, EngineKind::Postgres);
         assert_eq!(stmts.len(), 2);
         assert!(stmts[0].sql.contains("'hello; world'"));
         assert!(stmts[1].sql.ends_with("SELECT 42"));
+    }
+
+    #[test]
+    fn splits_where_the_engine_that_runs_it_does() {
+        use EngineKind::{Postgres, Sqlite};
+        let texts = |sql, engine| -> Vec<String> {
+            let found = split_statements(sql, engine);
+            found.iter().map(|s| s.sql.to_string()).collect()
+        };
+        let sql = "SELECT 1 -- a\r; DROP TABLE t";
+        assert_eq!(texts(sql, Postgres), ["SELECT 1 -- a", "DROP TABLE t"]);
+        assert_eq!(texts(sql, Sqlite), [sql]);
+        let sql = "SELECT 1 /* /* */; DROP TABLE t -- */";
+        assert_eq!(
+            texts(sql, Sqlite),
+            ["SELECT 1 /* /* */", "DROP TABLE t -- */"]
+        );
+        assert_eq!(texts(sql, Postgres), [sql]);
+        assert_eq!(texts("-- a\rDROP TABLE t", Postgres).len(), 1);
     }
 
     #[test]
@@ -104,7 +128,7 @@ mod tests {
             $fn$ LANGUAGE plpgsql;
             SELECT foo();
         "#;
-        let stmts = split_statements(sql);
+        let stmts = split_statements(sql, EngineKind::Postgres);
         assert_eq!(stmts.len(), 2);
         assert!(stmts[0].sql.starts_with("CREATE FUNCTION"));
         assert_eq!(stmts[1].sql, "SELECT foo()");
@@ -114,7 +138,7 @@ mod tests {
     fn finds_statement_at_cursor_offset() {
         let sql = "SELECT 1;\nSELECT 2;\nSELECT 3;";
         let second_pos = sql.find("SELECT 2").unwrap() + 3;
-        let stmt = statement_at_offset(sql, second_pos).unwrap();
+        let stmt = statement_at_offset(sql, second_pos, EngineKind::Postgres).unwrap();
         assert_eq!(stmt.sql, "SELECT 2");
     }
 
@@ -123,7 +147,9 @@ mod tests {
         let sql = "SELECT * FROM users;\n\nDELETE FROM users;";
         for offset in 0..=sql.find(';').unwrap() + 1 {
             assert_eq!(
-                statement_at_offset(sql, offset).unwrap().sql,
+                statement_at_offset(sql, offset, EngineKind::Postgres)
+                    .unwrap()
+                    .sql,
                 "SELECT * FROM users"
             );
         }
@@ -132,6 +158,6 @@ mod tests {
     #[test]
     fn escape_string_with_semicolon_is_not_split() {
         let sql = r"SELECT E'it\'s; DELETE FROM users; --';";
-        assert_eq!(split_statements(sql).len(), 1);
+        assert_eq!(split_statements(sql, EngineKind::Postgres).len(), 1);
     }
 }

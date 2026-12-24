@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dbcraft_core::{
-    tokenize, CellRef, ColumnMeta, DbError, ExecutionOutcome, OpenRead, QueryOptions, ResultSet,
-    RowPage, RowSpace, RowStoreBuilder, TokenKind,
+    tokenize_for, CellRef, ColumnMeta, DbError, EngineKind, ExecutionOutcome, OpenRead,
+    QueryOptions, ResultSet, RowPage, RowSpace, RowStoreBuilder, TokenKind,
 };
 use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator;
 use rusqlite::{types::ValueRef, Connection, Row, Rows, Statement};
@@ -336,11 +336,11 @@ fn depends_on_the_moment(sql: &str) -> bool {
         "last_insert_rowid",
     ];
     const KEYWORDS: &[&str] = &["CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP"];
-    let tokens = tokenize(sql);
+    let tokens = tokenize_for(sql, EngineKind::Sqlite);
     tokens.iter().enumerate().any(|(idx, token)| {
         let called = tokens.get(idx + 1).is_some_and(|t| t.is_symbol(sql, "("));
         // SQLite also accepts a quoted function name.
-        let name = token.text(sql).trim_matches('"');
+        let name = token.text(sql).trim_matches(['"', '`', '[', ']']);
         token.kind != TokenKind::StringLiteral
             && (KEYWORDS.iter().any(|k| token.is_word(sql, k))
                 || called && CALLS.iter().any(|c| name.eq_ignore_ascii_case(c)))

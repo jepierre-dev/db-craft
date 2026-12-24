@@ -15,6 +15,8 @@ DB Craft es un cliente de bases de datos open-source escrito **100% en Rust** di
 - **Consolas cifradas**: el texto y el título de las consolas se guardan cifrados (`consoles.rs`, `console_cipher.rs`), con la clave solo en `SecretStore`. Si falta la clave, solo se crea otra cuando el usuario descarta las consolas ilegibles; nunca si el llavero falla, ni se sobrescriben filas cifradas. Ni la clave ni el SQL aparecen en logs o errores. Los valores de los parámetros `:nombre` solo viven en memoria: la consola guarda el nombre.
 - **Restaurar no ejecuta**: al abrir la app, ninguna consola conecta ni ejecuta SQL.
 - **Migraciones autorizadas**: todo driver consulta `MigrationGuard` antes de tocar la sesión y otra vez antes del `COMMIT`, y ejecuta el SQL del plan sin modificarlo. `read_schema` y `apply_migration` son obligatorios en toda implementación de `DatabaseSession`. Para mostrar cambios antes de aplicarlos, la interfaz usa el plan de `Migration`, no `diff()`.
+- **El SQL se lee como lo lee su motor**: PostgreSQL y SQLite no terminan igual comentarios, textos ni nombres. Lo que se va a ejecutar se lee con `tokenize_for(sql, engine)`; `tokenize` a secas es solo para texto que no se ejecuta. `tests/lexer.rs` y `tests/lexer_live.rs` lo comparan con el motor real.
+- **Solo lectura la impone el motor**: en PostgreSQL, toda sentencia de una conexión de solo lectura corre en una transacción `READ ONLY` que ya ha hecho una consulta (`preamble.rs`), y ahí el servidor no deja volver a escribir. Nunca depende de haber entendido el texto. `tests/read_only_live.rs` prueba cada salida; en SQLite, `tests/read_only.rs`.
 - **Una huella SSH se acepta mirándola**: Enter nunca acepta una huella, y una clave cambiada no ofrece continuar. DB Craft nunca escribe en `known_hosts`. Reglas completas en [docs/SSH.md](./docs/SSH.md).
 - **Nunca directo si hay túnel**: una conexión con SSH falla si el túnel no se puede abrir. Tras un corte no se repite ninguna sentencia.
 - **El destino incluye el servidor SSH**: para comparar destinos se usa `ConnectionConfig::same_destination`, nunca solo host y puerto.
@@ -68,6 +70,7 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 - `tls.rs` (solo PostgreSQL) — Cifrado con `rustls`. Conectar y cancelar usan el mismo conector; nunca `NoTls`.
 - `route.rs`, `tunnel_stream.rs` (solo PostgreSQL) — Toda la diferencia entre conectar directo y por un túnel.
 - `session.rs` — Implementación de `DatabaseSession` y `CancelHandle` (ejecución y estado de transacción).
+- `preamble.rs` (solo PostgreSQL) — Lo que se envía antes de cada sentencia: ajustes conocidos y transacción de solo lectura.
 - `cursor.rs` (PostgreSQL) y `reader.rs` (SQLite) — Lectura de resultados por páginas.
 - `introspection.rs` — Consultas *lazy* de metadatos (`list_children`, `table_details`).
 - `schema_reader.rs` — Lectura del esquema completo (`read_schema`).

@@ -18,7 +18,7 @@ impl DbCraftApp {
         let Some(tab) = self.active_tab() else {
             return;
         };
-        let (id, statements) = (tab.id, tab.statements_to_run(scope));
+        let (id, statements) = (tab.id, tab.statements_to_run(scope, self.active_engine()));
         if statements.is_empty() {
             self.messages
                 .notify(Level::Info, "No hay ninguna sentencia SQL que ejecutar.");
@@ -36,7 +36,10 @@ impl DbCraftApp {
             return;
         };
         let id = tab.id;
-        if let Some(sql) = tab.statements_to_run(RunScope::Current).first() {
+        if let Some(sql) = tab
+            .statements_to_run(RunScope::Current, self.active_engine())
+            .first()
+        {
             self.run_with_parameters(id, vec![build_explain_sql(engine, sql)]);
         }
     }
@@ -93,9 +96,10 @@ impl DbCraftApp {
         if tab.is_running() {
             return;
         }
+        let engine = self.active_engine();
         let risky: Vec<(&String, &'static str)> = statements
             .iter()
-            .filter_map(|sql| assess_risk(sql).map(|risk| (sql, risk.description())))
+            .filter_map(|sql| assess_risk(sql, engine).map(|risk| (sql, risk.description())))
             .collect();
         let mut reasons: Vec<String> = Vec::new();
         for (_, reason) in &risky {

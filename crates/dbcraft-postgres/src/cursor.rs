@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{tokenize, OpenRead, QueryOptions, RowPage, RowSpace, RowStoreBuilder};
+use dbcraft_core::{
+    tokenize_for, EngineKind, OpenRead, QueryOptions, RowPage, RowSpace, RowStoreBuilder,
+};
 use futures_util::future::join;
 use futures_util::{pin_mut, StreamExt};
 use tokio::sync::Mutex;
@@ -70,6 +72,8 @@ pub(crate) enum ReadError {
     /// The same, but what it was doing may be saved.
     Unconfirmed(tokio_postgres::Error),
     Local(dbcraft_core::DbError),
+    /// It was refused without leaving any trace, not even in the transaction of the user.
+    NotRun(dbcraft_core::DbError),
 }
 
 impl ReadError {
@@ -104,7 +108,7 @@ impl From<dbcraft_core::DbError> for ReadError {
 /// Queries that only return rows and that `DECLARE CURSOR` accepts. Anything else, such as
 /// `INSERT ... RETURNING`, `CALL` or a `WITH` that writes, must run exactly as written.
 pub(crate) fn can_use_cursor(sql: &str) -> bool {
-    let tokens = tokenize(sql);
+    let tokens = tokenize_for(sql, EngineKind::Postgres);
     let first = tokens.iter().find(|t| !t.is_symbol(sql, "("));
     let starts = |word: &str| first.is_some_and(|t| t.is_word(sql, word));
     if starts("WITH") {
@@ -117,23 +121,24 @@ pub(crate) fn can_use_cursor(sql: &str) -> bool {
 }
 
 /// Runs a query and returns its first page, leaving the cursor in `slot` if there is more.
+/// `own` opens a transaction for it; without it, it runs in the one of the user.
 pub(crate) async fn open(
     client: &Arc<Client>,
     slot: &SharedCursor,
     stmt: &Statement,
     sql: &str,
     options: &QueryOptions,
-    in_transaction: bool,
+    own: Option<&str>,
 ) -> Result<RowPage, ReadError> {
-    if in_transaction {
+    let Some(begin) = own else {
         let result = open_in_user_transaction(client, slot, stmt, sql, options).await;
         if matches!(result, Err(ReadError::Local(_))) {
             // The server did nothing wrong, so the transaction of the user must survive.
             client.batch_execute(UNDO_READ).await?;
         }
         return result;
-    }
-    let result = open_in_own_transaction(client, slot, stmt, sql, options).await;
+    };
+    let result = open_in_own_transaction(client, slot, stmt, sql, options, begin).await;
     if result.is_err() {
         let _ = client.batch_execute("ROLLBACK").await;
     }
@@ -146,9 +151,10 @@ async fn open_in_own_transaction(
     stmt: &Statement,
     sql: &str,
     options: &QueryOptions,
+    begin: &str,
 ) -> Result<RowPage, ReadError> {
     let started = Instant::now();
-    let name = declare(client, "BEGIN", sql).await?;
+    let name = declare(client, begin, sql).await?;
     let limit = options.max_rows.max(1);
     let (page, pending, wrote) = fetch(
         client,

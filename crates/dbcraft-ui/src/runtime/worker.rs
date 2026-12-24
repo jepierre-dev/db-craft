@@ -2,8 +2,8 @@ use std::sync::{mpsc as std_mpsc, Arc};
 
 use dbcraft_core::domain::schema::SchemaModel;
 use dbcraft_core::{
-    apply_row_edits, leading_keywords, ConnectionConfig, DbError, DriverRegistry, ExecutionOutcome,
-    ObjectPath, QueryOptions, RowPool, RowSpace, TxState,
+    apply_row_edits, leading_keywords, ConnectionConfig, DbError, DriverRegistry, EngineKind,
+    ExecutionOutcome, ObjectPath, QueryOptions, RowPool, RowSpace, TxState,
 };
 use tokio::sync::mpsc as tokio_mpsc;
 use uuid::Uuid;
@@ -438,9 +438,11 @@ async fn execute(
     }
 }
 
-/// Ending a transaction takes back what it had set.
+/// Only PostgreSQL has one. Ending a transaction takes back what it had set.
 fn may_change_search_path(sql: &str) -> bool {
-    let first = leading_keywords(sql).into_iter().next();
+    let first = leading_keywords(sql, EngineKind::Postgres)
+        .into_iter()
+        .next();
     matches!(
         first.as_deref(),
         Some("SET" | "RESET" | "DISCARD" | "ROLLBACK" | "ABORT" | "COMMIT" | "END")

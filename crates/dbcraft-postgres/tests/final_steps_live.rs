@@ -83,15 +83,16 @@ impl Pooler {
     }
 }
 
-/// Types of the messages that a client sends at once.
-fn kinds(mut messages: &[u8]) -> Vec<u8> {
-    let mut kinds = Vec::new();
+/// The messages that a client sends at once, each one with its type.
+fn split(mut messages: &[u8]) -> Vec<(u8, &[u8])> {
+    let mut found = Vec::new();
     while let [kind, a, b, c, d, ..] = *messages {
-        kinds.push(kind);
         let end = 1 + u32::from_be_bytes([a, b, c, d]) as usize;
-        messages = messages.get(end..).unwrap_or_default();
+        let (message, rest) = messages.split_at_checked(end).unwrap_or((messages, &[]));
+        found.push((kind, message));
+        messages = rest;
     }
-    kinds
+    found
 }
 
 async fn relay(mut near: TcpStream, mut far: TcpStream, chosen: Chosen) -> Option<()> {
@@ -101,21 +102,24 @@ async fn relay(mut near: TcpStream, mut far: TcpStream, chosen: Chosen) -> Optio
         tokio::select! {
             n = near.read(&mut asked) => {
                 let asked = &asked[..n.ok().filter(|n| *n > 0)?];
-                let is_last = {
+                let messages = split(asked);
+                // Only the message that has it counts: others can travel with it.
+                let last = {
                     let mut chosen = chosen.lock().unwrap();
-                    let is_next = chosen.first().is_some_and(|text| {
-                        asked.windows(text.len()).any(|w| w == text.as_bytes())
+                    let next = chosen.first().and_then(|text| {
+                        let has = |m: &[u8]| m.windows(text.len()).any(|w| w == text.as_bytes());
+                        messages.iter().find(|(_, message)| has(message))
                     });
-                    if is_next {
+                    if next.is_some() {
                         chosen.remove(0);
                     }
-                    is_next && chosen.is_empty()
+                    next.filter(|_| chosen.is_empty()).map(|(kind, _)| *kind)
                 };
                 far.write_all(asked).await.ok()?;
-                let kinds = kinds(asked);
                 // It goes in a simple query, or is first parsed and later executed.
-                prepared |= is_last && kinds.contains(&b'P');
-                if (is_last && kinds.contains(&b'Q')) || (prepared && kinds.contains(&b'E')) {
+                prepared |= last == Some(b'P');
+                let executes = messages.iter().any(|(kind, _)| *kind == b'E');
+                if last == Some(b'Q') || (prepared && executes) {
                     loop {
                         let n = far.read(&mut answered).await.ok().filter(|n| *n > 0)?;
                         // Ready for the next one: it has finished.

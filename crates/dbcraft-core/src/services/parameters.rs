@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::domain::{DbValue, EngineKind};
-use crate::services::sql_lexer::{tokenize, Token, TokenKind};
+use crate::services::sql_lexer::{tokenize_for, Token, TokenKind};
 use crate::services::sql_literal::{is_plain_number, sql_literal};
 
 /// A `:name` placeholder found in the SQL. `range` covers the colon and the name.
@@ -27,8 +27,8 @@ enum Enclosure {
 
 /// Finds the `:name` placeholders, in order and with repetitions. Casts (`::text`), array slices
 /// and anything inside strings, comments, quoted identifiers or dollar quoting are not one.
-pub fn find_parameters(sql: &str) -> Vec<SqlParameter<'_>> {
-    let tokens = tokenize(sql);
+pub fn find_parameters(sql: &str, engine: EngineKind) -> Vec<SqlParameter<'_>> {
+    let tokens = tokenize_for(sql, engine);
     let mut found = Vec::new();
     let mut enclosing: Vec<Enclosure> = Vec::new();
 
@@ -88,10 +88,13 @@ pub fn find_parameters(sql: &str) -> Vec<SqlParameter<'_>> {
 }
 
 /// Name of every parameter once, in order of appearance.
-pub fn parameter_names<'a>(statements: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+pub fn parameter_names<'a>(
+    statements: impl IntoIterator<Item = &'a str>,
+    engine: EngineKind,
+) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for sql in statements {
-        for parameter in find_parameters(sql) {
+        for parameter in find_parameters(sql, engine) {
             if !names.iter().any(|n| n == parameter.name) {
                 names.push(parameter.name.to_string());
             }
@@ -145,7 +148,7 @@ pub fn substitute_parameters(
 ) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut copied = 0;
-    for SqlParameter { name, range } in find_parameters(sql) {
+    for SqlParameter { name, range } in find_parameters(sql, engine) {
         let Some(value) = values.get(name) else {
             continue;
         };
@@ -192,7 +195,10 @@ mod tests {
     use EngineKind::{Postgres, Sqlite};
 
     fn names(sql: &str) -> Vec<&str> {
-        find_parameters(sql).iter().map(|p| p.name).collect()
+        find_parameters(sql, Postgres)
+            .iter()
+            .map(|p| p.name)
+            .collect()
     }
 
     fn replace(sql: &str, value: ParameterValue) -> String {
@@ -236,7 +242,10 @@ mod tests {
 
     #[test]
     fn names_are_asked_once_across_statements() {
-        assert_eq!(parameter_names([":b + :a", ":a :A"]), ["b", "a", "A"]);
+        assert_eq!(
+            parameter_names([":b + :a", ":a :A"], Postgres),
+            ["b", "a", "A"]
+        );
     }
 
     #[test]
