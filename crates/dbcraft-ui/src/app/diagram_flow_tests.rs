@@ -305,7 +305,8 @@ fn leaving_with_a_diagram_reading_asks_once_and_only_about_the_console() {
     h.app.request_disconnect();
     assert!(h.app.confirmation.is_none());
     h.wait_for("desconectar", |app| app.active_connection.is_none());
-    assert!(h.app.diagram.is_none());
+    // An empty database can be read before it disconnects: a finished diagram stays.
+    assert!(!reading(&h.app));
 
     connect(&mut h, ConnectionConfig::sqlite_memory("uno"));
     run(&mut h, "BEGIN");
