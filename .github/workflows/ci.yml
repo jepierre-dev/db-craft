@@ -67,3 +67,60 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked --workspace
+
+  postgres:
+    name: PostgreSQL (live)
+    runs-on: ubuntu-latest
+    services:
+      # The server without TLS. The tests also need one with TLS, started below: a service cannot
+      # be given a certificate because it starts before the repository is checked out.
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_USER: dbcraft
+          POSTGRES_PASSWORD: dbcraft_test
+          POSTGRES_DB: dbcraft
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U dbcraft"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Linux UI & keyring dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-3-dev libxkbcommon-dev libdbus-1-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Start PostgreSQL with TLS
+        run: |
+          address=$(hostname -I | cut -d' ' -f1)
+          .github/scripts/start-tls-postgres.sh "$address" 5433 "$RUNNER_TEMP/ca.pem"
+          echo "DBCRAFT_TEST_PG_TLS_URL=postgres://dbcraft:dbcraft_test@$address:5433/dbcraft" >> "$GITHUB_ENV"
+          echo "DBCRAFT_TEST_PG_TLS_CA=$RUNNER_TEMP/ca.pem" >> "$GITHUB_ENV"
+      - name: Run the ignored tests against both servers
+        env:
+          DBCRAFT_TEST_PG_URL: postgres://dbcraft:dbcraft_test@127.0.0.1:5432/dbcraft?sslmode=disable
+        run: cargo test --locked -p dbcraft-postgres --tests -- --ignored
+      # After the others and not at the same time: those create and drop thousands of tables.
+      - name: Run the tests of the interface against PostgreSQL
+        env:
+          DBCRAFT_TEST_PG_URL: postgres://dbcraft:dbcraft_test@127.0.0.1:5432/dbcraft?sslmode=disable
+        run: cargo test --locked -p dbcraft-ui postgres_ -- --ignored --test-threads=1
+
+  dependencies:
+    name: Licenses & Advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5

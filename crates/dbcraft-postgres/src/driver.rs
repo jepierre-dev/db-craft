@@ -2,6 +2,7 @@ use std::error::Error as _;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
     split_url_param, ConnectionConfig, ConnectionMode, DatabaseDriver, DatabaseSession, DbError,
     EngineCapabilities, EngineKind, ServerInfo,
@@ -214,6 +215,7 @@ impl DatabaseDriver for PostgresDriver {
             conn_task,
             server_info,
             config.read_only,
+            MigrationGuard::open(config),
             tls,
         )))
     }

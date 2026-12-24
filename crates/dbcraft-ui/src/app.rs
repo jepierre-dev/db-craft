@@ -1,19 +1,46 @@
 mod connections;
+#[cfg(test)]
+mod console_results_tests;
+mod consoles;
+#[cfg(test)]
+mod diagram_flow_tests;
+mod diagrams;
+mod discard;
+pub(crate) mod editing;
 mod events;
+mod files;
+mod held_input;
+#[cfg(test)]
+mod held_input_tests;
+#[cfg(test)]
+mod parameter_keys_tests;
+mod parameters;
 mod queries;
+pub(crate) mod results;
+mod saved_connections;
 mod shortcuts;
 mod tabs;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod two_windows_tests;
+pub(crate) mod undo_memory;
 mod window;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use dbcraft_core::{ConnectionConfig, DriverRegistry, EngineKind, MetadataNode, ObjectPath};
-use dbcraft_core::{ServerInfo, TableDetails};
-use dbcraft_storage::{AppStore, QueryHistoryEntry, StorageError};
+use dbcraft_core::{RowPool, ServerInfo, TableDetails};
+use dbcraft_storage::{AppStore, ConnectionVersion, QueryHistoryEntry, SavedConsole, StorageError};
+use uuid::Uuid;
 
+use crate::app::consoles::Autosave;
+use crate::app::held_input::HeldInput;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::{
-    BottomTab, Confirmation, ConnectionForm, Level, MessageLog, QueryTab, DEFAULT_SQL,
+    BottomTab, Confirmation, ConnectionForm, DiagramState, DiscardPrompt, FindBar, Level,
+    MessageLog, ParameterEntry, ParameterPrompt, QueryTab, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -26,10 +53,13 @@ pub struct ActiveConnection {
 }
 
 pub struct DbCraftApp {
+    pub(crate) ctx: egui::Context,
     pub(crate) registry: DriverRegistry,
     pub(crate) worker: BackendWorker,
     pub(crate) store: Option<AppStore>,
     pub(crate) saved_connections: Vec<ConnectionConfig>,
+    /// What this window has read of each connection. Another one may have changed it since.
+    versions: HashMap<Uuid, ConnectionVersion>,
     pub(crate) active_connection: Option<ActiveConnection>,
     pub(crate) connecting: Option<String>,
     pub(crate) failed_connection: Option<(ConnectionConfig, String)>,
@@ -47,6 +77,11 @@ pub struct DbCraftApp {
     pub(crate) reveal_active_tab: bool,
     /// Gives the keyboard to the active editor on the next frame.
     pub(crate) focus_editor: bool,
+    /// Scrolls the active editor to its cursor on the next frame.
+    pub(crate) reveal_cursor: bool,
+    pub(crate) find: FindBar,
+    pub(crate) closed_tabs: Vec<SavedConsole>,
+    autosave: Autosave,
     pub(crate) next_tab_number: usize,
     pub(crate) next_run_id: u64,
     pub(crate) max_rows: usize,
@@ -62,18 +97,30 @@ pub struct DbCraftApp {
     pub(crate) loading_structure: bool,
     pub(crate) structure_error: Option<String>,
 
+    // Entity-relationship diagram, in front of the consoles while it is visible
+    pub(crate) diagram: Option<DiagramState>,
+
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
     pub(crate) confirmation: Option<Confirmation>,
+    pub(crate) discard_prompt: Option<DiscardPrompt>,
+    pub(crate) parameter_prompt: Option<ParameterPrompt>,
+    /// Last value given to each parameter. Never written to disk.
+    pub(crate) parameter_memory: HashMap<String, ParameterEntry>,
     pub(crate) command_palette_open: bool,
     pub(crate) command_palette_query: String,
     pub(crate) command_palette_selected: usize,
     pub(crate) close_confirmed: bool,
+    held_input: HeldInput,
 
     // Appearance & layout, remembered between sessions
     pub(crate) theme_mode: ThemeMode,
     pub(crate) explorer_open: bool,
     pub(crate) editor_ratio: f32,
+}
+
+fn demo() -> ConnectionConfig {
+    ConnectionConfig::sqlite_memory("SQLite Demo (:memory:)")
 }
 
 impl DbCraftApp {
@@ -83,6 +130,7 @@ impl DbCraftApp {
         cc: &eframe::CreationContext<'_>,
         registry: DriverRegistry,
         store: Result<AppStore, StorageError>,
+        pool: Arc<RowPool>,
     ) -> Self {
         theme::fonts::install_fonts(&cc.egui_ctx);
         let mut messages = MessageLog::default();
@@ -102,30 +150,36 @@ impl DbCraftApp {
                     Level::Warning,
                     format!(
                         "No se pudo abrir el almacenamiento local ({err}). \
-                         Las conexiones y el historial no se guardarán en esta sesión."
+                         Las conexiones, las consolas y el historial no se guardarán en \
+                         esta sesión."
                     ),
                 );
                 None
             }
         };
 
-        let mut saved_connections = match store.as_ref().map(AppStore::list_connections) {
-            Some(Ok(connections)) => connections,
-            Some(Err(err)) => {
-                messages.notify(
-                    Level::Error,
-                    format!("No se pudieron leer las conexiones guardadas: {err}"),
-                );
-                Vec::new()
+        if let Some(store) = &store {
+            if matches!(store.list_connections(), Ok(saved) if saved.is_empty()) {
+                let _ = store.save_connection(&demo());
             }
-            None => Vec::new(),
-        };
+        }
+        let (mut saved_connections, versions) =
+            match store.as_ref().map(AppStore::saved_connections) {
+                Some(Ok(rows)) => {
+                    let versions = rows.iter().map(|(c, v)| (c.id, v.clone())).collect();
+                    (rows.into_iter().map(|(c, _)| c).collect(), versions)
+                }
+                Some(Err(err)) => {
+                    messages.notify(
+                        Level::Error,
+                        format!("No se pudieron leer las conexiones guardadas: {err}"),
+                    );
+                    (Vec::new(), HashMap::new())
+                }
+                None => (Vec::new(), HashMap::new()),
+            };
         if saved_connections.is_empty() {
-            let demo = ConnectionConfig::sqlite_memory("SQLite Demo (:memory:)");
-            if let Some(store) = &store {
-                let _ = store.save_connection(&demo);
-            }
-            saved_connections.push(demo);
+            saved_connections.push(demo());
         }
         let history = store
             .as_ref()
@@ -151,12 +205,15 @@ impl DbCraftApp {
             .filter(|v| views::console_toolbar::ROW_LIMITS.contains(v))
             .unwrap_or(1_000);
         theme::apply_theme(&cc.egui_ctx, theme_mode);
+        let autosave = Autosave::start(store.as_ref(), &cc.egui_ctx, &mut messages);
 
         Self {
-            worker: BackendWorker::start(cc.egui_ctx.clone(), registry.clone()),
+            ctx: cc.egui_ctx.clone(),
+            worker: BackendWorker::start(cc.egui_ctx.clone(), registry.clone(), pool),
             registry,
             store,
             saved_connections,
+            versions,
             active_connection: None,
             connecting: None,
             failed_connection: None,
@@ -169,6 +226,10 @@ impl DbCraftApp {
             active_tab_idx: 0,
             reveal_active_tab: false,
             focus_editor: false,
+            reveal_cursor: false,
+            find: FindBar::default(),
+            closed_tabs: Vec::new(),
+            autosave,
             next_tab_number: 2,
             next_run_id: 1,
             max_rows,
@@ -179,12 +240,17 @@ impl DbCraftApp {
             inspected_table: None,
             loading_structure: false,
             structure_error: None,
+            diagram: None,
             conn_form: ConnectionForm::default(),
             confirmation: None,
+            discard_prompt: None,
+            parameter_prompt: None,
+            parameter_memory: HashMap::new(),
             command_palette_open: false,
             command_palette_query: String::new(),
             command_palette_selected: 0,
             close_confirmed: false,
+            held_input: HeldInput::default(),
             theme_mode,
             explorer_open,
             editor_ratio,
@@ -228,6 +294,8 @@ impl DbCraftApp {
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
         self.confirmation.is_some()
+            || self.discard_prompt.is_some()
+            || self.parameter_prompt.is_some()
             || self.conn_form.open
             || self.command_palette_open
             || self
@@ -256,10 +324,16 @@ impl DbCraftApp {
 }
 
 impl eframe::App for DbCraftApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.filter_held_input(ctx, input);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.process_events();
+        self.process_events(ctx);
+        self.process_console_events();
         self.guard_window_close(ctx);
         window::handle_resize_borders(ctx);
+        views::diagram::handle_shortcuts(self, ctx);
         self.handle_shortcuts(ctx);
 
         views::toolbar::render_top_bar(self, ctx);
@@ -269,10 +343,20 @@ impl eframe::App for DbCraftApp {
             views::explorer::render_explorer_panel(self, ctx);
         }
         views::workspace::render_workspace_panel(self, ctx);
-        views::connection_modal::render_connection_modal(self, ctx);
-        views::diff_modal::render_diff_modal(self, ctx);
-        views::command_palette::render_command_palette(self, ctx);
+        // A confirmation hides whatever dialog was open, which would also hear its keys.
+        if self.confirmation.is_none() {
+            views::connection_modal::render_connection_modal(self, ctx);
+            views::diff_modal::render_diff_modal(self, ctx);
+            views::command_palette::render_command_palette(self, ctx);
+            views::parameter_dialog::render_parameter_dialog(self, ctx);
+            views::discard_dialog::render_discard_dialog(self, ctx);
+        }
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         views::toasts::render_toasts(self, ctx);
+        self.autosave_consoles();
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_consoles_and_finish();
     }
 }

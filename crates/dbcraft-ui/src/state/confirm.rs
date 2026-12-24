@@ -1,13 +1,21 @@
 use dbcraft_core::ConnectionConfig;
 use uuid::Uuid;
 
+use crate::state::TableListing;
+
 /// What happens once the user accepts a confirmation dialog.
 pub enum ConfirmedAction {
     RunStatements {
         tab_id: Uuid,
         statements: Vec<String>,
     },
+    RunTableQuery {
+        tab_id: Uuid,
+        listing: Box<TableListing>,
+    },
     CloseTab(Uuid),
+    /// Writes the console over a file that another program has changed.
+    OverwriteFile(Uuid),
     Connect(Box<ConnectionConfig>),
     Disconnect,
     DeleteConnection(Uuid),

@@ -25,7 +25,8 @@ pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
     let is_running = tab.is_running();
     let statements = match (&tab.source_table, &tab.last_result) {
         (Some(table), Some(ExecutionOutcome::Rows(rs))) => {
-            build_diff_sql(table, &rs.columns, &rs.rows, &tab.changes, quote, engine)
+            let original = |row| tab.changes.original(row).cloned();
+            build_diff_sql(table, &rs.columns, original, &tab.changes, quote, engine)
         }
         _ => Ok(Vec::new()),
     };
@@ -91,17 +92,19 @@ pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
                 if ui.add(theme::secondary_button(&p, "Copiar SQL")).clicked() {
                     ui.ctx().copy_text(sql.clone());
                 }
-                discard = ui
-                    .add(theme::danger_button(&p, "Descartar cambios", true))
-                    .clicked();
+                discard = theme::clicked_once(&ui.add(theme::danger_button(
+                    &p,
+                    "Descartar cambios",
+                    true,
+                )));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let button = theme::primary_button(&p, "Aplicar cambios");
-                    apply = ui.add_enabled(!is_running, button).clicked();
+                    apply = theme::clicked_once(&ui.add_enabled(!is_running, button));
                 });
             });
         });
 
-    close |= modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape));
+    close |= theme::dismissed(&modal) || ctx.input(|i| i.key_pressed(Key::Escape));
     if let Some(tab) = app.tabs.get_mut(app.active_tab_idx) {
         if discard {
             tab.changes.clear();

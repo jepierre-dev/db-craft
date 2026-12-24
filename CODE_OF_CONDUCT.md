@@ -1,4 +1,4 @@
-# Contributor Covenant Code of Conduct
+# Code of Conduct
 
 ## Our Pledge
 
@@ -19,4 +19,13 @@ Examples of unacceptable behavior:
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainers via GitHub Issues or direct repository contact. All complaints will be reviewed and investigated promptly and fairly.
+**There is no private contact for conduct reports yet.** It is pending, and this section will name it once it exists. Until then:
+
+- For harassment, threats or abuse, use GitHub's own [report tools](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam). GitHub's team reads those reports, not the maintainers of this project.
+- For anything that can be discussed in public, open an issue. Do not include private information about anyone.
+
+Maintainers may edit or remove contributions that break this code, and block whoever keeps breaking it.
+
+## Attribution
+
+Shortened and adapted from the [Contributor Covenant, version 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html), available under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The enforcement section is specific to this project.

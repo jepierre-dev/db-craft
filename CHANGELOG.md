@@ -6,10 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
 ### Security
 - **Breaking:** PostgreSQL connections to other computers are encrypted and verify the server's certificate by default. Servers without TLS, or with a certificate your system does not trust, are rejected until you change "Cifrado" in the connection. The `sslmode` of a URL is honored.
 - Passwords written inside a connection URL are moved to the OS credential store. Existing connections are migrated on first start.
-- Passwords in SQL statements are redacted from the query history, which now keeps the last 5000 entries.
+- Passwords in SQL statements are redacted from the query history, also when the server repeats them in its error. Entries already saved are cleaned on the first start. The history now keeps the last 5000 entries.
 - Row edits run in one transaction and are rolled back unless each statement affects exactly one row.
 - Queries and edits are bound to the connection they were started on, so switching connection can no longer send them to another database.
 - PostgreSQL literals with backslashes, `NUMERIC` values and binary data are escaped correctly in generated SQL.
@@ -17,9 +19,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - SQLite databases are opened with `trusted_schema` off, and testing a connection never creates the file.
 - Warning when a PostgreSQL connection to another computer is not encrypted or not verified.
 - Updated the bundled SQLite, which was affected by CVE-2026-119375.
+- With two windows open, saving, moving or opening a connection from the one with old data no longer brings back the old server, nor sends it the new password. The app says that the connection has changed, keeps what you typed and shows the rest as it is now.
 - Release workflow with least privilege, actions pinned by commit and `--locked` builds.
+- Saved consoles are encrypted with AES-256-GCM and a key kept in the OS credential store. Without one, they are saved unencrypted, the app says so, and text with a detected secret is not saved.
 
 ### Added
+- Diagrams of the connected database: all of it, a schema, or a table and the ones related to it. Open them with the "Diagrama" button of the explorer. Search tables, move them (their places are remembered) and use the minimap. Export to SVG or Mermaid. Diagrams are read-only.
+- Consoles are saved while you type and come back the next time, even after a crash. Restoring them never connects nor runs anything. `Ctrl+Shift+T` reopens the last closed one.
+- Open and save `.sql` files with `Ctrl+O`, `Ctrl+S` and `Ctrl+Shift+S`, with a warning if another program changed the file.
+- `:name` parameters in consoles and in table filters: the app asks for their values and shows the final SQL before running it.
+- The editor finds and replaces, comments, duplicates and moves lines, closes quotes and parentheses, and formats SQL with `Ctrl+Alt+L`.
+- Saved consoles whose encryption key is lost can be discarded from the SQL menu, after offering an encrypted copy.
+- Large results are read by pages while you scroll, or completely with "Leer todo". PostgreSQL uses a server-side cursor that closes after 60 s without use, or 15 s on production connections.
+- Sort by column and filter with a WHERE condition in table results, both applied by the server.
+- Select several cells to copy them and see their count, exact sum, average, minimum and maximum.
 - `Ctrl+Shift+Enter` runs the whole script; `Ctrl+Tab` and `Ctrl+Shift+Tab` switch consoles.
 - Confirmation before statements that can destroy data and before discarding unsaved work.
 - Keyboard navigation in the command palette and in the results grid.
@@ -29,14 +42,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 - `Ctrl+Enter` runs the statement under the cursor or the selection. It used to run the last statement of the script.
+- Opening a table no longer stops at 100 rows.
+- Results take about a fifth of the memory in our test with 1,000,000 rows. Past 256 MB they go to a private temporary file, deleted when the result or the program closes.
+- Scripts over 96 KB are shown without colors so that the editor stays responsive, and undo history has a memory limit.
 - The explorer filter also finds columns, and whole rows are clickable.
 - New logo: a database cylinder made of two pieces held by a dovetail joint.
+- The release binary takes about half the space: 14.5 MB instead of 28.9 MB on Windows.
 - Text colors meet a 4.5:1 contrast ratio in both themes.
 
 ### Fixed
+- Holding Ctrl+Enter no longer runs the statement again. The same goes for every other shortcut that gives an order, for a held Enter or Space in dialogs and buttons, and for double clicks on the buttons that run SQL.
+- Cancelling or closing a console that waits its turn in a `:memory:` database no longer stops the diagram or the query in front.
+- The app says why when its window cannot be opened on Windows, instead of closing without a word.
+- A failed export no longer replaces the existing file or leaves a partial one, and neither does a power cut.
+- Reading a PostgreSQL schema, exploring it or viewing a table no longer fails when another session drops objects at the same time.
+- Viewing a PostgreSQL table no longer waits forever when a transaction left open has changed it: after 5 seconds the app explains why.
+- The Windows release no longer opens a console window next to the app.
 - `Ctrl+K` and `Ctrl+W` no longer delete text from the editor.
 - Line numbers stay aligned when a long line wraps, and long file paths no longer break the layout.
 - A truncated PostgreSQL result no longer delays the next statement.
+- An `INSERT`, `UPDATE` or `DELETE` with `RETURNING` and more rows than fit no longer looks saved when the database rejects it at the end. In PostgreSQL the same goes for anything else that writes and returns rows.
+- After PostgreSQL rejects a `COMMIT`, the app no longer says that the transaction is still open.
+- `Enter` on "Cancelar" in the dialog that asks for the parameters of a query cancels it. It used to run the query.
+- The Windows executable no longer needs the Microsoft Visual C++ Redistributable.
 
 ## [0.1.0] - 2026-12-23
 

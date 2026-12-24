@@ -1,9 +1,13 @@
 use dbcraft_core::{DbValue, ResultSet};
 use egui::{FontId, Key, Margin, Modifiers, RichText, TextEdit};
 
-use crate::state::QueryTab;
+use crate::state::{CellPos, QueryTab};
 use crate::theme::{self, Icon, Palette};
-use crate::views::results_grid::{copyable, current_value};
+use crate::views::results_grid::copyable;
+
+pub fn editor_id() -> egui::Id {
+    egui::Id::new("cell_inspector_editor")
+}
 
 /// Space to leave under the grid for the inspector.
 pub fn reserved_height(visible: bool, editable: bool) -> f32 {
@@ -28,9 +32,29 @@ pub fn render_cell_inspector(
     let Some(column) = rs.columns.get(cell.col) else {
         return;
     };
-    let value = current_value(rs, tab, cell);
+    let Some(value) = current_value(rs, tab, cell) else {
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                let (text, color) = if rs.rows.is_lost(cell.row) {
+                    let text = "Valor no disponible: falló la lectura del archivo temporal. \
+                                Vuelve a ejecutar la consulta para recuperarlo.";
+                    (text, p.warning)
+                } else {
+                    ("Leyendo la fila...", p.text_muted)
+                };
+                ui.label(RichText::new(text).color(color));
+            });
+        return;
+    };
+    // The editor follows the selection, once the value is available.
+    if tab.view.inspected != Some(cell) {
+        tab.view.inspected = Some(cell);
+        tab.edit_is_null = value.is_null();
+        tab.edit_buffer = editable_text(&value).unwrap_or_default();
+    }
     let has_text_form = editable_text(&value).is_some();
-    let editor_id = egui::Id::new("cell_inspector_editor");
+    let editor_id = editor_id();
     let mut save = editable
         && ui.memory(|m| m.has_focus(editor_id))
         && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
@@ -67,6 +91,7 @@ pub fn render_cell_inspector(
                     .clicked()
                     {
                         tab.selected_cell = None;
+                        tab.view.anchor = None;
                     }
                     if ui.add(theme::secondary_button(p, "Copiar")).clicked() {
                         ui.ctx().copy_text(copyable(&value));
@@ -119,14 +144,34 @@ pub fn render_cell_inspector(
         });
 
     if save && (tab.edit_is_null || has_text_form) {
-        let original = &rs.rows[cell.row][cell.col];
-        let edited = parse_edited_value(original, &tab.edit_buffer, tab.edit_is_null);
-        if edited == *original {
-            tab.changes.updates.remove(&(cell.row, cell.col));
+        let Some(row) = original_row(rs, tab, cell.row) else {
+            return;
+        };
+        let original = row[cell.col].clone();
+        let edited = parse_edited_value(&original, &tab.edit_buffer, tab.edit_is_null);
+        if edited == original {
+            tab.changes.unstage_update(cell.row, cell.col);
         } else {
+            tab.changes.keep_original(cell.row, row);
             tab.changes.stage_update(cell.row, cell.col, edited);
         }
     }
+}
+
+/// Row as it was read. The draft keeps those it changes, so they can still be edited after
+/// going to disk. `None` if it is not in memory: without it nothing can be changed safely.
+pub fn original_row(rs: &ResultSet, tab: &QueryTab, row: usize) -> Option<Vec<DbValue>> {
+    let kept = tab.changes.original(row).cloned();
+    kept.or_else(|| Some(rs.rows.view(row)?.to_values()))
+}
+
+/// Value of a cell as the user sees it: the draft if there is one, otherwise the original.
+/// `None` while its row comes from disk, or if it could not be read.
+pub fn current_value(rs: &ResultSet, tab: &QueryTab, cell: CellPos) -> Option<DbValue> {
+    if let Some(staged) = tab.changes.updates.get(&(cell.row, cell.col)) {
+        return Some(staged.clone());
+    }
+    Some(rs.rows.view(cell.row)?.cell(cell.col).to_value())
 }
 
 /// Text the user can edit without losing data. `None` when the value only has a summary, such

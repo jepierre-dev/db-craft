@@ -903,7 +903,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "dbcraft-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -913,12 +913,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcraft-diagram"
+version = "0.2.0"
+
+[[package]]
 name = "dbcraft-postgres"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
  "dbcraft-core",
+ "dbcraft-schema",
  "futures-util",
  "rustls",
  "rustls-native-certs",
@@ -932,35 +937,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcraft-schema"
+version = "0.2.0"
+dependencies = [
+ "dbcraft-core",
+]
+
+[[package]]
 name = "dbcraft-sqlite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "dbcraft-core",
+ "dbcraft-schema",
  "rusqlite",
  "tokio",
 ]
 
 [[package]]
 name = "dbcraft-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "aws-lc-rs",
  "chrono",
  "dbcraft-core",
  "directories",
  "keyring",
  "rusqlite",
  "serde",
+ "serde_json",
  "thiserror 2.0.24",
  "uuid",
 ]
 
 [[package]]
 name = "dbcraft-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "dbcraft-core",
+ "dbcraft-diagram",
  "dbcraft-postgres",
  "dbcraft-sqlite",
  "dbcraft-storage",

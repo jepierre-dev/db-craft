@@ -1,0 +1,66 @@
+use std::sync::Arc;
+
+use dbcraft_core::{CancelHandle, DatabaseSession, DbError};
+use tokio::sync::{Mutex, MutexGuard, Notify};
+
+use super::SharedSession;
+
+/// The use that an operation makes of a session. It is cancelled only while it holds it: at any
+/// other moment the same handle would stop somebody else, because in `:memory:` everybody shares
+/// one session.
+#[derive(Default)]
+pub struct Turn {
+    stop: Notify,
+    phase: Mutex<Phase>,
+}
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Waiting,
+    Working(Arc<dyn CancelHandle>),
+    Over,
+}
+
+impl Turn {
+    /// Waits for the session, or fails if it is cancelled first.
+    pub async fn take<'a>(
+        &self,
+        session: &'a SharedSession,
+    ) -> Result<MutexGuard<'a, Box<dyn DatabaseSession>>, DbError> {
+        let session = tokio::select! {
+            session = session.lock() => session,
+            () = self.stop.notified() => return Err(DbError::Cancelled),
+        };
+        let mut phase = self.phase.lock().await;
+        if let Phase::Over = *phase {
+            return Err(DbError::Cancelled);
+        }
+        *phase = Phase::Working(session.cancel_handle());
+        drop(phase);
+        Ok(session)
+    }
+
+    /// To be called before letting go of the session. Fails if it was cancelled meanwhile.
+    pub async fn leave(&self) -> Result<(), DbError> {
+        let mut phase = self.phase.lock().await;
+        if let Phase::Over = *phase {
+            return Err(DbError::Cancelled);
+        }
+        *phase = Phase::Waiting;
+        Ok(())
+    }
+
+    /// Keeps the phase locked until the engine has been told, and `leave` needs it. So whatever
+    /// comes next on that session is safe.
+    pub async fn cancel(&self) -> Result<(), DbError> {
+        let mut phase = self.phase.lock().await;
+        let result = match &*phase {
+            Phase::Working(engine) => engine.cancel().await,
+            Phase::Waiting | Phase::Over => Ok(()),
+        };
+        *phase = Phase::Over;
+        self.stop.notify_one();
+        result
+    }
+}

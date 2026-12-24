@@ -2,14 +2,15 @@ use std::sync::{mpsc as std_mpsc, Arc};
 
 use dbcraft_core::{
     apply_row_edits, ConnectionConfig, DbError, DriverRegistry, ExecutionOutcome, ObjectPath,
-    QueryOptions, TxState,
+    QueryOptions, RowPool, RowSpace, TxState,
 };
 use tokio::sync::mpsc as tokio_mpsc;
 use uuid::Uuid;
 
-use crate::runtime::sessions::Sessions;
-use crate::runtime::{AppEvent, Epoch, UiCommand};
-use crate::state::Level;
+use crate::runtime::results;
+use crate::runtime::sessions::{Sessions, Turn};
+use crate::runtime::{sql_files, AppEvent, Epoch, UiCommand};
+use crate::state::{DiagramSource, Level};
 
 /// Bridges the immediate-mode egui thread with an asynchronous Tokio runtime.
 pub struct BackendWorker {
@@ -19,7 +20,7 @@ pub struct BackendWorker {
 }
 
 impl BackendWorker {
-    pub fn start(ctx: egui::Context, registry: DriverRegistry) -> Self {
+    pub fn start(ctx: egui::Context, registry: DriverRegistry, pool: Arc<RowPool>) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
@@ -35,7 +36,12 @@ impl BackendWorker {
         runtime.spawn(async move {
             while let Some(cmd) = cmd_rx.recv().await {
                 let in_order = matches!(cmd, UiCommand::Disconnect | UiCommand::CloseTab { .. });
-                let task = handle(cmd, Arc::clone(&sessions), emitter.clone());
+                let task = handle(
+                    cmd,
+                    Arc::clone(&sessions),
+                    Arc::clone(&pool),
+                    emitter.clone(),
+                );
                 // Closing things is quick and must happen before whatever the user does next.
                 if in_order {
                     task.await;
@@ -62,18 +68,22 @@ impl BackendWorker {
 }
 
 #[derive(Clone)]
-struct Emitter {
+pub(super) struct Emitter {
     tx: std_mpsc::Sender<AppEvent>,
     ctx: egui::Context,
 }
 
 impl Emitter {
-    fn emit(&self, event: AppEvent) {
+    pub(super) fn emit(&self, event: AppEvent) {
         let _ = self.tx.send(event);
         self.ctx.request_repaint();
     }
 
-    fn notice(&self, level: Level, text: impl Into<String>) {
+    pub(super) fn repaint(&self) {
+        self.ctx.request_repaint();
+    }
+
+    pub(super) fn notice(&self, level: Level, text: impl Into<String>) {
         self.emit(AppEvent::Notice {
             level,
             text: text.into(),
@@ -81,7 +91,7 @@ impl Emitter {
     }
 }
 
-async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
+async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out: Emitter) {
     match cmd {
         UiCommand::TestConnection { test_id, config } => {
             let result = sessions.registry().test_connection(&config).await;
@@ -106,19 +116,47 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
                 result: result.map_err(|e| e.to_string()),
             });
         }
+        UiCommand::ReadDiagram { epoch, read_id } => {
+            let result = sessions.read_schema(epoch, read_id).await;
+            out.emit(AppEvent::DiagramRead {
+                epoch,
+                read_id,
+                result: result
+                    .map(|model| DiagramSource::from_model(&model))
+                    .map_err(|e| e.to_string()),
+            });
+        }
+        UiCommand::CancelDiagramRead { read_id } => sessions.cancel_schema_read(read_id).await,
+        UiCommand::SaveDiagram { path, content } => {
+            let display = path.display().to_string();
+            let write = move || sql_files::save(&path, content.as_bytes(), None);
+            match tokio::task::spawn_blocking(write).await {
+                Ok(Ok(())) => out.notice(Level::Success, format!("Exportado a {display}")),
+                Ok(Err(e)) => out.notice(
+                    Level::Error,
+                    format!("No se exportó nada a «{display}». {e}"),
+                ),
+                Err(e) => out.notice(Level::Error, format!("Error interno al exportar: {e}")),
+            }
+        }
         UiCommand::ExecuteQuery {
             epoch,
             tab_id,
             run_id,
             sql,
             max_rows,
+            keep_open,
             source_table,
         } => {
-            sessions.set_running(tab_id, true).await;
-            let options = QueryOptions { max_rows };
+            let turn = sessions.start(tab_id).await;
+            let options = QueryOptions {
+                max_rows,
+                keep_open: Some(keep_open),
+                space: RowSpace::new(pool),
+            };
             let (result, tx_state) =
-                execute(epoch, tab_id, &sql, options, source_table, &sessions).await;
-            sessions.set_running(tab_id, false).await;
+                execute(epoch, tab_id, &sql, options, source_table, &sessions, &turn).await;
+            sessions.finish(tab_id, &turn).await;
             out.emit(AppEvent::QueryFinished {
                 run_id,
                 result: result.map_err(|e| e.to_string()),
@@ -131,16 +169,19 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
             run_id,
             statements,
         } => {
-            sessions.set_running(tab_id, true).await;
+            let turn = sessions.start(tab_id).await;
             let (result, tx_state) = match sessions.for_tab(epoch, tab_id).await {
-                Ok(session) => {
-                    let mut session = session.lock().await;
-                    let result = apply_row_edits(session.as_mut(), &statements).await;
-                    (result, session.tx_state())
-                }
-                Err(err) => (Err(err), TxState::Idle),
+                Ok(session) => match turn.take(&session).await {
+                    Ok(mut session) => {
+                        let result = apply_row_edits(session.as_mut(), &statements).await;
+                        let _ = turn.leave().await;
+                        (result, Some(session.tx_state()))
+                    }
+                    Err(err) => (Err(err), None),
+                },
+                Err(err) => (Err(err), Some(TxState::Idle)),
             };
-            sessions.set_running(tab_id, false).await;
+            sessions.finish(tab_id, &turn).await;
             out.emit(AppEvent::RowEditsApplied {
                 run_id,
                 result: result.map_err(|e| e.to_string()),
@@ -153,30 +194,50 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, out: Emitter) {
             None => out.notice(Level::Warning, "Todavía no hay nada que cancelar."),
         },
         UiCommand::CloseTab { tab_id } => sessions.close_tab(tab_id).await,
-        UiCommand::SaveTextFile {
-            path,
-            content,
-            note,
-        } => {
-            let display = path.display().to_string();
-            let written = tokio::task::spawn_blocking(move || std::fs::write(&path, content)).await;
-            let note = note.map(|n| format!(" {n}")).unwrap_or_default();
-            match written {
-                Ok(Ok(())) if note.is_empty() => {
-                    out.notice(Level::Success, format!("Exportado a {display}"));
-                }
-                Ok(Ok(())) => {
-                    out.notice(Level::Warning, format!("Exportado a {display}.{note}"));
-                }
-                Ok(Err(e)) => {
-                    out.notice(
-                        Level::Error,
-                        format!("No se pudo escribir '{display}': {e}"),
-                    );
-                }
-                Err(e) => out.notice(Level::Error, format!("Error interno al exportar: {e}")),
+        UiCommand::SqlFile(command) => {
+            match tokio::task::spawn_blocking(move || sql_files::run(command)).await {
+                Ok(event) => out.emit(AppEvent::SqlFile(event)),
+                Err(e) => out.notice(Level::Error, format!("Error interno con el archivo: {e}")),
             }
         }
+        UiCommand::FetchMore {
+            epoch,
+            tab_id,
+            request,
+            read_id,
+            max_rows,
+        } => {
+            let turn = sessions.start(tab_id).await;
+            let (result, tx_state) =
+                results::fetch_more(&sessions, &turn, epoch, tab_id, read_id, max_rows).await;
+            sessions.finish(tab_id, &turn).await;
+            out.emit(AppEvent::PageRead {
+                tab_id,
+                request,
+                result,
+                tx_state,
+            });
+        }
+        UiCommand::EndRead { epoch, tab_id } => {
+            if let Ok(session) = sessions.for_tab(epoch, tab_id).await {
+                let _ = session.lock().await.end_read().await;
+            }
+        }
+        UiCommand::LoadRows(rows) => results::load_rows(rows, &out).await,
+        UiCommand::CopySelection { selection, format } => {
+            results::copy(selection, format, &out).await;
+        }
+        UiCommand::Summarize {
+            tab_id,
+            key,
+            selection,
+        } => results::summary(tab_id, key, selection, &out).await,
+        UiCommand::ExportResult {
+            result,
+            format,
+            target,
+            path,
+        } => results::export(result, format, target, path, &out).await,
     }
 }
 
@@ -222,15 +283,20 @@ async fn execute(
     options: QueryOptions,
     source_table: Option<ObjectPath>,
     sessions: &Sessions,
-) -> (Result<ExecutionOutcome, DbError>, TxState) {
+    turn: &Turn,
+) -> (Result<ExecutionOutcome, DbError>, Option<TxState>) {
     let session = match sessions.for_tab(epoch, tab_id).await {
         Ok(session) => session,
-        Err(err) => return (Err(err), TxState::Idle),
+        Err(err) => return (Err(err), Some(TxState::Idle)),
     };
-    let (mut result, tx_state) = {
-        let mut session = session.lock().await;
-        let result = session.execute(sql, options).await;
-        (result, session.tx_state())
+    let (mut result, tx_state) = match turn.take(&session).await {
+        Ok(mut session) => {
+            let result = session.execute(sql, options).await;
+            // Cancelled or not, what the engine says it did is what counts.
+            let _ = turn.leave().await;
+            (result, Some(session.tx_state()))
+        }
+        Err(err) => (Err(err), None),
     };
 
     match (&mut result, source_table) {
