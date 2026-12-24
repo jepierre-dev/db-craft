@@ -1,6 +1,6 @@
 # Agent writes with the user's approval (0.4.0)
 
-Status: design approved by the user, implementation in progress. Base: `99c3799`.
+Status: implemented, waiting for the independent review. Base: `99c3799`.
 
 An agent proposes SQL. DB Craft shows it, and runs it only after the user approves it there. What the
 user decided is in [section 11](#11-decisions-of-the-user).
@@ -30,7 +30,10 @@ user decided is in [section 11](#11-decisions-of-the-user).
   0.3.0 makes the change. Leaving production does not bring the permission back. The new
   trigger needs a new name: `CREATE TRIGGER IF NOT EXISTS` does not replace the ones 0.3.0 created.
 - It cannot be turned on for a connection that is read-only, in memory, in production, or without an
-  environment (decision B). Turning it on asks first, starting at «Cancelar».
+  environment (decision B). Turning it on asks first, starting at «Cancelar». There the panel shows it
+  greyed, and pressing it says why and what to do.
+- When a permission changes in the panel, the approver looks at once instead of at its next turn, so an
+  agent is not told that DB Craft is closed right after being allowed.
 - The general switch still wins over everything.
 
 ## 3. How the two processes talk
@@ -212,7 +215,9 @@ One transaction, `READ COMMITTED READ WRITE`, for all the statements. Any error 
 
 - PostgreSQL: each statement goes through `prepare`, which refuses more than one. The transaction id
   is taken at the start and compared before `COMMIT`: if it changed, the text got out of the
-  transaction, and the result is `unknown`. `standard_conforming_strings` is on. Deferred constraints
+  transaction, and the result is `unknown`. `standard_conforming_strings` and `client_encoding` are
+  checked together with the `prepare` of each statement, by the same `preamble.rs` as the consoles: if a
+  trigger or a function changed them, everything is undone and nothing is restored. Deferred constraints
   are checked with `SET CONSTRAINTS ALL IMMEDIATE` before asking for the permit, while there are still
   limits and it can be cancelled.
 - PostgreSQL only tells the rows of the last part of a statement: `WITH x AS (DELETE …) SELECT count(*)`
@@ -235,6 +240,9 @@ that. If not even that is enough, the history keeps saying that nobody knows.
 **`COMMIT` without an answer.** `doubt.rs` already tells it apart. The result is `unknown`, for the
 user and the agent, and nothing is retried. Later, PostgreSQL could be asked with `txid_status` whether
 that transaction was saved, on request of the user. It is not in the first version.
+
+If an SSH tunnel is cut, PostgreSQL notices when the statement ends, 30 s at most. Until then it keeps its
+locks, and the next proposal on those rows can fail waiting for them.
 
 Not everything can be undone: values taken from a sequence, and whatever a trigger does outside the
 database.
@@ -275,6 +283,8 @@ Un agente quiere cambiar datos
   fingerprints, after 0.6 s **and once the end of the SQL has been on screen**. Until then:
   «Baja hasta el final para poder aprobar». Rejecting, stopping and closing a result wait for those
   0.6 s too, so that a press meant for something else does not answer.
+- Space only counts while the window has the keyboard of the system. The «press» that assistive programs
+  can order on a button does not approve: with a screen reader, the way is Tab and Space.
 - Page Up, Page Down, Home and End move the text: the mouse is not needed to get to the end.
 - The connection and the time left are always in sight. What the agent wrote, and the warnings, scroll
   with the SQL, because they can be long. Of the client and the reason 300 characters are shown, and
@@ -376,6 +386,10 @@ Temporary `DBCRAFT_DATA_DIR`, a vault in memory and `wk_mcp` only.
   `no_way_to_write.rs` still passes and also forbids the approver's API.
 - An independent review that attacks it, before publishing.
 
+The two processes are tested in `app/agent_process_tests.rs` of the UI: the window is the test, and the
+server is the same program started again. `app/ssh_tests/writes.rs` does it through a tunnel, with the
+SSH server of the tests.
+
 ### Tasks
 
 | # | Task | Files | After |
@@ -390,8 +404,8 @@ Temporary `DBCRAFT_DATA_DIR`, a vault in memory and `wk_mcp` only.
 | 8 | The two tools | mcp: `desk.rs`, `tools/{propose,job,definitions,mod}.rs`, `gate.rs`, `reply.rs`, `server.rs`, `limits.rs`, `protocol/era.rs`, `tests/{proposals,no_way_to_write}.rs` | 2, 4, 5 |
 | 9 | Approver: polling, checks, execution, limits | ui: `runtime/{write_desk,write_run,write_limits}.rs`, `app/agent_writes.rs`, `app.rs`, `app/shortcuts.rs`, `runtime/worker.rs`, `main.rs` | 4–7 |
 | 10 | Dialog and notice, with invented proposals until 9 is ready | ui: `state/write_review.rs`, `views/write_dialog.rs` | 1–3 |
-| 11 | «Escritura» in the panel, and the new outcomes | ui: `views/agents/{access,activity}.rs`, `state/agents.rs`, `app/agents.rs` | 4, 9, 10 |
-| 12 | End to end tests, `MCP.md`, `AGENTS.md`, changelog | mcp and ui tests, docs | 11 |
+| 11 | «Escritura» in the panel, and the new outcomes | ui: `views/agents/{access,activity}.rs`, `state/{agents,confirm}.rs`, `app/agents.rs`, `runtime/write_desk.rs` | 4, 9, 10 |
+| 12 | End to end tests, `MCP.md`, `AGENTS.md`, changelog | ui: `app/agent_process_tests.rs`, `app/ssh_tests/writes.rs`; docs | 11 |
 
 In parallel: 1, 2 and 3; then 4, 5, 6, 7 and 10; then 8 and 9. Task 11 goes last on purpose: until
 then nobody can turn the feature on. `AGENTS.md` keeps its rule that `dbcraft-mcp` never writes, and

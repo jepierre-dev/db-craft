@@ -27,7 +27,14 @@ The project is maintained by volunteers and does not guarantee response times. T
 - Values given to `:name` parameters are not saved with the consoles, but the query history keeps the final SQL, values included.
 - Results that do not fit in memory are written unencrypted to a temporary file in the local data folder. It is deleted when the result or the program closes, even if it is killed, but its content is not overwritten on disk: use disk encryption if that matters to you.
 - With an SSH tunnel, the SSH server is checked against the fingerprints you accepted in DB Craft and your `known_hosts`. The tunnel protects the connection up to that server; from there to the database, the encryption chosen in the connection applies.
-- AI agents have no access until you give it, and what they read is sent to the provider of their model. They only read, but in PostgreSQL a function can have effects that DB Craft cannot see: give them a database user with only the permissions needed. See [docs/MCP.md](./docs/MCP.md#qué-no-se-puede-garantizar).
+- AI agents have no access until you give it, and what they read is sent to the provider of their model. When they read, in PostgreSQL a function can have effects that DB Craft cannot see: give them a database user with only the permissions needed. See [docs/MCP.md](./docs/MCP.md#qué-no-se-puede-garantizar).
+- Agents can propose changes only in the connections where you turn on "Escritura", and DB Craft runs a change only after you approve it in the app. The approval exists only in the memory of the app, so it cannot be forged by writing to a file or to the local database.
+  - It protects from what an agent does through the MCP server, from its mistakes, and from instructions hidden in what it reads.
+  - It does **not** protect from malicious software, nor from an agent that can run commands on your computer: a program of your own user can connect to the database by itself, change the local data of DB Craft, or move the mouse and press the button.
+  - The app shows all the SQL, but not what triggers, rules, functions, views and cascades do because of it. The limit of rows does not always count those.
+  - Production connections never accept proposals, but only if they are marked as production.
+  - The proposal waits in the local database encrypted with a key that only the open app has. The history of activity keeps its SQL readable, with recognized passwords redacted.
+  - Details: [docs/MCP.md](./docs/MCP.md#de-qué-protege-la-aprobación).
 - The activity of agents is stored unencrypted in the local application database, with the SQL they sent and its recognized passwords redacted, but never the data returned.
 - Connecting an application in the "Agentes de IA" panel edits its real settings file, after showing the change and keeping a copy next to it.
 - **Read-only connections could write in 0.1.0, 0.2.0 and 0.3.0.** Update to 0.3.1 or later.

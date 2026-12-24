@@ -27,7 +27,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - SQL completion that knows your tables, columns and foreign keys, in consoles and in table filters.
   - Large results read by pages as you scroll, sorted and filtered by the server.
   - Diagrams of your real tables and relations, one click away in the explorer ("Diagrama") and exportable to SVG and Mermaid. Edit them and review the SQL, the risks and the data that would be lost before applying anything.
-  - AI agents (optional, off by default): choose which connections your agent can read and review what it does. The app connects Claude Code, Claude Desktop, Codex, Cursor, VS Code, Antigravity and Gemini CLI for you. What it reads is sent to the provider of its model. See [docs/MCP.md](./docs/MCP.md).
+  - AI agents (optional, off by default): choose which connections your agent can read and review what it does. It can also propose changes, which run only after you see the SQL and approve them. The app connects Claude Code, Claude Desktop, Codex, Cursor, VS Code, Antigravity and Gemini CLI for you. What it reads is sent to the provider of its model. See [docs/MCP.md](./docs/MCP.md).
   - Consoles come back the next time, encrypted, even after a crash.
   - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
@@ -50,7 +50,7 @@ DB Craft is in early development. Every version so far is a pre-release. Update 
 | Large results by pages, with sorting and filtering | ✅ | ✅ | Sorting and filtering only when the result comes from a table or view |
 | Database diagrams | ✅ | ✅ | Tables and relations; views and other objects are listed but not drawn |
 | Editing the schema on the diagram | ❌ | ✅ | Production and read-only connections only get the script |
-| Access for AI agents (MCP) | ❌ | ✅ | Read-only. It cannot see what the functions of a PostgreSQL database do inside: use a database user with only the permissions needed |
+| Access for AI agents (MCP) | ❌ | ✅ | Reads, and proposes changes that you approve one by one, never in production. It cannot see what the functions and triggers of a database do inside: use a database user with only the permissions needed |
 | Confirmation before statements that can destroy data | ✅ | ✅ | It prevents mistakes, not attacks |
 | Read-only connections | ⚠️ | ✅ | Before 0.3.1 some statements could turn it off. It prevents mistakes, not attacks |
 | Table explorer and structure | ✅ | ✅ | DDL only for SQLite. Indexes on expressions (PostgreSQL) and generated columns (SQLite) are missing |

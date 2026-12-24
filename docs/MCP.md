@@ -1,10 +1,12 @@
 # Servidor MCP de DB Craft
 
 `dbcraft-mcp` permite que un agente de IA (Claude Code, Codex, Cursor…) consulte las conexiones
-de DB Craft que el usuario elija, sin ver nunca una contraseña. Es un programa local que el cliente
-de IA inicia y cierra. Habla por su entrada y salida estándar: no abre puertos.
+de DB Craft que el usuario elija, sin ver nunca una contraseña. Si además se lo permites, puede
+proponer cambios, que solo se ejecutan cuando los apruebas en DB Craft. Es un programa local que el
+cliente de IA inicia y cierra. Habla por su entrada y salida estándar: no abre puertos.
 
-Funciona con la aplicación abierta o cerrada. Usa los mismos datos locales y el mismo llavero del
+Funciona con la aplicación abierta o cerrada, menos para proponer cambios: alguien tiene que
+aprobarlos. Usa los mismos datos locales y el mismo llavero del
 sistema, y respeta `DBCRAFT_DATA_DIR`. En los datos locales solo anota su actividad: proteger las
 contraseñas antiguas y compactar el archivo lo hace únicamente la aplicación.
 
@@ -17,6 +19,7 @@ Todo empieza apagado. Hay un interruptor general y un nivel por conexión:
 | Sin acceso (por defecto) | Nada. Para el agente, la conexión no existe. |
 | Solo esquema | Ver tablas, columnas, claves y objetos. No lee filas. |
 | Lectura | Además, consultar filas y ver planes de ejecución. |
+| Escritura | Además, proponer cambios. Ninguno se ejecuta sin tu aprobación. |
 
 - Una conexión de producción (`prod`) llega como máximo a «Solo esquema». Leer sus filas exige una
   confirmación aparte, que se pierde si cambian el entorno o el destino de la conexión.
@@ -24,6 +27,10 @@ Todo empieza apagado. Hay un interruptor general y un nivel por conexión:
   en curso. Retirarlos cancela lo que se esté ejecutando.
 - Una conexión sin acceso produce el mismo error que una que no existe.
 - Una base `:memory:` nunca se ofrece: solo existe dentro de la aplicación.
+- «Escritura» pide su propia confirmación. No se puede elegir en una conexión de producción, de solo
+  lectura o sin entorno; el panel dice por qué y qué hacer.
+- «Escritura» baja a «Lectura» si cambia algo de la conexión: motor, servidor, puerto, base, usuario,
+  cifrado, SSH, entorno o la marca de solo lectura. Recuperar el valor de antes no la devuelve.
 
 ## El panel «Agentes de IA»
 
@@ -49,6 +56,72 @@ Reúne los permisos, las aplicaciones y la actividad. Nunca activa nada por su c
 | `draft_migration` | Solo esquema | Redacta una migración, con el riesgo de cada paso, lo que se pierde y lo no soportado. No la ejecuta. |
 | `run_read_query` | Lectura | Una consulta de lectura. |
 | `explain_query` | Lectura | Plan estimado, sin ejecutar la consulta. |
+| `propose_write` | Escritura | Propone un cambio, con un máximo de filas obligatorio. No lo ejecuta. |
+| `check_write` | — | Pregunta cómo acabó una propuesta del mismo agente. |
+
+## Cambios que propone un agente
+
+`dbcraft-mcp` nunca escribe en tus bases. Entrega la propuesta a la aplicación, y es la aplicación la
+que la enseña y, si la apruebas, la ejecuta.
+
+1. El agente envía el SQL, el máximo de filas que puede cambiar y, si quiere, un motivo.
+2. DB Craft avisa con «Revisar». La pregunta no se abre sola, para no quitarte el teclado.
+3. Ves la conexión, la base, el entorno, quién lo pide y **todo el SQL**, con avisos sobre lo que
+   borra o cambia tablas enteras y con los caracteres engañosos marcados.
+4. «Aprobar y ejecutar» se activa cuando el final del SQL ha estado en pantalla. Vale el ratón o la
+   barra espaciadora; Enter nunca aprueba. Escape la deja para después.
+5. Se ejecuta lo mismo que has visto, en una sola transacción y una sola vez. Si algo falla, si cambia
+   más filas del máximo o si pulsas «Detener» a tiempo, se deshace todo.
+
+Lo que recibe el agente:
+
+| Estado | Qué significa |
+|---|---|
+| `pending`, `running` | Sin responder, o aprobada y sin terminar. |
+| `done` | Guardada, con las filas de cada sentencia. |
+| `rejected` | Dijiste que no. El mismo SQL no se vuelve a preguntar hasta que cierres la aplicación. |
+| `expired` | Pasaron 10 minutos sin respuesta. |
+| `void` | Cambió la conexión o el permiso, o se cerró DB Craft. No se ejecutó. |
+| `withdrawn` | El agente la canceló o se cerró. |
+| `failed` | La aprobaste, pero falló y se deshizo todo. |
+| `unknown` | No se sabe si quedó guardada: se perdió la respuesta final. Compruébalo antes de repetirla. |
+| `not_allowed` | Sin permiso, demasiadas propuestas, o DB Craft está cerrado. |
+| `blocked` | Producción, o SQL que no se admite. Devuelve el script para que lo revises tú. |
+
+**Qué se puede proponer.** `INSERT`, `UPDATE`, `DELETE`, `MERGE` y `TRUNCATE`; crear, cambiar y borrar
+tablas, índices, vistas, secuencias, tipos y esquemas, y `COMMENT ON`. Lo demás vuelve como script:
+funciones, triggers, `DO`, `CALL`, roles, permisos, extensiones, `SET`, `COPY`, y lo que no puede ir en
+una transacción, como `VACUUM` o `CREATE INDEX CONCURRENTLY`.
+
+**Qué no se deshace.** Los números que ya dio una secuencia, y lo que un trigger haga fuera de la base.
+
+**Si se corta un túnel SSH** a mitad de un cambio, PostgreSQL lo deshace, pero puede tardar en
+enterarse: hasta que termina la sentencia, como mucho 30 segundos, las filas siguen bloqueadas y otra
+propuesta sobre ellas puede fallar.
+
+### De qué protege la aprobación
+
+Protege de lo que un agente haga **a través de este servidor**: sus errores, y las órdenes que haya
+encontrado en un texto o en una tabla. Una aprobación solo existe en la memoria de la aplicación: no se
+lee del disco ni de un mensaje, así que no se puede falsificar escribiendo en un archivo, y ninguna
+herramienta aprueba.
+
+### De qué no protege
+
+- **De otro programa con tu mismo usuario del sistema, incluido un agente que pueda ejecutar
+  comandos.** Puede conectarse a la base por su cuenta, cambiar los permisos en los datos locales, mover
+  el ratón y pulsar «Aprobar», o sustituir DB Craft. El sistema no separa los programas de un mismo
+  usuario.
+- **De lo que no se ve en el SQL.** Un trigger, una regla, una función, una vista o un borrado en
+  cascada pueden hacer más de lo que dice la sentencia, y el máximo de filas no siempre cuenta las
+  que cambien así.
+- **De nombres que llevan a otro sitio.** Sin esquema, `pedido` es la primera tabla con ese nombre en el
+  `search_path` del usuario.
+- **De aprobar sin leer.** Que no haya avisos no significa que sea seguro.
+- **De una producción sin marcar.** DB Craft solo sabe que lo es si lo dice el entorno de la conexión.
+
+Un usuario de base de datos con los permisos justos sigue siendo la única barrera que no depende de que
+alguien lea bien.
 
 ## Conexiones con túnel SSH
 
@@ -79,6 +152,12 @@ de confianza y su contraseña, o la frase de la clave, está en el llavero.
 | Texto del SQL | — | 64 KiB |
 | Tablas en un diagrama | 40 | 150 |
 | Operaciones a la vez | — | 4 |
+| SQL de una propuesta | — | 16.000 bytes y 50 sentencias |
+| Propuestas en espera | — | 3 por agente y 5 en total |
+| Tiempo para responder a una propuesta | — | 10 min |
+| Ejecutar un cambio aprobado | — | 60 s, 30 s por sentencia, 5 s por un bloqueo |
+
+Después de 3 rechazos seguidos en una conexión, no se admiten más propuestas para ella en 10 minutos.
 
 Si el llavero pregunta algo al usuario, las demás operaciones siguen, y cancelar o retirar el permiso
 deja de esperarlo. Una pregunta sin contestar no se repite por muchas veces que lo intente el agente.
@@ -89,7 +168,7 @@ DB Craft.
 
 Si algo se recorta, la respuesta lo dice. Cancelar en el cliente cancela en la base de datos.
 
-## Qué se garantiza
+## Qué se garantiza al leer
 
 **PostgreSQL.** Cada consulta usa una conexión propia, dentro de una transacción `READ ONLY` que
 termina siempre en `ROLLBACK`. Se ejecuta como cursor, y el motor solo admite ahí una consulta sin
@@ -136,7 +215,9 @@ después con ello.
 Cada llamada queda en la base local: cuándo, qué cliente dice ser (dato sin verificar), conexión,
 herramienta, SQL con las credenciales reconocidas enmascaradas, número de filas y resultado. Nunca
 los datos devueltos. Un intento de escribir o de usar algo prohibido queda como «Bloqueado», aparte
-de los errores de SQL. Los valores escritos dentro del SQL sí quedan. Se conservan las últimas 2.000
+de los errores de SQL. Un cambio propuesto deja dos entradas: la del agente y la de tu respuesta, con lo
+que pasó. La de una aprobación se escribe antes de ejecutar, así que un cierre inesperado queda como
+«No se sabe si se guardó». Los valores escritos dentro del SQL sí quedan. Se conservan las últimas 2.000
 llamadas. Si una llamada no se puede registrar, no se ejecuta.
 
 Antigravity se presenta como `antigravity-client` y Gemini CLI como `gemini-cli-mcp-client`; la lista

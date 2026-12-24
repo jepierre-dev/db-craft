@@ -135,7 +135,9 @@ fn connection_row(
 
     ui.push_id(connection.id, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            // The four fit in one line at the usual width of the panel.
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().button_padding.x = 6.0;
             for level in AgentAccess::ALL {
                 // What really applies, not what was asked for and nobody has confirmed.
                 let selected = connection.effective() == level;
