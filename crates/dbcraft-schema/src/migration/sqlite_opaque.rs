@@ -1,5 +1,6 @@
 use dbcraft_core::domain::schema::{OpaqueKind, OpaqueObject, QualifiedName, Risk, Table};
-use dbcraft_core::services::sql_lexer::{tokenize, TokenKind};
+use dbcraft_core::services::sql_lexer::{tokenize_for, TokenKind};
+use dbcraft_core::EngineKind;
 
 use super::planner::Planner;
 use super::sqlite::place;
@@ -96,7 +97,7 @@ fn trigger_test(trigger: &OpaqueObject, table: &Table) -> Option<String> {
         return None;
     }
     let sql = trigger.definition.as_deref()?;
-    let tokens = tokenize(sql);
+    let tokens = tokenize_for(sql, EngineKind::Sqlite);
     let words = tokens
         .iter()
         .take_while(|t| !t.is_word(sql, "ON"))

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use dbcraft_core::services::sql_lexer::{tokenize, Token, TokenKind};
+use dbcraft_core::services::sql_lexer::{tokenize_for, Token, TokenKind};
 use dbcraft_core::EngineKind;
 
 use crate::statements::Statements;
@@ -38,7 +38,7 @@ pub(crate) fn locate<'a>(
     while !sql.is_char_boundary(cursor) {
         cursor -= 1;
     }
-    let (mut tokens, before) = known.around(sql, cursor);
+    let (mut tokens, before) = known.around(sql, cursor, engine);
     // First token that is not completely behind the cursor.
     let mut at = tokens.partition_point(|t| t.end < cursor);
     let mut word = cursor..cursor;
@@ -50,13 +50,14 @@ pub(crate) fn locate<'a>(
                 sql,
                 at.checked_sub(1).map_or(before, |i| tokens[i].end),
                 cursor,
+                engine,
             ) {
                 return None;
             }
         }
         Some(token) => match token.kind {
             TokenKind::StringLiteral => {
-                let is_closed = is_closed(token.text(sql));
+                let is_closed = is_closed(token.text(sql), engine);
                 if cursor == token.end && is_closed {
                     at += 1;
                 } else if token.text(sql).starts_with('\'') {
@@ -66,7 +67,7 @@ pub(crate) fn locate<'a>(
                         tokens.remove(at);
                         start..token.end - 1
                     } else {
-                        cut(sql, &mut tokens, at, cursor);
+                        cut(sql, &mut tokens, at, cursor, engine);
                         start..cursor
                     };
                     literal = Some(Literal {
@@ -84,7 +85,7 @@ pub(crate) fn locate<'a>(
                 tokens.remove(at);
             }
             TokenKind::QuotedIdent => {
-                let is_closed = is_closed(token.text(sql));
+                let is_closed = is_closed(token.text(sql), engine);
                 if cursor == token.end && is_closed {
                     at += 1;
                 } else {
@@ -94,7 +95,7 @@ pub(crate) fn locate<'a>(
                         tokens.remove(at);
                     } else {
                         word = token.start..cursor;
-                        cut(sql, &mut tokens, at, cursor);
+                        cut(sql, &mut tokens, at, cursor, engine);
                     }
                 }
             }
@@ -103,16 +104,8 @@ pub(crate) fn locate<'a>(
         },
     }
 
-    let mut hole = at;
-    if engine == EngineKind::Sqlite {
-        let open = other_quotes(sql, &mut tokens, &mut hole, cursor);
-        if let Some(open) = open {
-            is_quoted = true;
-            word = open;
-        }
-    }
     tokens.insert(
-        hole,
+        at,
         Token {
             kind: TokenKind::Symbol,
             start: cursor,
@@ -128,7 +121,7 @@ pub(crate) fn locate<'a>(
         },
         literal,
         text: Text::from_tokens(sql, tokens, engine),
-        hole,
+        hole: at,
         is_quoted,
         replace: word,
     })
@@ -136,9 +129,9 @@ pub(crate) fn locate<'a>(
 
 /// Replaces the token at `at`, which nobody has closed yet, and what follows with what is after
 /// the cursor: the closing quote that was found opens something else.
-fn cut(sql: &str, tokens: &mut Vec<Token>, at: usize, cursor: usize) {
+fn cut(sql: &str, tokens: &mut Vec<Token>, at: usize, cursor: usize, engine: EngineKind) {
     tokens.truncate(at);
-    let rest = Statements::default().around(&sql[cursor..], 0).0;
+    let rest = Statements::default().around(&sql[cursor..], 0, engine).0;
     tokens.extend(rest.into_iter().map(|t| Token {
         start: t.start + cursor,
         end: t.end + cursor,
@@ -146,71 +139,16 @@ fn cut(sql: &str, tokens: &mut Vec<Token>, at: usize, cursor: usize) {
     }));
 }
 
-/// Joins the names in backticks or brackets, which the lexer splits. Returns the bytes of the
-/// one under the cursor, whose tokens go away.
-fn other_quotes(
-    sql: &str,
-    tokens: &mut Vec<Token>,
-    hole: &mut usize,
-    cursor: usize,
-) -> Option<Range<usize>> {
-    let mut under_cursor = None;
-    let mut i = 0;
-    while i < tokens.len() {
-        let close = match tokens[i].text(sql) {
-            "`" => "`",
-            "[" => "]",
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
-        let start = tokens[i].start;
-        let line_end = sql[start..].find('\n').map_or(sql.len(), |n| start + n);
-        let rest = tokens.iter().enumerate().skip(i + 1);
-        let found = rest
-            .take_while(|(_, t)| t.end <= line_end)
-            .find(|(_, t)| t.is_symbol(sql, close))
-            .map(|(j, t)| (j, t.end));
-        let has_cursor = start < cursor && found.is_none_or(|(_, end)| cursor < end);
-        match found {
-            _ if has_cursor && under_cursor.is_none() && cursor <= line_end => {
-                let end = found.map_or(cursor, |(_, end)| end);
-                let last = tokens.partition_point(|t| t.end <= end).max(i + 1);
-                tokens.drain(i..last);
-                *hole = i;
-                under_cursor = Some(start..end);
-            }
-            Some((j, end)) => {
-                tokens.splice(
-                    i..=j,
-                    [Token {
-                        kind: TokenKind::QuotedIdent,
-                        start,
-                        end,
-                    }],
-                );
-                if *hole > j {
-                    *hole -= j - i;
-                }
-                i += 1;
-            }
-            None => i += 1,
-        }
-    }
-    under_cursor
-}
-
 /// Whether what comes after it is still code.
-fn is_closed(token: &str) -> bool {
-    tokenize(&format!("{token} x")).len() == 2
+fn is_closed(token: &str, engine: EngineKind) -> bool {
+    tokenize_for(&format!("{token} x"), engine).len() == 2
 }
 
 /// Between two tokens there are only blanks and comments, so a letter there is either a token or
 /// part of a comment.
-fn is_comment(sql: &str, from: usize, cursor: usize) -> bool {
+fn is_comment(sql: &str, from: usize, cursor: usize, engine: EngineKind) -> bool {
     let gap = &sql[from..cursor];
-    !gap.trim_start().is_empty() && tokenize(&format!("{gap}x")).len() != 1
+    !gap.trim_start().is_empty() && tokenize_for(&format!("{gap}x"), engine).len() != 1
 }
 
 /// Whether the quote at the end of `rest` closes what is before the cursor. If it had not been

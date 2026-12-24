@@ -17,12 +17,14 @@ pub use ports::{
     WriteLimits, WriteReport, WriteSession,
 };
 pub use services::{
-    apply_row_edits, assess_risk, build_diff_sql, build_explain_sql, build_table_query,
-    ends_in_code, escapes_read_only, find_parameters, forbidden_control, format_sql,
-    format_statements_in, leading_keywords, parameter_names, redact_sql_error, redact_sql_secrets,
-    split_statements, split_url_param, split_url_password, statement_at_offset,
-    substitute_parameters, summarize, tokenize, tries_to_write, visible_line, visible_sql,
-    write_export, CellRange, DriverRegistry, ExportFormat, GridChangeSet, InsertTarget, Mark,
-    MarkCounts, ParameterValue, PendingCellEdit, Selection, SelectionSummary, SortDirection,
-    SqlParameter, SqlStatement, StatementRisk, TableQuery, TokenKind, VisibleSegment, VisibleText,
+    apply_row_edits, assess_risk, assess_risks, build_diff_sql, build_explain_sql,
+    build_table_query, ends_in_code, escapes_read_only, find_parameters, forbidden_control,
+    format_sql, format_statements_in, leading_keywords, parameter_names, redact_sql_error,
+    redact_sql_secrets, review_write, split_statements, split_url_param, split_url_password,
+    statement_at_offset, substitute_parameters, summarize, tokenize, tokenize_for, tries_to_write,
+    visible_line, visible_sql, write_export, CellRange, DriverRegistry, ExportFormat,
+    GridChangeSet, InsertTarget, Mark, MarkCounts, ParameterValue, PendingCellEdit, RefusalReason,
+    ReviewedStatement, Selection, SelectionSummary, SortDirection, SqlParameter, SqlRefusal,
+    SqlStatement, StatementRisk, TableQuery, TokenKind, VisibleSegment, VisibleText,
+    WriteFingerprint, WriteKind, WriteReview,
 };

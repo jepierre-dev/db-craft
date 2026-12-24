@@ -253,7 +253,8 @@ impl DbCraftApp {
                     Level::Success,
                     format!("[{title}] {summary} en {elapsed_ms} ms"),
                 );
-                tab.script.done(&run.sql, tab.tx_state);
+                tab.script
+                    .done(&run.sql, run.connection.engine, tab.tx_state);
                 tab.last_error = None;
                 tab.result_id = run.id;
                 tab.result_origin = Some(run.connection.clone());
@@ -267,7 +268,9 @@ impl DbCraftApp {
 
                 let pending: Vec<String> = tab.queue.drain(..).collect();
                 let tab_id = tab.id;
-                let first = leading_keywords(&run.sql).into_iter().next();
+                let first = leading_keywords(&run.sql, run.connection.engine)
+                    .into_iter()
+                    .next();
                 let changes_schema = matches!(first.as_deref(), Some("CREATE" | "DROP" | "ALTER"));
                 let commits = matches!(first.as_deref(), Some("COMMIT" | "END"));
                 self.record_history(run, elapsed_ms as u64, Ok(row_count));

@@ -5,7 +5,7 @@ fn painted(text: &VisibleText) -> String {
 }
 
 fn sql(text: &str) -> (String, MarkCounts) {
-    let visible = visible_sql(text, |_| true);
+    let visible = visible_sql(text, EngineKind::Postgres, |_| true);
     (painted(&visible), visible.counts)
 }
 
@@ -20,7 +20,7 @@ fn counts(hidden: usize, undrawable: usize, foreign: usize) -> MarkCounts {
 #[test]
 fn ordinary_sql_is_one_untouched_piece() {
     let text = "SELECT \"año\", 'Ωmega €' FROM niño -- привет\r\nWHERE\tn\u{303} = 1;\n";
-    let visible = visible_sql(text, |_| true);
+    let visible = visible_sql(text, EngineKind::Postgres, |_| true);
     assert_eq!(visible.counts.total(), 0);
     let whole = VisibleSegment {
         text: Cow::Borrowed(text),
@@ -28,12 +28,14 @@ fn ordinary_sql_is_one_untouched_piece() {
         source: 0..text.len(),
     };
     assert_eq!(visible.segments, vec![whole]);
-    assert!(visible_sql("", |_| true).segments.is_empty());
+    assert!(visible_sql("", EngineKind::Postgres, |_| true)
+        .segments
+        .is_empty());
 }
 
 #[test]
 fn each_marked_character_is_a_piece_with_its_place() {
-    let visible = visible_sql("a\u{202e}b", |_| true);
+    let visible = visible_sql("a\u{202e}b", EngineKind::Postgres, |_| true);
     let pieces: Vec<_> = visible
         .segments
         .iter()
@@ -130,7 +132,7 @@ fn the_caller_says_what_the_font_can_draw() {
         assert!(!matches!(c, '\t' | '\n' | '\r'));
         c.is_ascii()
     };
-    let visible = visible_sql("'漢'\r\n\t'a'", ascii);
+    let visible = visible_sql("'漢'\r\n\t'a'", EngineKind::Postgres, ascii);
     assert_eq!(painted(&visible), "'⟦U+6F22⟧'\r\n\t'a'");
     assert_eq!(visible.counts, counts(0, 1, 0));
     // An icon of the interface is not text, even if the font has it.
@@ -162,7 +164,7 @@ fn a_long_text_is_read_once_and_nothing_is_lost() {
     for piece in pieces {
         let text = piece.repeat(16_000 / piece.len());
         let mut asked = 0;
-        let visible = visible_sql(&text, |_| {
+        let visible = visible_sql(&text, EngineKind::Postgres, |_| {
             asked += 1;
             true
         });
@@ -188,7 +190,7 @@ fn time_grows_with_the_length() {
         let times = [16_000, 160_000, 1_600_000].map(|size| {
             let text = piece.repeat(size / piece.len());
             let start = std::time::Instant::now();
-            std::hint::black_box(visible_sql(&text, |_| true));
+            std::hint::black_box(visible_sql(&text, EngineKind::Postgres, |_| true));
             start.elapsed()
         });
         println!("{piece:?}: {times:?}");

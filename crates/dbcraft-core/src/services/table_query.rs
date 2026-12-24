@@ -1,5 +1,5 @@
-use crate::domain::{DbError, ObjectPath};
-use crate::services::sql_lexer::{tokenize, TokenKind};
+use crate::domain::{DbError, EngineKind, ObjectPath};
+use crate::services::sql_lexer::{tokenize_for, TokenKind};
 use crate::services::sql_literal::quote_identifier;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,11 +52,12 @@ pub fn build_table_query(
     table: &ObjectPath,
     query: &TableQuery,
     quote: char,
+    engine: EngineKind,
 ) -> Result<String, DbError> {
     let mut sql = format!("SELECT * FROM {}", table.quoted(quote));
     let filter = query.filter.trim();
     if !filter.is_empty() {
-        check_condition(filter)?;
+        check_condition(filter, engine)?;
         sql.push_str(&format!(" WHERE ({filter})"));
     }
     if !query.sort.is_empty() {
@@ -78,11 +79,11 @@ pub fn build_table_query(
 
 /// Engines disagree on a few details of comments and `$` quoting, and text that one takes for a
 /// comment could be code for another. None of that is needed in a filter, so it is refused.
-fn check_condition(filter: &str) -> Result<(), DbError> {
+fn check_condition(filter: &str, engine: EngineKind) -> Result<(), DbError> {
     let refuse = |reason: &str| Err(DbError::Query(format!("filtro no válido: {reason}")));
     let mut depth = 0i32;
     let mut previous_end = 0;
-    for token in tokenize(filter) {
+    for token in tokenize_for(filter, engine) {
         if !filter[previous_end..token.start].trim().is_empty() {
             return refuse("no puede llevar comentarios.");
         }
@@ -102,7 +103,7 @@ fn check_condition(filter: &str) -> Result<(), DbError> {
             TokenKind::StringLiteral if text.starts_with('$') => {
                 return refuse("usa comillas simples para los textos, no «$».");
             }
-            TokenKind::StringLiteral | TokenKind::QuotedIdent if !is_closed(text) => {
+            TokenKind::StringLiteral | TokenKind::QuotedIdent if !is_closed(text, engine) => {
                 return refuse("falta cerrar unas comillas.");
             }
             _ => {}
@@ -117,41 +118,32 @@ fn check_condition(filter: &str) -> Result<(), DbError> {
     Ok(())
 }
 
-fn is_closed(literal: &str) -> bool {
-    let open = literal.find(['\'', '"']).unwrap_or(0);
-    let quote = &literal[open..=open];
-    let body = &literal[open + 1..];
-    // The lexer stops at the first quote that is not doubled, so an unterminated literal is
-    // one that ends in the middle of its body.
-    let Some(inner) = body.strip_suffix(quote) else {
-        return false;
-    };
-    let escaped = open > 0;
-    let mut chars = inner.chars().peekable();
-    while let Some(c) = chars.next() {
-        if escaped && c == '\\' {
-            if chars.next().is_none() {
-                return false;
-            }
-        } else if quote.starts_with(c) && chars.next_if_eq(&c).is_none() {
-            return false;
-        }
-    }
-    true
+/// Whether what comes after a quoted text is still code.
+fn is_closed(quoted: &str, engine: EngineKind) -> bool {
+    tokenize_for(&format!("{quoted} x"), engine).len() == 2
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::ObjectKind;
+    use EngineKind::{Postgres, Sqlite};
 
     fn build(filter: &str, sort: &[(&str, SortDirection)]) -> Result<String, DbError> {
+        build_for(filter, sort, Postgres)
+    }
+
+    fn build_for(
+        filter: &str,
+        sort: &[(&str, SortDirection)],
+        engine: EngineKind,
+    ) -> Result<String, DbError> {
         let table = ObjectPath::new(ObjectKind::Table, vec!["app".into(), "us\"ers".into()]);
         let query = TableQuery {
             filter: filter.to_string(),
             sort: sort.iter().map(|(c, d)| (c.to_string(), *d)).collect(),
         };
-        build_table_query(&table, &query, '"')
+        build_table_query(&table, &query, '"', engine)
     }
 
     #[test]
@@ -195,6 +187,24 @@ mod tests {
             "a = $1",
         ] {
             assert!(build(filter, &[]).is_ok(), "{filter}");
+        }
+    }
+
+    #[test]
+    fn a_filter_is_read_as_its_engine_does() {
+        for (filter, engine, is_valid) in [
+            ("[a'b] = 1", Sqlite, true),
+            ("`a;b` = 1", Sqlite, true),
+            ("a = '\\'", Sqlite, true),
+            ("[a'b] = 1) UNION SELECT 1 --'", Sqlite, false),
+            ("[a = 1", Sqlite, false),
+            ("a = 1 /* /* */ OR 1 -- */", Sqlite, false),
+            ("a[1] = 1", Postgres, true),
+            ("a = E'x'\n'\\'') OR (1=1 --'", Postgres, false),
+            ("a = 1 --\rOR true", Postgres, false),
+        ] {
+            let built = build_for(filter, &[], engine);
+            assert_eq!(built.is_ok(), is_valid, "{engine}: {filter:?}");
         }
     }
 

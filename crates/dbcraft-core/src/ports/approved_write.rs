@@ -5,9 +5,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use thiserror::Error;
 
-use crate::domain::DbError;
+use crate::domain::{DbError, EngineKind};
 use crate::ports::session::CancelHandle;
-use crate::services::sql_lexer::tokenize;
+use crate::services::sql_lexer::tokenize_for;
+use crate::services::visible_text::forbidden_control;
 
 /// Bounds of a change, all enforced by the adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,8 +31,18 @@ pub struct ApprovedWrite {
 impl ApprovedWrite {
     /// `sql` is the very text that was shown and `statements`, the byte ranges the warnings were
     /// about. `None` if they are not in order or if they leave out any code: the user would have
-    /// approved something that does not run.
-    pub fn new(sql: Arc<str>, statements: Vec<Range<usize>>, limits: WriteLimits) -> Option<Self> {
+    /// approved something that does not run. `engine` is the one that will run it: they do not
+    /// agree on where a comment ends.
+    pub fn new(
+        sql: Arc<str>,
+        engine: EngineKind,
+        statements: Vec<Range<usize>>,
+        limits: WriteLimits,
+    ) -> Option<Self> {
+        // SQLite reads nothing after a NUL.
+        if forbidden_control(&sql).is_some() {
+            return None;
+        }
         let mut end = 0;
         for range in &statements {
             if range.start < end || sql.get(range.clone())?.trim().is_empty() {
@@ -40,7 +51,7 @@ impl ApprovedWrite {
             end = range.end;
         }
         let mut left = statements.iter().peekable();
-        for token in tokenize(&sql) {
+        for token in tokenize_for(&sql, engine) {
             while left.next_if(|range| range.end <= token.start).is_some() {}
             let is_inside = left
                 .peek()
@@ -143,13 +154,13 @@ mod tests {
     };
 
     fn approve(sql: &str, statements: Vec<Range<usize>>) -> Option<ApprovedWrite> {
-        ApprovedWrite::new(sql.into(), statements, LIMITS)
+        ApprovedWrite::new(sql.into(), EngineKind::Postgres, statements, LIMITS)
     }
 
     #[test]
     fn the_statements_are_slices_of_what_was_shown() {
         let sql = "-- año\r\nDELETE FROM t WHERE a = ';' ; /* x */;\r\n UPDATE ñ SET a = 1 -- fin";
-        let found = split_statements(sql);
+        let found = split_statements(sql, EngineKind::Postgres);
         let ranges = found.iter().map(|s| s.start..s.end).collect();
         let change = approve(sql, ranges).unwrap();
         assert_eq!(change.sql(), sql);
@@ -178,6 +189,21 @@ mod tests {
         }
         assert!(approve("ñ", vec![0..1, 1..2]).is_none());
         assert!(approve("-- nada", vec![]).is_none());
+    }
+
+    #[test]
+    fn the_text_is_read_as_its_engine_does() {
+        let sql = "DELETE FROM a /* /* */; DROP TABLE b /* */ */";
+        let covers = |sql: &str, engine, end| {
+            let statements = std::iter::once(0..end).collect();
+            ApprovedWrite::new(sql.into(), engine, statements, LIMITS).is_some()
+        };
+        // For PostgreSQL all the rest is a comment.
+        assert!(covers(sql, EngineKind::Postgres, 22));
+        assert!(!covers(sql, EngineKind::Sqlite, 22));
+        for engine in [EngineKind::Postgres, EngineKind::Sqlite] {
+            assert!(!covers("DELETE FROM a\0; DROP TABLE b", engine, 13));
+        }
     }
 
     #[test]

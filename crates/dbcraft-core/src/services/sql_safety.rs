@@ -1,4 +1,5 @@
-use crate::services::sql_lexer::{tokenize, Token, TokenKind};
+use crate::domain::EngineKind;
+use crate::services::sql_lexer::{tokenize_for, Token, TokenKind};
 use crate::services::sql_splitter::split_statements;
 
 /// Statement shapes that destroy data in bulk and deserve a confirmation before running.
@@ -9,6 +10,8 @@ pub enum StatementRisk {
     Truncate,
     Drop,
     DropColumn,
+    DropCascade,
+    TruncateCascade,
 }
 
 impl StatementRisk {
@@ -24,28 +27,53 @@ impl StatementRisk {
             StatementRisk::Truncate => "TRUNCATE vacía la tabla completa.",
             StatementRisk::Drop => "DROP elimina el objeto y todo lo que contiene.",
             StatementRisk::DropColumn => "Eliminar una columna borra sus datos en todas las filas.",
+            StatementRisk::DropCascade => {
+                "CASCADE elimina también lo que depende de ello, como vistas y claves foráneas."
+            }
+            StatementRisk::TruncateCascade => {
+                "CASCADE vacía también las tablas que apuntan a esta."
+            }
         }
     }
 }
 
 /// Classifies a single statement. It is a safety net against accidents, not a security boundary:
 /// code hidden inside functions or `DO` blocks is not inspected.
-pub fn assess_risk(sql: &str) -> Option<StatementRisk> {
-    let tokens = tokenize(sql);
-    let first = tokens.first()?;
+pub fn assess_risk(sql: &str, engine: EngineKind) -> Option<StatementRisk> {
+    use StatementRisk::{DropCascade, TruncateCascade};
+    let mut risks = assess_risks(sql, engine).into_iter();
+    // Those two only add detail for whoever shows them all.
+    risks.find(|risk| !matches!(risk, DropCascade | TruncateCascade))
+}
+
+/// Every risk of a single statement, each one once. A `WITH` can have several.
+pub fn assess_risks(sql: &str, engine: EngineKind) -> Vec<StatementRisk> {
+    let tokens = tokenize_for(sql, engine);
+    let Some(first) = tokens.first() else {
+        return Vec::new();
+    };
     let is = |t: &Token, word: &str| t.is_word(sql, word);
 
     if is(first, "EXPLAIN") && !tokens.iter().any(|t| is(t, "ANALYZE")) {
-        return None;
+        return Vec::new();
     }
+    let cascades = cascades(sql, &tokens);
+    let mut risks = Vec::new();
     if is(first, "TRUNCATE") {
-        return Some(StatementRisk::Truncate);
+        risks.push(StatementRisk::Truncate);
+        risks.extend(cascades.then_some(StatementRisk::TruncateCascade));
+        return risks;
     }
     if is(first, "DROP") {
-        return Some(StatementRisk::Drop);
+        risks.push(StatementRisk::Drop);
+        risks.extend(cascades.then_some(StatementRisk::DropCascade));
+        return risks;
     }
     if is(first, "ALTER") {
-        return drops_column(sql, &tokens).then_some(StatementRisk::DropColumn);
+        let drops = drops_column(sql, &tokens);
+        risks.extend(drops.then_some(StatementRisk::DropColumn));
+        risks.extend(cascades.then_some(StatementRisk::DropCascade));
+        return risks;
     }
 
     let mut depth = 0i32;
@@ -62,11 +90,23 @@ pub fn assess_risk(sql: &str) -> Option<StatementRisk> {
         } else {
             continue;
         };
-        if starts_statement(sql, &tokens[..idx]) && !has_where(sql, &tokens[idx + 1..], depth) {
-            return Some(risk);
+        if starts_statement(sql, &tokens[..idx])
+            && !has_where(sql, &tokens[idx + 1..], depth)
+            && !risks.contains(&risk)
+        {
+            risks.push(risk);
         }
     }
-    None
+    risks
+}
+
+/// `CASCADE` as an order. After `ON DELETE` or `ON UPDATE` it is only a rule for later.
+fn cascades(sql: &str, tokens: &[Token]) -> bool {
+    tokens.windows(2).any(|pair| {
+        pair[1].is_word(sql, "CASCADE")
+            && !pair[0].is_word(sql, "DELETE")
+            && !pair[0].is_word(sql, "UPDATE")
+    })
 }
 
 /// True when a statement tries to lift the read-only mode of its own PostgreSQL session.
@@ -74,7 +114,7 @@ pub fn escapes_read_only(sql: &str) -> bool {
     if sql.to_ascii_lowercase().contains("transaction_read_only") {
         return true;
     }
-    let tokens = tokenize(sql);
+    let tokens = tokenize_for(sql, EngineKind::Postgres);
     let word_at = |i: usize, w: &str| tokens.get(i).is_some_and(|t| t.is_word(sql, w));
     if (word_at(0, "RESET") || word_at(0, "DISCARD")) && word_at(1, "ALL") {
         return true;
@@ -85,14 +125,14 @@ pub fn escapes_read_only(sql: &str) -> bool {
 
 /// Whether some statement of the text writes or changes structure. It only explains why something
 /// was rejected: what a function does inside cannot be seen here.
-pub fn tries_to_write(sql: &str) -> bool {
+pub fn tries_to_write(sql: &str, engine: EngineKind) -> bool {
     const ALWAYS: &[&str] = &[
         "ALTER", "CREATE", "DROP", "GRANT", "REINDEX", "REPLACE", "REVOKE", "TRUNCATE", "VACUUM",
     ];
     const ROWS: &[&str] = &["DELETE", "INSERT", "MERGE", "UPDATE"];
-    split_statements(sql).iter().any(|statement| {
+    split_statements(sql, engine).iter().any(|statement| {
         let sql = statement.sql;
-        let tokens = tokenize(sql);
+        let tokens = tokenize_for(sql, engine);
         let is_any = |t: &Token, words: &[&str]| words.iter().any(|w| t.is_word(sql, w));
         let Some(first) = tokens.first() else {
             return false;
@@ -108,7 +148,7 @@ pub fn tries_to_write(sql: &str) -> bool {
 
 /// `DELETE`/`UPDATE` only count at a statement position, which rules out `FOR UPDATE`,
 /// `ON DELETE CASCADE`, `DO UPDATE SET`, `GRANT DELETE`, trigger events, etc.
-fn starts_statement(sql: &str, before: &[Token]) -> bool {
+pub(crate) fn starts_statement(sql: &str, before: &[Token]) -> bool {
     match before.last() {
         None => true,
         Some(prev) if prev.is_symbol(sql, "(") || prev.is_symbol(sql, ")") => true,
@@ -162,7 +202,7 @@ mod tests {
             "SELECT 1; DROP TABLE t",
             "SELECT * INTO u FROM t",
         ] {
-            assert!(tries_to_write(sql), "{sql}");
+            assert!(tries_to_write(sql, EngineKind::Postgres), "{sql}");
         }
         for sql in [
             "SELECT * FROM t FOR UPDATE",
@@ -172,7 +212,7 @@ mod tests {
             "EXPLAIN SELECT 1",
             "",
         ] {
-            assert!(!tries_to_write(sql), "{sql}");
+            assert!(!tries_to_write(sql, EngineKind::Postgres), "{sql}");
         }
     }
 
@@ -201,8 +241,100 @@ mod tests {
             ("ALTER TABLE t DROP COLUMN c", DropColumn),
             ("ALTER TABLE t DROP \"c\"", DropColumn),
         ] {
-            assert_eq!(assess_risk(sql), Some(risk), "{sql}");
+            assert_eq!(assess_risk(sql, EngineKind::Postgres), Some(risk), "{sql}");
         }
+    }
+
+    #[test]
+    fn what_only_one_engine_takes_for_a_comment_is_not_hidden() {
+        use EngineKind::{Postgres, Sqlite};
+        use StatementRisk::*;
+        for (sql, engine, risk) in [
+            (
+                "WITH x AS (SELECT 1) -- a\rDELETE FROM t",
+                Postgres,
+                DeleteWithoutWhere,
+            ),
+            ("ALTER TABLE t -- a\rDROP COLUMN b", Postgres, DropColumn),
+            (
+                "EXPLAIN (-- a\rANALYZE) DELETE FROM t",
+                Postgres,
+                DeleteWithoutWhere,
+            ),
+            (
+                "DELETE FROM t -- a\rWHERE b = 1",
+                Sqlite,
+                DeleteWithoutWhere,
+            ),
+            (
+                "WITH x AS (SELECT 1) /* /* */ DELETE FROM t -- */",
+                Sqlite,
+                DeleteWithoutWhere,
+            ),
+            (
+                "DELETE FROM t /* /* */ -- */ WHERE b = 1",
+                Sqlite,
+                DeleteWithoutWhere,
+            ),
+            (
+                "DELETE FROM t /* /* */ WHERE b = 1 */",
+                Postgres,
+                DeleteWithoutWhere,
+            ),
+            (
+                "WITH [a'b] AS (SELECT 1) DELETE FROM t --'",
+                Sqlite,
+                DeleteWithoutWhere,
+            ),
+            (
+                "WITH `a'b` AS (SELECT 1) DELETE FROM t --'",
+                Sqlite,
+                DeleteWithoutWhere,
+            ),
+            (
+                "DELETE FROM t -- a\0\nWHERE b = 1",
+                Sqlite,
+                DeleteWithoutWhere,
+            ),
+            ("\u{feff}UPDATE t SET a = 1", Sqlite, UpdateWithoutWhere),
+            ("ALTER TABLE t DROP [c]", Sqlite, DropColumn),
+            (
+                "WITH a AS (SELECT E'a'\n'\\'') DELETE FROM t --'",
+                Postgres,
+                DeleteWithoutWhere,
+            ),
+        ] {
+            assert_eq!(assess_risk(sql, engine), Some(risk), "{engine}: {sql:?}");
+            assert!(risk == DropColumn || tries_to_write(sql, engine), "{sql:?}");
+            let other = if engine == Postgres { Sqlite } else { Postgres };
+            assert_eq!(assess_risk(sql, other), None, "{other}: {sql:?}");
+        }
+    }
+
+    #[test]
+    fn every_risk_is_told_once() {
+        use StatementRisk::*;
+        for (sql, risks) in [
+            (
+                "WITH a AS (DELETE FROM t), b AS (DELETE FROM u) UPDATE v SET c = 1",
+                vec![DeleteWithoutWhere, UpdateWithoutWhere],
+            ),
+            ("DROP TABLE t CASCADE", vec![Drop, DropCascade]),
+            ("TRUNCATE t, u CASCADE", vec![Truncate, TruncateCascade]),
+            (
+                "ALTER TABLE t DROP c CASCADE",
+                vec![DropColumn, DropCascade],
+            ),
+            ("ALTER TABLE t DROP CONSTRAINT c CASCADE", vec![DropCascade]),
+            (
+                "ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES u ON DELETE CASCADE",
+                vec![],
+            ),
+        ] {
+            assert_eq!(assess_risks(sql, EngineKind::Postgres), risks, "{sql}");
+        }
+        let detail = "ALTER TABLE t DROP CONSTRAINT c CASCADE";
+        assert_eq!(assess_risk(detail, EngineKind::Postgres), None);
     }
 
     #[test]
@@ -220,7 +352,7 @@ mod tests {
             "ALTER TABLE t ALTER COLUMN c DROP NOT NULL",
             "SELECT 'DELETE FROM users'",
         ] {
-            assert_eq!(assess_risk(sql), None, "{sql}");
+            assert_eq!(assess_risk(sql, EngineKind::Postgres), None, "{sql}");
         }
     }
 
@@ -230,6 +362,8 @@ mod tests {
             "SET default_transaction_read_only = off",
             "SELECT set_config('default_transaction_read_only', 'off', false)",
             "/* x */ BEGIN READ WRITE",
+            "BEGIN -- x\rREAD WRITE",
+            "RESET -- x\rALL",
             "SET TRANSACTION READ WRITE",
             "START TRANSACTION ISOLATION LEVEL SERIALIZABLE READ WRITE",
             "RESET ALL",

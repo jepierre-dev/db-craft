@@ -1,7 +1,11 @@
 use std::borrow::Cow;
+use std::ops::Range;
 
 use super::keywords;
-use crate::services::sql_lexer::{skip_block_comment, tokenize, Token, TokenKind};
+use crate::domain::EngineKind;
+use crate::services::sql_lexer::{
+    skip_block_comment, skip_line_comment, tokenize_for, Token, TokenKind,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PieceKind {
@@ -53,14 +57,14 @@ impl<'a> Piece<'a> {
 
 /// Splits the SQL without losing a byte: gaps plus texts add up to the original, except for the
 /// final white space. `None` when quotes inside a bracketed name make the reading ambiguous.
-pub(super) fn scan(sql: &str) -> Option<Vec<Piece<'_>>> {
-    let tokens = tokenize(sql);
+pub(super) fn scan(sql: &str, engine: EngineKind) -> Option<Vec<Piece<'_>>> {
+    let tokens = tokenize_for(sql, engine);
     let mut pieces = Vec::with_capacity(tokens.len());
     let mut end = 0;
     let mut i = 0;
     while i < tokens.len() {
         let token = tokens[i];
-        end = push_comments(sql, end, token.start, &mut pieces);
+        end = push_comments(sql, end..token.start, engine, &mut pieces);
         let (kind, last) = match token.kind {
             TokenKind::Word => (PieceKind::Word, i),
             TokenKind::StringLiteral => (PieceKind::String, i),
@@ -81,7 +85,7 @@ pub(super) fn scan(sql: &str) -> Option<Vec<Piece<'_>>> {
         end = token_end;
         i = last + 1;
     }
-    push_comments(sql, end, sql.len(), &mut pieces);
+    push_comments(sql, end..sql.len(), engine, &mut pieces);
     keywords::mark(&mut pieces);
     Some(pieces)
 }
@@ -110,8 +114,16 @@ fn closing(sql: &str, tokens: &[Token], open: usize) -> Option<usize> {
 }
 
 /// Adds the comments between two tokens and returns where the last one ends.
-fn push_comments<'a>(sql: &'a str, from: usize, to: usize, pieces: &mut Vec<Piece<'a>>) -> usize {
-    let mut end = from;
+fn push_comments<'a>(
+    sql: &'a str,
+    between: Range<usize>,
+    engine: EngineKind,
+    pieces: &mut Vec<Piece<'a>>,
+) -> usize {
+    let Range {
+        start: mut end,
+        end: to,
+    } = between;
     loop {
         let rest = &sql[end..to];
         let start = end + (rest.len() - rest.trim_ascii_start().len());
@@ -119,10 +131,15 @@ fn push_comments<'a>(sql: &'a str, from: usize, to: usize, pieces: &mut Vec<Piec
             return end;
         }
         let (kind, comment_end) = if sql[start..].starts_with("--") {
-            let line = sql[start..to].lines().next().unwrap_or_default();
-            (PieceKind::LineComment, start + line.len())
+            let line = skip_line_comment(sql.as_bytes(), start, engine);
+            // The `\r` of a `\r\n` belongs to the end of the line.
+            let line = match sql.as_bytes().get(line) {
+                Some(_) => start + sql[start..line].trim_end_matches('\r').len(),
+                None => line,
+            };
+            (PieceKind::LineComment, line)
         } else {
-            let close = skip_block_comment(sql.as_bytes(), start);
+            let close = skip_block_comment(sql.as_bytes(), start, engine);
             (PieceKind::BlockComment, close)
         };
         pieces.push(Piece {

@@ -132,7 +132,7 @@ impl DbCraftApp {
     /// Lists the table of the active tab with another order or filter, asking for the values of
     /// a new filter that has `:name` parameters.
     pub(crate) fn request_table_query(&mut self, query: TableQuery) {
-        let quote = self.active_identifier_quote();
+        let (quote, engine) = (self.active_identifier_quote(), self.active_engine());
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
@@ -142,14 +142,14 @@ impl DbCraftApp {
         if tab.is_running() {
             return;
         }
-        let shown = match build_table_query(path, &query, quote) {
+        let shown = match build_table_query(path, &query, quote, engine) {
             Ok(sql) => sql,
             Err(err) => {
                 self.messages.notify(Level::Error, err.to_string());
                 return;
             }
         };
-        let names = parameter_names([shown.as_str()]);
+        let names = parameter_names([shown.as_str()], engine);
         if names.is_empty() {
             self.list_table(tab.id, query, HashMap::new());
             return;
@@ -182,11 +182,11 @@ impl DbCraftApp {
             return;
         };
         // Its filter was checked before asking for the values.
-        let Ok(shown) = build_table_query(path, &query, quote) else {
+        let Ok(shown) = build_table_query(path, &query, quote, engine) else {
             return;
         };
         let sql = substitute_parameters(&shown, &values, engine);
-        let risk = assess_risk(&sql).map(|risk| risk.description().to_string());
+        let risk = assess_risk(&sql, engine).map(|risk| risk.description().to_string());
         let reasons: Vec<String> = risk.into_iter().chain(tab.lost_edits()).collect();
         let listing = TableListing {
             query,

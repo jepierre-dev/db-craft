@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use super::sql_lexer::{tokens, TokenKind};
+use crate::domain::EngineKind;
 
 /// Why a character is shown as its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +58,12 @@ pub struct VisibleText<'a> {
 
 /// SQL of several lines. `can_draw` tells whether the font has a character; it is not asked
 /// about tabs and line breaks, which stay in the text.
-pub fn visible_sql(sql: &str, can_draw: impl FnMut(char) -> bool) -> VisibleText<'_> {
-    let mut tokens = tokens(sql).peekable();
+pub fn visible_sql(
+    sql: &str,
+    engine: EngineKind,
+    can_draw: impl FnMut(char) -> bool,
+) -> VisibleText<'_> {
+    let mut tokens = tokens(sql, engine).peekable();
     let mut after_latin = false;
     let foreign = move |at: usize, c: char| {
         while tokens.next_if(|token| token.end <= at).is_some() {}

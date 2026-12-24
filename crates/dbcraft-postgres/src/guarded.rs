@@ -92,7 +92,7 @@ impl GuardedSession for GuardedPostgres {
             .map_err(map_pg_err)?;
         let result = run(&tx, &request)
             .await
-            .map_err(|e| e.or_blocked_write(&request.sql));
+            .map_err(|e| e.or_blocked_write(&request.sql, EngineKind::Postgres));
         let _ = tokio::time::timeout(ROLLBACK_TIMEOUT, tx.rollback()).await;
         result
     }
@@ -161,7 +161,7 @@ async fn restrict(
 
 /// Explains the usual mistakes clearly. What makes them impossible is the cursor.
 fn single_query(sql: &str) -> Result<&str, DbError> {
-    let statements = split_statements(sql);
+    let statements = split_statements(sql, EngineKind::Postgres);
     let [statement] = statements.as_slice() else {
         return Err(rejected("hay que enviar exactamente una sentencia"));
     };

@@ -7,7 +7,7 @@ use crate::state::{Level, ParameterPrompt, ParameterUse, QueryTab};
 impl DbCraftApp {
     /// Runs the statements, asking first for the value of their `:name` parameters.
     pub(super) fn run_with_parameters(&mut self, tab_id: Uuid, statements: Vec<String>) {
-        let names = parameter_names(statements.iter().map(String::as_str));
+        let names = parameter_names(statements.iter().map(String::as_str), self.active_engine());
         let epoch = self.active_connection.as_ref().map(|c| c.epoch);
         let running = self.tabs.iter().any(|t| t.id == tab_id && t.is_running());
         match epoch {
