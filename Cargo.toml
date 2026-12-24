@@ -25,7 +25,7 @@ async-trait = "0.1"
 # Same version and features that rustls already brings in.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 chrono = { version = "0.4", features = ["serde"] }
-directories = "5"
+directories = "6"
 eframe = "0.31"
 egui = "0.31"
 egui_extras = { version = "0.31", default-features = false }
