@@ -21,7 +21,7 @@ fn try_out(is_zip: bool, bytes: &[u8]) -> (Result<(), UpdateError>, TempDir) {
         names: &names,
         into: &into,
     };
-    (extract(&path, is_zip, &wanted), dir)
+    (extract(File::open(path).unwrap(), is_zip, &wanted), dir)
 }
 
 fn good() -> Vec<Entry> {
@@ -105,18 +105,21 @@ fn no_damage_makes_it_panic_or_accept_half_a_program() {
         entries[2].content = (0..700_u32).map(|i| (i * i % 251) as u8).collect();
         let whole = package(is_zip, &entries);
         for end in (0..whole.len()).step_by(23) {
-            let (result, dir) = try_out(is_zip, &whole[..end]);
-            // What closes a gzip can be missing: everything else had already arrived.
-            if result.is_ok() {
-                let program = fs::read(dir.0.join("new/dbcraft")).unwrap();
-                assert!(program == entries[2].content, "cut at {end}");
-            }
+            let (result, _dir) = try_out(is_zip, &whole[..end]);
+            assert!(result.is_err(), "cut at {end}");
         }
         for at in (0..whole.len()).step_by(11) {
             let mut damaged = whole.clone();
             damaged[at] ^= 0xff;
-            // The sum of the package is what tells; here it is enough to survive.
-            let _ = try_out(is_zip, &damaged);
+            let (result, dir) = try_out(is_zip, &damaged);
+            // It may have been in something that is not used, like a date or the readme.
+            if result.is_ok() {
+                for entry in [&entries[2], &entries[4]] {
+                    let name = entry.path.strip_prefix(ROOT).unwrap();
+                    let program = fs::read(dir.0.join("new").join(name)).unwrap();
+                    assert!(program == entry.content, "{name}, damaged at {at}");
+                }
+            }
         }
     }
 }
@@ -143,7 +146,7 @@ fn opens_the_published_packages() {
             names: &names,
             into: &dir.0,
         };
-        extract(&path, name.ends_with(".zip"), &wanted).unwrap();
+        extract(File::open(&path).unwrap(), name.ends_with(".zip"), &wanted).unwrap();
         for program in &names {
             let bytes = fs::read(dir.0.join(program)).unwrap();
             println!("{name}: {program} {} {:02x?}", bytes.len(), &bytes[..4]);

@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
 use flate2::read::DeflateDecoder;
+use flate2::CrcReader;
 
 use super::{bad, is_safe, Wanted};
 use crate::error::UpdateError;
@@ -70,6 +71,7 @@ struct Entry {
     is_link: bool,
     flags: u16,
     method: u16,
+    sum: u32,
     packed: u32,
     size: u32,
     at: u32,
@@ -90,6 +92,7 @@ impl Entry {
             is_link: (number(own, 38) >> 16) & 0o170_000 == 0o120_000,
             flags: short(own, 8),
             method: short(own, 10),
+            sum: number(own, 16),
             packed: number(own, 20),
             size: number(own, 24),
             at: number(own, 42),
@@ -107,13 +110,19 @@ impl Entry {
         }
         let skip = i64::from(short(&local, 26)) + i64::from(short(&local, 28));
         file.seek(SeekFrom::Current(skip))?;
-        let mut packed = BufReader::new(file).take(self.packed.into());
-        let size = u64::from(self.size);
+        let packed = BufReader::new(file).take(self.packed.into());
         match self.method {
-            STORED => wanted.write(name, &mut packed, size),
-            DEFLATED => wanted.write(name, &mut DeflateDecoder::new(packed), size),
+            STORED => self.write_from(packed, name, wanted),
+            DEFLATED => self.write_from(DeflateDecoder::new(packed), name, wanted),
             _ => Err(bad("usa una compresión desconocida")),
         }
+    }
+
+    fn write_from(&self, from: impl Read, name: &str, wanted: &Wanted) -> Result<(), UpdateError> {
+        let mut from = CrcReader::new(from);
+        wanted.write(name, &mut from, self.size.into())?;
+        let is_whole = from.crc().sum() == self.sum;
+        is_whole.then_some(()).ok_or(bad("está dañado"))
     }
 }
 

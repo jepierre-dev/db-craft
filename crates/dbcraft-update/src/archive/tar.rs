@@ -16,9 +16,10 @@ pub(super) fn extract(file: File, wanted: &Wanted) -> Result<(), UpdateError> {
         let mut header = [0; BLOCK];
         tar.read_exact(&mut header)
             .map_err(|_| bad("está cortado"))?;
-        // Two empty blocks end it. The second one tells nothing new.
+        // Two empty blocks end it. The sum of the whole comes after them, and is checked on the way.
         if header.iter().all(|b| *b == 0) {
-            return Ok(());
+            let end = std::io::copy(&mut tar, &mut std::io::sink());
+            return end.map(drop).map_err(|_| bad("está dañado"));
         }
         let entry = Entry::parse(&header).ok_or(bad("una entrada está dañada"))?;
         let mut content = (&mut tar).take(entry.size);

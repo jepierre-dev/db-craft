@@ -7,7 +7,7 @@ mod tar;
 mod zip;
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
 use crate::error::UpdateError;
@@ -49,12 +49,13 @@ impl Wanted<'_> {
     }
 }
 
-pub(crate) fn extract(package: &Path, is_zip: bool, wanted: &Wanted) -> Result<(), UpdateError> {
-    let file = File::open(package)?;
+/// `package` is the open file whose sum has been checked, wherever it was left.
+pub(crate) fn extract(mut package: File, is_zip: bool, wanted: &Wanted) -> Result<(), UpdateError> {
+    package.rewind()?;
     if is_zip {
-        zip::extract(file, wanted)?;
+        zip::extract(package, wanted)?;
     } else {
-        tar::extract(file, wanted)?;
+        tar::extract(package, wanted)?;
     }
     wanted.check_all_there()
 }

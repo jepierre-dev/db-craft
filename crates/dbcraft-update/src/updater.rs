@@ -1,12 +1,11 @@
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Seek, Write};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aws_lc_rs::digest::{Context, SHA256};
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::{ClientConfig, RootCertStore};
 use semver::Version;
@@ -18,6 +17,7 @@ use crate::error::UpdateError;
 use crate::folder::UpdateFolder;
 use crate::http::Http;
 use crate::installation::{this_program, Installation, Obstacle};
+use crate::note::sum_of;
 use crate::platform::Platform;
 use crate::programs;
 use crate::releases::{newest, Published, Release};
@@ -135,10 +135,10 @@ impl Updater {
         if programs::version_of(&installation.app()).is_some_and(|there| there >= *version) {
             return Ok(Outcome::AlreadyInstalled);
         }
-        tokio::select! {
+        let package = tokio::select! {
             result = self.download(version, platform, &folder, &mut tell) => result?,
             _ = cancel.wait_for(|cancel| *cancel) => return Err(UpdateError::Cancelled),
-        }
+        };
         let names = installation.programs();
         let new = folder.new_programs()?;
         let wanted = Wanted {
@@ -146,7 +146,7 @@ impl Updater {
             names: &names,
             into: &new,
         };
-        extract(&folder.package(), platform.is_zip(), &wanted)?;
+        extract(package, platform.is_zip(), &wanted)?;
         make_executable(&new, &names)?;
         go_on(&cancel)?;
         programs::check(&new, &names, version)?;
@@ -188,14 +188,15 @@ impl Updater {
         Installation::of(self.program.as_deref().ok_or(Obstacle::NotInstalled)?)
     }
 
-    /// Leaves the package on disk, only if it is the one that was signed.
+    /// Leaves the package on disk, only if it is the one that was signed. It has to be read from
+    /// the open file that this gives: nobody can have changed it for another.
     async fn download(
         &self,
         version: &Version,
         platform: Platform,
         folder: &UpdateFolder,
         tell: &mut impl FnMut(Stage),
-    ) -> Result<(), UpdateError> {
+    ) -> Result<File, UpdateError> {
         let http = self.http()?;
         let url = |name: &str| format!("{DOWNLOADS}/v{version}/{name}");
         let package = platform.package(version);
@@ -209,21 +210,21 @@ impl Updater {
 
         let mut body = http.open(&url(&package), PACKAGE_LIMIT).await?;
         let total = body.length;
-        let mut file = File::create(folder.package())?;
-        let mut sum = Context::new(&SHA256);
+        let mut file = create_package(&folder.package())?;
         let mut done = 0;
         tell(Stage::Downloading { done, total });
         while let Some(chunk) = body.chunk().await? {
-            sum.update(chunk);
             file.write_all(chunk)?;
             done += chunk.len() as u64;
             tell(Stage::Downloading { done, total });
         }
         file.sync_all()?;
-        if sum.finish().as_ref() != expected {
+        // Of what is in the disk, which is what is going to be opened: not of what arrived.
+        file.rewind()?;
+        if sum_of(&file)? != expected {
             return Err(UpdateError::BadSum);
         }
-        Ok(())
+        Ok(file)
     }
 
     /// Reads the certificates of the system each time, so that it does not keep them in memory.
@@ -239,6 +240,19 @@ impl Updater {
             .with_no_client_auth();
         Ok(Http::new(tls, route))
     }
+}
+
+/// To write it and read it back. On Windows, nobody else can write in it meanwhile.
+fn create_package(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    options.open(path)
 }
 
 fn go_on(cancel: &Cancel) -> Result<(), UpdateError> {

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use flate2::write::{DeflateEncoder, GzEncoder};
-use flate2::Compression;
+use flate2::{Compression, Crc};
 
 pub struct TempDir(pub PathBuf);
 
@@ -100,8 +100,11 @@ fn zip(entries: &[Entry]) -> Vec<u8> {
         packed.write_all(&entry.content).unwrap();
         let packed = packed.finish().unwrap();
         let (at, length) = (zip.len() as u32, entry.content.len() as u32);
-        // Version, flags, method, date and sum, which nobody looks at here.
-        let mut common = vec![20, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        // Version, flags, method and date, which nobody looks at here.
+        let mut common = vec![20, 0, 0, 0, 8, 0, 0, 0, 0, 0];
+        let mut sum = Crc::new();
+        sum.update(&entry.content);
+        common.extend(sum.sum().to_le_bytes());
         common.extend((packed.len() as u32).to_le_bytes());
         common.extend(length.to_le_bytes());
         common.extend((entry.path.len() as u16).to_le_bytes());

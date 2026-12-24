@@ -454,3 +454,31 @@ fn the_previous_version_stays_until_the_new_one_has_opened() {
     open_new(&world);
     assert_eq!(world.files().len(), 2, "{:?}", world.files());
 }
+
+/// The sum has to be of what is going to be opened, not of what arrived.
+#[test]
+fn a_package_that_changes_on_disk_is_not_installed() {
+    let world = World::new();
+    let changed = [
+        world.entry("dbcraft-mcp", b"unsigned"),
+        world.entry("dbcraft", b"unsigned"),
+    ];
+    let other = world.pack(&changed);
+    let package = world.dir.0.join(".dbcraft-update").join("package");
+    let (_keep, cancel) = watch::channel(false);
+    let mut is_changed = false;
+    let result = block_on(world.updater().install(&NEW, cancel, |stage| {
+        if matches!(stage, Stage::Downloading { done, total } if Some(done) == total) {
+            // Windows does not even let anybody write in it.
+            is_changed = std::fs::write(&package, &other).is_ok();
+        }
+    }));
+    if is_changed {
+        assert!(matches!(result, Err(UpdateError::BadSum)), "{result:?}");
+        assert_eq!(world.installed_versions(), ["0.4.0", "0.4.0"]);
+    } else {
+        result.unwrap();
+        assert_eq!(world.installed_versions(), ["0.5.0", "0.5.0"]);
+    }
+    assert_eq!(is_changed, cfg!(unix));
+}
