@@ -369,6 +369,60 @@ fn bad_messages_get_an_error_and_do_not_stop_the_server() {
         .error();
 }
 
+/// The two openings of Antigravity seen in public bug reports: a server that knows
+/// `server/discover`, and one that does not and gets a notification before the handshake.
+#[test]
+fn antigravity_can_open_a_session_in_both_ways() {
+    let folder = Folder::new();
+    let store = folder.store();
+    allow(&store, &folder.sqlite("shop", SHOP), AgentAccess::Read);
+    let info = r#"{"name":"antigravity-client","version":"v1.0.0"}"#;
+    let meta = |capabilities: &str| {
+        format!(
+            r#""_meta":{{"io.modelcontextprotocol/protocolVersion":"2026-07-28",{capabilities}
+            "io.modelcontextprotocol/clientInfo":{info}}}"#
+        )
+    };
+    let full = meta(r#""io.modelcontextprotocol/clientCapabilities":{"roots":{}},"#);
+    let send = |client: &mut Client, line: String| client.send_raw(&line.replace('\n', " "));
+    let call = r#""method":"tools/call","params":{"name":"list_connections""#;
+
+    let mut client = start(&folder);
+    let discover = r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"#;
+    send(&mut client, format!("{discover}{full}}}}}"));
+    let answer = client.receive();
+    assert_eq!(answer["result"]["supportedVersions"], json!(["2026-07-28"]));
+    let line = format!(r#"{{"jsonrpc":"2.0","id":2,{call},{full}}}}}"#);
+    send(&mut client, line);
+    assert_eq!(client.receive()["result"]["isError"], false);
+
+    // Without its capabilities the request is not valid, and the client falls back.
+    let mut client = start(&folder);
+    send(&mut client, format!("{discover}{}}}}}", meta("")));
+    assert!(client.receive()["error"]["code"].is_i64());
+    let changed = r#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#;
+    send(&mut client, changed.to_string());
+    send(
+        &mut client,
+        format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"initialize","params":{{
+            "protocolVersion":"2025-11-25","capabilities":{{"elicitation":{{"form":{{}}}}}},
+            "clientInfo":{info}}}}}"#
+        ),
+    );
+    assert_eq!(client.receive()["result"]["protocolVersion"], "2025-11-25");
+    send(&mut client, changed.to_string());
+    let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    send(&mut client, ready.to_string());
+    let line = format!(r#"{{"jsonrpc":"2.0","id":3,{call}}}}}"#);
+    send(&mut client, line);
+    assert_eq!(client.receive()["result"]["isError"], false);
+
+    for entry in store.list_agent_activity(2).unwrap() {
+        assert_eq!(entry.client.as_deref(), Some("antigravity-client v1.0.0"));
+    }
+}
+
 #[test]
 fn older_clients_work_after_their_handshake() {
     let folder = Folder::new();

@@ -139,6 +139,10 @@ los datos devueltos. Un intento de escribir o de usar algo prohibido queda como 
 de los errores de SQL. Los valores escritos dentro del SQL sí quedan. Se conservan las últimas 2.000
 llamadas. Si una llamada no se puede registrar, no se ejecuta.
 
+Antigravity se presenta como `antigravity-client` y Gemini CLI como `gemini-cli-mcp-client`; la lista
+añade el nombre de la aplicación. Los tres programas de Antigravity usan el mismo, así que no se
+distinguen.
+
 ## Registrar el servidor en un cliente
 
 La aplicación usa el módulo `dbcraft_mcp::clients`, que calcula el cambio, guarda una copia y
@@ -151,10 +155,45 @@ puede deshacerlo. Estos son los archivos:
 | Codex | `~/.codex/config.toml` | `[mcp_servers.dbcraft]` |
 | Cursor | `~/.cursor/mcp.json` | `mcpServers` |
 | VS Code | `~/.copilot/mcp-config.json` | `mcpServers` |
+| Antigravity y Antigravity IDE | `~/.gemini/config/mcp_config.json` | `mcpServers` |
+| Gemini CLI | `~/.gemini/settings.json` | `mcpServers` |
 
 El cliente lee su archivo al arrancar: después de un cambio hay que reiniciarlo. Claude Code reescribe
 el suyo a menudo: si DB Craft avisa de que ha cambiado, ciérralo y vuelve a intentarlo. Claude Desktop
 no se encuentra hasta que se abre una vez.
+
+### Antigravity
+
+La aplicación, el IDE y el programa de terminal `agy` leen el mismo archivo, así que se conectan y se
+desconectan a la vez y aparecen como una sola entrada. En lugar de reiniciar, también sirve «Refresh»
+en la lista de servidores MCP de sus ajustes, o abrir `/mcp` en `agy`.
+
+Las primeras versiones usaban `~/.gemini/antigravity/mcp_config.json` o
+`~/.gemini/antigravity-cli/mcp_config.json`. DB Craft nunca escribe en ellos: si existe uno de los dos
+y no existe la carpeta `~/.gemini/config`, considera que la versión es antigua, lo dice y no conecta
+nada. Al actualizar, Antigravity puede no llevar los servidores del archivo antiguo al nuevo.
+
+Las versiones de `agy` anteriores a la 1.1.24 no aceptan comentarios en este archivo, y las anteriores
+a la 1.1.23 no aceptan en Windows la marca BOM del principio. DB Craft no añade ninguna de las dos
+cosas, pero conserva las que ya estén.
+
+### Gemini CLI
+
+- Si existe la variable `GEMINI_CLI_HOME`, su carpeta sustituye a la personal: el archivo es
+  `$GEMINI_CLI_HOME/.gemini/settings.json`. DB Craft solo la ve si también existe para él.
+- Solo inicia servidores locales en las carpetas marcadas como de confianza.
+- DB Craft nunca escribe `trust`, que quita la pregunta antes de cada llamada. Si lo pusiste tú en la
+  entrada `dbcraft`, se conserva.
+- No pasa a los servidores las variables cuyo nombre contiene `AUTH`, `KEY` o `TOKEN`, entre otras. Una
+  de ellas es `SSH_AUTH_SOCK`: en Linux y macOS, un túnel que use el agente SSH no funcionará desde
+  Gemini CLI. Con contraseña o archivo de clave no hace falta esa variable.
+- No se ha probado con el programa real, solo con su documentación y su código fuente.
+
+### Entradas hechas a mano
+
+Si ya hay una entrada `dbcraft`, «Actualizar» cambia cómo se inicia y conserva lo demás, incluido
+`disabled` en Antigravity: si la apagaste allí, seguirá apagada. En Antigravity y Gemini CLI se quitan
+además `url`, `httpUrl`, `serverUrl`, `tcp` y `type`, porque una dirección tendría preferencia.
 
 ## Protocolo
 

@@ -27,15 +27,20 @@ pub enum ClientKind {
     Codex,
     Cursor,
     VsCode,
+    /// The application, the IDE and the terminal program, which share one file.
+    Antigravity,
+    GeminiCli,
 }
 
 impl ClientKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::ClaudeCode,
         Self::ClaudeDesktop,
         Self::Codex,
         Self::Cursor,
         Self::VsCode,
+        Self::Antigravity,
+        Self::GeminiCli,
     ];
 
     pub fn label(self) -> &'static str {
@@ -45,6 +50,8 @@ impl ClientKind {
             Self::Codex => "Codex",
             Self::Cursor => "Cursor",
             Self::VsCode => "VS Code",
+            Self::Antigravity => "Antigravity y Antigravity IDE",
+            Self::GeminiCli => "Gemini CLI",
         }
     }
 }
@@ -106,6 +113,9 @@ pub fn status<'a>(
     entry: impl Into<Option<&'a ServerEntry>>,
 ) -> ClientStatus {
     let unreadable = |error: ClientConfigError| ClientStatus::Unreadable(error.to_string());
+    if paths.is_old_version(kind) {
+        return unreadable(ClientConfigError::OldVersion);
+    }
     let text = match files::read(&paths.config_file(kind)) {
         Ok(None) if !paths.is_installed(kind) => return ClientStatus::NotInstalled,
         Ok(None) => return ClientStatus::NotRegistered,
@@ -154,6 +164,9 @@ pub fn plan_register(
     paths: &ClientPaths,
     entry: &ServerEntry,
 ) -> Result<Option<ConfigChange>, ClientConfigError> {
+    if paths.is_old_version(kind) {
+        return Err(ClientConfigError::OldVersion);
+    }
     plan(&paths.config_file(kind), |text| match kind {
         ClientKind::Codex => toml::register(text, entry),
         _ => json_edit::register(text, kind, entry),

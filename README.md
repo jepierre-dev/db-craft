@@ -27,7 +27,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - SQL completion that knows your tables, columns and foreign keys, in consoles and in table filters.
   - Large results read by pages as you scroll, sorted and filtered by the server.
   - Diagrams of your real tables and relations, one click away in the explorer ("Diagrama") and exportable to SVG and Mermaid. Edit them and review the SQL, the risks and the data that would be lost before applying anything.
-  - AI agents (optional, off by default): choose which connections your agent can read and review what it does. What it reads is sent to the provider of its model. See [docs/MCP.md](./docs/MCP.md).
+  - AI agents (optional, off by default): choose which connections your agent can read and review what it does. The app connects Claude Code, Claude Desktop, Codex, Cursor, VS Code, Antigravity and Gemini CLI for you. What it reads is sent to the provider of its model. See [docs/MCP.md](./docs/MCP.md).
   - Consoles come back the next time, encrypted, even after a crash.
   - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
@@ -38,7 +38,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
 
 DB Craft is in early development. Every version so far is a pre-release. Update from any earlier version: in all of them a read-only connection could still write, and 0.1.0 does not encrypt PostgreSQL connections. The interface is only in Spanish for now.
 
-| Feature | v0.2.0 | v0.3.1 | Limits today |
+| Feature | v0.2.0 | v0.3.2 | Limits today |
 |---|:---:|:---:|---|
 | PostgreSQL and SQLite connections | ✅ | ✅ | No other engine is planned |
 | Encrypted PostgreSQL connections | ✅ | ✅ | No client certificates or `sslrootcert` |
@@ -89,7 +89,7 @@ shasum -a 256 --check --ignore-missing SHA256SUMS.txt
 
 Both must answer `OK` next to the file name. On Windows, in PowerShell, it must print `True`:
 ```powershell
-$file = "dbcraft-v0.3.1-windows-x86_64.zip"
+$file = "dbcraft-v0.3.2-windows-x86_64.zip"
 $expected = (Select-String -Path SHA256SUMS.txt -SimpleMatch $file).Line.Split(" ")[0]
 (Get-FileHash $file -Algorithm SHA256).Hash -eq $expected
 ```

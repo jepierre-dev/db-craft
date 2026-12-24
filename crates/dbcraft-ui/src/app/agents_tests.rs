@@ -607,3 +607,36 @@ fn without_local_storage_it_says_so() {
         h.frame(Vec::new(), Modifiers::NONE);
     }
 }
+
+#[test]
+fn antigravity_is_one_entry_for_its_programs() {
+    let mut panel = Panel::open(&[]);
+    let gemini = panel.dir.0.join("home").join(".gemini");
+    let file = gemini.join("config").join("mcp_config.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "").unwrap();
+    panel.click("Aplicaciones");
+    panel
+        .h
+        .wait_for("aplicaciones", |app| app.agents.apps.is_some());
+    assert!(panel.sees("Antigravity y Antigravity IDE"));
+    assert_eq!(
+        panel.status(ClientKind::GeminiCli),
+        ClientStatus::NotInstalled
+    );
+
+    panel.click("Conectar");
+    panel
+        .h
+        .wait_for("pregunta", |app| app.confirmation.is_some());
+    let question = panel.h.app.confirmation.as_ref().unwrap();
+    assert!(question.reasons.iter().any(|r| r.contains("a la vez")));
+    panel.click("Conectar");
+    panel.wait_for_note("Antigravity y Antigravity IDE conectadas, pero");
+    assert!(panel.sees("Conectadas."));
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("dbcraft-mcp"));
+    // Nothing is written for the other application of the same folder.
+    assert_eq!(std::fs::read_dir(&gemini).unwrap().count(), 1);
+}
