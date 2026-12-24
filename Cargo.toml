@@ -30,7 +30,7 @@ eframe = "0.31"
 egui = "0.31"
 egui_extras = { version = "0.31", default-features = false }
 futures-util = "0.3"
-rfd = "0.15"
+rfd = "0.18"
 rusqlite = { version = "0.41", features = ["backup", "bundled", "chrono", "column_decltype", "serde_json"] }
 russh = { version = "0.67", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
