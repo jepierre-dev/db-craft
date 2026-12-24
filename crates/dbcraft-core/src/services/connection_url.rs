@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 /// Extracts the password from a connection string so it can live in the OS credential vault.
 ///
 /// Supports both `scheme://user:pass@host/db?password=...` and libpq `key=value` strings.
@@ -21,27 +23,59 @@ pub fn split_url_param(raw: &str, key: &str) -> (String, Option<String>) {
 /// Masks the password of any `scheme://user:pass@host` found in free text.
 pub fn redact_url_credentials(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for span in url_password_spans(text, true) {
+        out.push_str(&text[copied..span.start]);
+        out.push_str("***");
+        copied = span.end;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Where the passwords of the URLs in `text` are, in order. A quote ends a URL in free text,
+/// but inside a SQL literal it can be part of the password.
+pub(crate) fn url_password_spans(text: &str, quotes_end: bool) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
     let mut cursor = 0;
     while let Some(rel) = text[cursor..].find("://") {
-        let auth_start = cursor + rel + 3;
-        let auth_end = text[auth_start..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '\'' | '"'))
-            .map_or(text.len(), |n| auth_start + n);
-        let authority = &text[auth_start..auth_end];
-        match (authority.rfind('@'), authority.find(':')) {
-            (Some(at), Some(colon)) if colon < at => {
-                out.push_str(&text[cursor..auth_start + colon + 1]);
-                out.push_str("***");
-                cursor = auth_start + at;
-            }
-            _ => {
-                out.push_str(&text[cursor..auth_end]);
-                cursor = auth_end;
-            }
+        let scheme_end = cursor + rel;
+        let start = scheme_end + 3;
+        let end = text[start..]
+            .find(|c: char| c.is_whitespace() || (quotes_end && matches!(c, '\'' | '"')))
+            .map_or(text.len(), |n| start + n);
+        let postgres = ["postgres", "postgresql"].iter().any(|scheme| {
+            scheme_end
+                .checked_sub(scheme.len())
+                .and_then(|from| text.get(from..scheme_end))
+                .is_some_and(|written| written.eq_ignore_ascii_case(scheme))
+        });
+        if let Some(span) = password_in_authority(&text[start..end], postgres) {
+            spans.push(start + span.start..start + span.end);
         }
+        cursor = end;
     }
-    out.push_str(&text[cursor..]);
-    out
+    spans
+}
+
+/// `rest` is a URL without its scheme.
+fn password_in_authority(rest: &str, postgres: bool) -> Option<Range<usize>> {
+    let start = rest.find(':')? + 1;
+    let slash = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let at = if postgres {
+        // Its driver accepts any character before the '@', also a '/'.
+        rest.rfind('@')?
+    } else if start > slash {
+        return None;
+    } else if let Some(at) = rest[..slash].rfind('@') {
+        at
+    } else if rest[start..slash].bytes().all(|b| b.is_ascii_digit()) {
+        return None; // A port, and the '@' belongs to the path.
+    } else {
+        rest.find('@')?
+    };
+    let has_user_only = rest[..start].contains('@');
+    (start < at && !has_user_only).then_some(start..at)
 }
 
 fn split_uri(raw: &str, auth_start: usize) -> (String, Option<String>) {
@@ -191,6 +225,10 @@ mod tests {
             )
         );
         assert_eq!(
+            split("postgres://ana:cla/ve-1@db:5432/app"),
+            ("postgres://ana@db:5432/app".into(), Some("cla/ve-1".into()))
+        );
+        assert_eq!(
             split("postgres://db/app?password=abc&sslmode=require"),
             (
                 "postgres://db/app?sslmode=require".into(),
@@ -239,5 +277,20 @@ mod tests {
             redact_url_credentials("ver postgres://u:p@h/d y https://x.io:80/a"),
             "ver postgres://u:***@h/d y https://x.io:80/a"
         );
+        for (raw, expected) in [
+            ("postgres://u:cla/ve-1@db/x", "postgres://u:***@db/x"),
+            ("postgresql://u:a@b/c?d@db/x", "postgresql://u:***@db/x"),
+            ("amqp://u:cla/ve@db/x", "amqp://u:***@db/x"),
+        ] {
+            assert_eq!(redact_url_credentials(raw), expected);
+        }
+        for raw in [
+            "https://x.io:80/a@b",
+            "https://x.io/a:b@c",
+            "postgres://ana@db:5432/x?application_name=a@b",
+            "postgres://db:5432/x",
+        ] {
+            assert_eq!(redact_url_credentials(raw), raw);
+        }
     }
 }

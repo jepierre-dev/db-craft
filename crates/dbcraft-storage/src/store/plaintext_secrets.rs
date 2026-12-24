@@ -1,7 +1,7 @@
 //! Passwords that version 0.1.0 leaves in plain text, inside connection URLs and in the SQL
-//! history. It can still open a database already updated, so every start looks for them.
+//! history, also in its errors. It can still open a database already updated, so every start looks for them.
 
-use dbcraft_core::{redact_sql_secrets, split_url_password};
+use dbcraft_core::{redact_sql_error, redact_sql_secrets, split_url_password};
 use rusqlite::params;
 use uuid::Uuid;
 
@@ -13,7 +13,8 @@ mod tests;
 
 /// `user_version` while there may be plain text to remove, also as leftovers in the file.
 const PENDING: i64 = 0;
-const CLEAN: i64 = 1;
+/// Version 1 did not look at the errors of the history.
+const CLEAN: i64 = 2;
 
 struct UrlWithPassword {
     connection_id: String,
@@ -100,17 +101,21 @@ impl AppStore {
     }
 
     fn redact_history(&self) -> Result<bool, StorageError> {
-        let mut stmt = self.conn.prepare("SELECT id, sql FROM query_history")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, sql, error_message FROM query_history")?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<(i64, String)>, _>>()?;
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<Vec<(i64, String, Option<String>)>, _>>()?;
         let mut changed = false;
-        for (id, sql) in rows {
-            let redacted = redact_sql_secrets(&sql);
-            if redacted != sql {
+        for (id, sql, error) in rows {
+            let clean_sql = redact_sql_secrets(&sql);
+            // The statement tells which passwords to look for, so both change together.
+            let clean_error = error.as_deref().map(|e| redact_sql_error(&sql, e));
+            if clean_sql != sql || clean_error != error {
                 self.conn.execute(
-                    "UPDATE query_history SET sql = ?1 WHERE id = ?2",
-                    params![redacted, id],
+                    "UPDATE query_history SET sql = ?1, error_message = ?2 WHERE id = ?3",
+                    params![clean_sql, clean_error, id],
                 )?;
                 changed = true;
             }

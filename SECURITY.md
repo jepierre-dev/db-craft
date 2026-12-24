@@ -18,11 +18,11 @@ The project is maintained by volunteers and does not guarantee response times. T
 
 ## Known limitations
 
-- **Version 0.1.0 does not encrypt PostgreSQL connections.** Encryption is in `main` and will be part of the next release. Use 0.1.0 only with servers on your own computer.
+- **Version 0.1.0 does not encrypt PostgreSQL connections.** Update to 0.2.0. If you must stay on 0.1.0, use it only with servers on your own computer.
 - PostgreSQL connections to other computers use TLS and verify the server's certificate by default, against the authorities of your system and Mozilla's list. The "Cifrar sin verificar" and "Sin cifrar" options give up part of that protection: use them only on networks you trust.
 - Connections to your own computer use TLS only if the server offers it, without verifying the certificate.
 - Client certificates and the `sslrootcert` URL parameter are not supported. Install private authorities in your system, or point `SSL_CERT_FILE` to them.
-- The query history is stored unencrypted in the local application database. Passwords found in statements such as `ALTER ROLE ... PASSWORD` are redacted, but other data written in a query is kept as is.
+- The query history is stored unencrypted in the local application database. Passwords found in statements such as `ALTER ROLE ... PASSWORD`, in connection strings and in the errors that repeat them are redacted, by the same heuristic detector described below. Other data written in a query is kept as is, including values compared with or inserted into your own columns and passwords passed to functions such as `crypt('...')`.
 - Open consoles are stored in the local database, encrypted with AES-256-GCM. The key is kept in the OS credential store. The connection id and tab position are not encrypted. If no credential store is available, consoles are stored unencrypted and the app warns about it; text in which a secret is detected is not saved. That detector is heuristic: it recognizes common forms, such as passwords in `CREATE ROLE` or connection URLs, and can miss others. `.sql` files saved by the user are plain text.
 - Values given to `:name` parameters are not saved with the consoles, but the query history keeps the final SQL, values included.
 - Results that do not fit in memory are written unencrypted to a temporary file in the local data folder. It is deleted when the result or the program closes, even if it is killed, but its content is not overwritten on disk: use disk encryption if that matters to you.

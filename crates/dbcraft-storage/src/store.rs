@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use dbcraft_core::services::MigrationGuard;
-use dbcraft_core::{redact_sql_secrets, ConnectionConfig, EngineKind, TlsMode};
+use dbcraft_core::{redact_sql_error, redact_sql_secrets, ConnectionConfig, EngineKind, TlsMode};
 use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
@@ -367,7 +367,8 @@ impl AppStore {
         self.forget_deleted_tunnel(&connection_id.to_string())
     }
 
-    /// Records a query execution in the local history table, masking any credential in the SQL.
+    /// Records a query execution in the local history table, masking any credential in the SQL
+    /// and in the error, where the server can repeat it.
     pub fn record_history(&self, entry: &QueryHistoryEntry) -> Result<i64, StorageError> {
         self.conn.execute(
             r#"
@@ -385,7 +386,10 @@ impl AppStore {
                 entry.elapsed_ms as i64,
                 entry.row_count.map(|n| n as i64),
                 i64::from(entry.success),
-                entry.error_message,
+                entry
+                    .error_message
+                    .as_deref()
+                    .map(|error| redact_sql_error(&entry.sql, error)),
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -787,6 +791,61 @@ mod tests {
         assert_eq!(loaded.url.as_deref(), Some("postgres://ana@db/app"));
         let resolved = store.resolve_with_secret(&loaded).unwrap();
         assert_eq!(resolved.password.as_deref(), Some("url-secret"));
+    }
+
+    #[test]
+    fn errors_of_the_history_are_cleaned_when_updating() {
+        let secrets = Arc::new(MemorySecretStore::new());
+        // Version 1 already masked the statement, but not its error.
+        for (version, statement) in [(0, "'clave-1"), (1, "'***'"), (0, "clave-1")] {
+            let dir = std::env::temp_dir().join(format!("dbcraft-store-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("old.sqlite");
+            let store = AppStore::open_at_path(&path, secrets.clone()).unwrap();
+            let insert = "INSERT INTO query_history
+                 (connection_name, engine, sql, executed_at, elapsed_ms, success, error_message)
+                 VALUES ('old', 'postgres', ?1, '2026-01-01T00:00:00Z', 1, 0, ?2)";
+            let sql = format!("ALTER ROLE ana PASSWORD {statement}");
+            let error = "ERROR: unterminated quoted string at or near \"'clave-1\"";
+            store.conn.execute(insert, params![sql, error]).unwrap();
+            let ordinary = "ERROR: relation \"x\" does not exist";
+            let other = params!["SELECT * FROM x", ordinary];
+            store.conn.execute(insert, other).unwrap();
+            store
+                .conn
+                .execute_batch(&format!("PRAGMA user_version = {version};"))
+                .unwrap();
+            drop(store);
+
+            let store = AppStore::open_at_path(&path, secrets.clone()).unwrap();
+            let history = store.list_history(None, 10).unwrap();
+            assert_eq!(history[0].error_message.as_deref(), Some(ordinary));
+            assert_eq!(history[1].sql, "ALTER ROLE ana PASSWORD '***'");
+            let cleaned = history[1].error_message.as_deref().unwrap();
+            assert!(cleaned.starts_with("ERROR: unterminated quoted string at or near"));
+            assert!(cleaned.contains("***"), "{cleaned}");
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+                assert!(!bytes.windows(7).any(|w| w == b"clave-1"));
+            }
+            drop(store);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_new_error_is_saved_without_the_password() {
+        let store = AppStore::open_in_memory().unwrap();
+        let mut entry = history_entry("ALTER ROLE ana PASSWORD clave");
+        entry.success = false;
+        entry.error_message = Some("ERROR: syntax error at or near \"clave\"".to_string());
+        store.record_history(&entry).unwrap();
+        let saved = store.list_history(None, 1).unwrap().remove(0);
+        assert_eq!(saved.sql, "ALTER ROLE ana PASSWORD '***'");
+        assert_eq!(
+            saved.error_message.as_deref(),
+            Some("ERROR: syntax error at or near \"***\"")
+        );
     }
 
     #[test]

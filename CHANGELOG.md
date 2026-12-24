@@ -22,19 +22,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A table that grows in a diagram moves the one it would cover, only as far as needed. The place you gave to that table is still the one saved.
 - The diagram and the suggestions share one copy of the schema in memory, which is read again only when the database has changed. Exploring the database never waits for the suggestions to read it.
 
+- **Going back to 0.2.0 or earlier:** those versions cannot open the connections that use an SSH tunnel. They show a server name ending in `.invalid` that says so, and never connect directly. A server or password typed there for such a connection is discarded; its other changes are kept. A copy made there has no tunnel and does not work.
+
 ### Fixed
 - Typing in a console with the cursor out of view brings it back into view.
+- When the server goes away while it saves, consoles and cell edits say that it is not known whether the changes were saved, instead of showing it as an ordinary error.
 
 ### Security
 - An SSH server whose key has changed or is revoked is always rejected, and so is one for which DB Craft and `known_hosts` disagree. SSH passwords and passphrases are kept in the OS credential store.
 - Every start moves to the OS credential store the passwords found inside connection URLs, not only the first one after updating. Version 0.1.0 could write them again in a database already updated.
+- Marking a connection as production also stops the changes of a diagram that were already being applied, before each step that cannot be undone. An index that PostgreSQL is already building without blocking the table is finished first.
+- Changing the user of a production connection withdraws the permission of agents to read its rows, and an agent never uses the password of another version of a connection.
 
-## [0.2.0] - release date pending
+## [0.2.0] - 2026-12-23
 
 ### Security
 - **Breaking:** PostgreSQL connections to other computers are encrypted and verify the server's certificate by default. Servers without TLS, or with a certificate your system does not trust, are rejected until you change "Cifrado" in the connection. The `sslmode` of a URL is honored.
 - Passwords written inside a connection URL are moved to the OS credential store. Existing connections are migrated on first start.
-- Passwords in SQL statements are redacted from the query history, which now keeps the last 5000 entries.
+- Passwords in SQL statements are redacted from the query history, also when the server repeats them in its error. Entries already saved are cleaned on the first start. The history now keeps the last 5000 entries.
 - Row edits run in one transaction and are rolled back unless each statement affects exactly one row.
 - Queries and edits are bound to the connection they were started on, so switching connection can no longer send them to another database.
 - PostgreSQL literals with backslashes, `NUMERIC` values and binary data are escaped correctly in generated SQL.

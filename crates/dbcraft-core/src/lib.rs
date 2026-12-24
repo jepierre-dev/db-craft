@@ -18,9 +18,9 @@ pub use ports::{
 pub use services::{
     apply_row_edits, assess_risk, build_diff_sql, build_explain_sql, build_table_query,
     ends_in_code, escapes_read_only, find_parameters, format_sql, format_statements_in,
-    leading_keywords, parameter_names, redact_sql_secrets, split_statements, split_url_param,
-    split_url_password, statement_at_offset, substitute_parameters, summarize, tokenize,
-    tries_to_write, write_export, CellRange, DriverRegistry, ExportFormat, GridChangeSet,
+    leading_keywords, parameter_names, redact_sql_error, redact_sql_secrets, split_statements,
+    split_url_param, split_url_password, statement_at_offset, substitute_parameters, summarize,
+    tokenize, tries_to_write, write_export, CellRange, DriverRegistry, ExportFormat, GridChangeSet,
     InsertTarget, ParameterValue, PendingCellEdit, Selection, SelectionSummary, SortDirection,
     SqlParameter, SqlStatement, StatementRisk, TableQuery, TokenKind,
 };
