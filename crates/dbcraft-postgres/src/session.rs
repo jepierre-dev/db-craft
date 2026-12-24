@@ -7,9 +7,9 @@ use dbcraft_core::domain::schema::{
 };
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
-    escapes_read_only, leading_keywords, CancelHandle, ColumnMeta, DatabaseSession, DbError,
-    ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage, RowStoreBuilder,
-    ServerInfo, TableDetails, TxState,
+    escapes_read_only, leading_keywords, tokenize, CancelHandle, ColumnMeta, DatabaseSession,
+    DbError, ExecutionOutcome, MetadataNode, ObjectPath, QueryOptions, ResultSet, RowPage,
+    RowStoreBuilder, ServerInfo, TableDetails, TxState,
 };
 use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
@@ -98,7 +98,11 @@ impl PostgresSession {
             let slot = &self.cursor;
             cursor::open(&self.client, slot, &stmt, sql, options, in_transaction).await?
         } else {
-            self.run_as_written(&stmt, options, failed).await?
+            let page = self.run_as_written(&stmt, options, failed).await;
+            match saves_when_it_ends(TxState::Idle, sql) {
+                true => page.map_err(ReadError::after_a_done_write)?,
+                false => page?,
+            }
         };
         Ok(Output::Rows {
             columns: column_metadata(&stmt),
@@ -252,8 +256,15 @@ fn saves_when_it_ends(current: TxState, sql: &str) -> bool {
         }
         (
             TxState::Idle,
-            Some("BEGIN" | "START" | "SHOW" | "SET" | "RESET" | "DISCARD" | "LISTEN"),
+            Some(
+                "BEGIN" | "START" | "SHOW" | "SET" | "RESET" | "DISCARD" | "LISTEN" | "PREPARE"
+                | "DEALLOCATE" | "FETCH" | "MOVE" | "CLOSE",
+            ),
         ) => false,
+        // With `ANALYZE` it runs what it explains, unless told otherwise.
+        (TxState::Idle, Some("EXPLAIN")) => tokenize(sql)
+            .iter()
+            .any(|t| t.is_word(sql, "ANALYZE") || t.is_word(sql, "ANALYSE")),
         (TxState::Idle, _) => true,
         (TxState::InTransaction, Some("COMMIT" | "END")) => true,
         (TxState::InTransaction, Some("PREPARE")) => second == Some("TRANSACTION"),
@@ -407,6 +418,12 @@ mod tests {
             (Idle, "COMMIT", false),
             (Idle, "BEGIN", false),
             (Idle, "SHOW search_path", false),
+            (Idle, "PREPARE p AS INSERT INTO t VALUES (1)", false),
+            (Idle, "EXECUTE p", true),
+            (Idle, "EXPLAIN (COSTS off) DELETE FROM t", false),
+            (Idle, "EXPLAIN ANALYZE DELETE FROM t", true),
+            (Idle, "explain (verbose, analyse) DELETE FROM t", true),
+            (Idle, "WITH d AS (DELETE FROM t RETURNING *) TABLE d", true),
             (InTransaction, "INSERT INTO t VALUES (1)", false),
             (InTransaction, "-- fin\nCOMMIT", true),
             (InTransaction, "END", true),

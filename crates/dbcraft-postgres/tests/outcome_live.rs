@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use dbcraft_core::{
     ConnectionConfig, DatabaseDriver, DatabaseSession, DbError, DbValue, ExecutionOutcome,
-    QueryOptions, ResultSet, TxState,
+    QueryOptions, ResultSet, RowPool, RowSpace, TxState,
 };
 use dbcraft_postgres::PostgresDriver;
 use TxState::{FailedTransaction, Idle, InTransaction};
@@ -107,6 +107,42 @@ async fn a_write_with_more_rows_than_fit_tells_if_it_fails_at_the_end() {
     let rs = ten_rows(&mut s, sql).await.unwrap();
     assert!(rs.truncated && rs.more.is_none() && rs.rows.len() == 10);
     assert_eq!(number(&mut s, "SELECT count(*) FROM parent").await, 550);
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn rows_that_cannot_be_kept_do_not_hide_that_the_write_was_done() {
+    let mut s = open().await;
+    let no_room = || QueryOptions {
+        space: RowSpace::new(RowPool::new(0, None)),
+        ..QueryOptions::default()
+    };
+    let insert = "INSERT INTO parent SELECT g FROM generate_series(51, 90) g RETURNING id";
+    let err = s.execute(insert, no_room()).await.unwrap_err();
+    assert!(matches!(err, DbError::Storage(_)), "{err}");
+    let told = err.to_string();
+    assert!(told.contains("sus cambios sí se hicieron"), "{told}");
+    assert!(told.contains("toda la memoria permitida"), "{told}");
+    let count = "SELECT count(*) FROM parent";
+    assert_eq!(number(&mut s, count).await, 90);
+
+    // Not if the server rejected it, nor if it changes nothing.
+    let orphans = "INSERT INTO child SELECT g FROM generate_series(100, 500) g RETURNING id";
+    let err = s.execute(orphans, no_room()).await.unwrap_err();
+    assert!(err.to_string().contains("foreign key"), "{err}");
+    let function = "CREATE FUNCTION pg_temp.add(i int) RETURNS int LANGUAGE sql AS \
+                    'INSERT INTO parent VALUES (i) RETURNING id'";
+    run(&mut s, function).await;
+    // The last one is undone, because it runs in a transaction of the app.
+    for sql in [
+        "SHOW search_path",
+        "SELECT g FROM generate_series(1, 9) g",
+        "SELECT pg_temp.add(g) FROM generate_series(201, 209) g",
+    ] {
+        let err = s.execute(sql, no_room()).await.unwrap_err();
+        assert!(!err.to_string().contains("sus cambios"), "{sql}: {err}");
+    }
+    assert_eq!(number(&mut s, count).await, 90);
 }
 
 /// Its rows arrive at once, but saving them takes far longer than any test.

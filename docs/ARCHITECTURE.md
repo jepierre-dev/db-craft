@@ -105,7 +105,7 @@ Detalles que no deben romperse:
 
 Detalles que no deben romperse:
 
-- **Efectos completos (PostgreSQL).** Si una consulta escribe, por ejemplo mediante una función, se ejecuta hasta el final antes de confirmar, igual que en *autocommit*. El resultado queda marcado como parcial. `INSERT ... RETURNING`, los `WITH` que escriben y lo que `DECLARE CURSOR` no admite se ejecutan tal cual, sin cursor.
+- **Efectos completos (PostgreSQL).** Si una consulta escribe, por ejemplo mediante una función, se ejecuta hasta el final antes de confirmar, igual que en *autocommit*. El resultado queda marcado como parcial. `INSERT ... RETURNING`, los `WITH` que escriben y lo que `DECLARE CURSOR` no admite se ejecutan tal cual, sin cursor, y se leen hasta la última fila aunque solo se guarden las que caben: el servidor aún puede rechazarlos al final.
 - **Transacciones del usuario (PostgreSQL).** El cursor vive dentro de ellas, sin abrirlas ni cerrarlas, y un fallo al leer más se deshace con un *savepoint*.
 - **Repetición segura (SQLite).** Solo se repiten consultas de solo lectura sin funciones no deterministas conocidas. Una huella de las filas saltadas detecta si los datos cambiaron; en ese caso la lectura se detiene y se avisa, sin mezclar versiones.
 - **Fallos.** Las filas ya leídas se conservan, y la interfaz explica por qué no hay más y cómo continuar.

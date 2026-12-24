@@ -68,6 +68,18 @@ impl DbError {
         }
     }
 
+    /// For a write that ended well: if only the rows it returned could not be kept, the user must
+    /// not take it for a failed one and repeat it. Any other error stays as it is.
+    pub fn after_a_done_write(self) -> Self {
+        match self {
+            Self::Storage(reason) => Self::Storage(format!(
+                "La sentencia terminó bien y sus cambios sí se hicieron: no la repitas. Solo no \
+                 se pudieron mostrar las filas que devolvió ({reason})"
+            )),
+            other => other,
+        }
+    }
+
     /// Somebody asked for more rows of a read that is not open any more.
     pub fn read_ended() -> Self {
         DbError::ReadEnded("pasó un tiempo sin usarse o se ejecutó otra cosa".to_string())

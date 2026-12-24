@@ -84,7 +84,8 @@ pub(crate) fn start(
         .and_then(|()| reader.page(&mut rows, options.max_rows.max(1)));
     // SQLite can still reject the whole statement after its last row, and only says so there.
     let page = if writes {
-        reader.discard_the_rest(&mut rows).and(page)
+        let ended = reader.discard_the_rest(&mut rows);
+        ended.and(page).map_err(DbError::after_a_done_write)
     } else {
         page
     };

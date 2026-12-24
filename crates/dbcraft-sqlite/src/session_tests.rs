@@ -1,4 +1,6 @@
-use dbcraft_core::{apply_row_edits, DatabaseDriver, DbValue, EngineKind, ObjectKind, ResultSet};
+use dbcraft_core::{
+    apply_row_edits, DatabaseDriver, DbValue, EngineKind, ObjectKind, ResultSet, RowPool, RowSpace,
+};
 
 use super::*;
 use crate::SqliteDriver;
@@ -343,6 +345,24 @@ async fn a_write_with_more_rows_than_fit_tells_if_it_fails_at_the_end() {
     let err = s.execute(&sql, paged(10)).await.unwrap_err();
     assert!(err.to_string().contains("FOREIGN KEY"), "{err}");
     assert_eq!(count(s, "SELECT count(*) FROM t").await, DbValue::Int(0));
+}
+
+#[tokio::test]
+async fn rows_that_cannot_be_kept_do_not_hide_that_the_write_was_done() {
+    let mut session = session_with(&["CREATE TABLE t (id INTEGER, v TEXT)"]).await;
+    let s = session.as_mut();
+    let no_room = || QueryOptions {
+        space: RowSpace::new(RowPool::new(0, None)),
+        ..QueryOptions::default()
+    };
+    let sql = format!("{} RETURNING id", numbers(25));
+    let err = s.execute(&sql, no_room()).await.unwrap_err();
+    assert!(matches!(err, DbError::Storage(_)), "{err}");
+    let told = err.to_string();
+    assert!(told.contains("sus cambios sí se hicieron"), "{told}");
+    assert_eq!(count(s, "SELECT count(*) FROM t").await, DbValue::Int(25));
+    let err = s.execute("SELECT * FROM t", no_room()).await.unwrap_err();
+    assert!(!err.to_string().contains("sus cambios"), "{err}");
 }
 
 #[tokio::test]
