@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 - A PostgreSQL connection marked as read-only could be opened for writing by hiding part of a `BEGIN`, `SET` or `RESET` after a comment ended by a carriage return. In the same way, an AI agent could call functions that it is not allowed to use, such as the ones that cancel the queries of others. It could not write.
 
-## [0.3.0] - release date pending
+## [0.3.0] - 2026-12-24
 
 ### Added
 - AI agents can read the connections you choose, through a local MCP server that ships with the app. Everything is off by default, passwords are never shared and agents cannot write to your databases. Reading rows of a production connection needs its own confirmation, which is withdrawn if its user, its destination or its environment changes. See [docs/MCP.md](./docs/MCP.md) for what is guaranteed and what is not.
@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - When a write is done but there is no room for the rows it returns, the app says so, so that nobody repeats it.
 - A `COMMIT` of a PostgreSQL transaction that had already failed says that it was undone and nothing was saved, instead of looking like a success, and a script stops there.
 - When a statement of a script fails, the message says which of the previous ones were saved, which were undone and which are still pending in an open transaction.
+- In a `:memory:` database, "Leer todo" no longer stops by itself when the app cancels a read of the schema of its own.
 - Closing right after typing in a console a password that cannot be saved no longer loses the text without asking.
 - `Enter` on a column header always selects the column. It used to sort the rows if the mouse was over the arrow.
 - A question that takes the place of another one, such as closing the app while it is asking something, starts at "Cancelar". `Enter` could accept it.
@@ -50,7 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 - Every start moves to the OS credential store the passwords found inside connection URLs, not only the first one after updating. Version 0.1.0 could write them again in a database already updated.
 
-## [0.2.0] - 2026-12-23
+## [0.2.0] - 2026-12-24
 
 ### Security
 - **Breaking:** PostgreSQL connections to other computers are encrypted and verify the server's certificate by default. Servers without TLS, or with a certificate your system does not trust, are rejected until you change "Cifrado" in the connection. The `sslmode` of a URL is honored.
