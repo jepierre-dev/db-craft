@@ -6,8 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-24
+
 ### Security
-- An AI agent with read access could, through the MCP tools that take SQL, call some PostgreSQL functions that are not meant for it: among them, functions that run SQL written inside a text, and so reach anything the connection's database user is allowed to do, with the read-only transaction no longer in the way. It could not change the data of the connected database by this path. The list of functions kept out of an agent's reach was reviewed against PostgreSQL 17 and 19 and the extensions that ship with them, and now also covers calls written after a dot. As before, only a database user with just the permissions it needs fully bounds what an agent can do; see [docs/MCP.md](./docs/MCP.md) and [SECURITY.md](./SECURITY.md#known-limitations). Versions 0.3.0 to 0.3.2 are affected.
+- An AI agent with read access could call some PostgreSQL functions that are not meant for agents, among them functions that run SQL written inside a text. The connection still refused direct writes, but what else could be reached depended on the permissions of the database user and on the extensions installed: with a superuser, an agent could read files of the server. If an extension that opens other connections is installed, writing through it cannot be ruled out. The list of functions was reviewed against PostgreSQL 17 and 19 and the extensions that come with them, and calls written after a dot are now found too. Only connections with access for agents are affected, in versions 0.3.0 to 0.3.2.
+
+The list is a precaution, not a boundary: it does not see what a function of your own calls. Give agents a database user that can only read and is not a superuser. See [docs/MCP.md](./docs/MCP.md) and [SECURITY.md](./SECURITY.md#known-limitations).
 
 ## [0.3.2] - 2026-12-24
 
