@@ -18,6 +18,7 @@ pub mod sql_safety;
 pub mod sql_splitter;
 pub mod summary;
 pub mod table_query;
+pub mod write_review;
 
 pub use batch::apply_row_edits;
 pub use connection_url::{split_url_param, split_url_password};
@@ -35,7 +36,11 @@ pub use secrets_redaction::{redact_sql_error, redact_sql_secrets};
 pub use selection::{CellRange, Selection};
 pub use sql_formatter::{format_sql, format_statements_in};
 pub use sql_lexer::{ends_in_code, leading_keywords, tokenize, tokenize_for, TokenKind};
-pub use sql_safety::{assess_risk, escapes_read_only, tries_to_write, StatementRisk};
+pub use sql_safety::{assess_risk, assess_risks, escapes_read_only, tries_to_write, StatementRisk};
 pub use sql_splitter::{split_statements, statement_at_offset, SqlStatement};
 pub use summary::{summarize, SelectionSummary};
 pub use table_query::{build_table_query, SortDirection, TableQuery};
+pub use write_review::{
+    review_write, RefusalReason, ReviewedStatement, WriteFingerprint, WriteKind, WriteRefusal,
+    WriteReview,
+};

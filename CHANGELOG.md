@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- The warnings before deleting or changing all the rows of a table no longer miss statements that the engine runs but the app took for part of a comment, a text or a name: after a lone carriage return or a text continued on another line in PostgreSQL, and after nested comments, names in brackets or backticks, or odd characters in SQLite.
+
+### Security
+- A PostgreSQL connection marked as read-only could be opened for writing by hiding part of a `BEGIN`, `SET` or `RESET` after a comment ended by a carriage return. In the same way, an AI agent could call functions that it is not allowed to use, such as the ones that cancel the queries of others. It could not write.
+
 ## [0.3.0] - release date pending
 
 ### Added
