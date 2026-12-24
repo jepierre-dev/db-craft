@@ -121,6 +121,8 @@ pub async fn serve(
     }
 
     pending.cancel_all();
+    // Also those that no call is waiting for.
+    let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, server.gate.close_desk()).await;
     let all = async { while tasks.join_next().await.is_some() {} };
     let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, all).await;
     tasks.abort_all();

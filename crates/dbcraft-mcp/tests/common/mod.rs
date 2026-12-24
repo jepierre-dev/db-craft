@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{AgentAccess, ConnectionConfig};
+use dbcraft_core::{AgentAccess, ConnectionConfig, WriteTarget};
 use dbcraft_storage::{AppStore, MemorySecretStore};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -55,7 +55,12 @@ impl Drop for Folder {
 pub fn allow(store: &AppStore, config: &ConnectionConfig, access: AgentAccess) {
     store.set_agents_enabled(true).unwrap();
     store.save_connection(config).unwrap();
-    store.set_agent_access(config.id, access).unwrap();
+    if access == AgentAccess::Write {
+        let shown = WriteTarget::of(config);
+        assert!(store.allow_agent_writes(&shown).unwrap());
+    } else {
+        store.set_agent_access(config.id, access).unwrap();
+    }
 }
 
 pub struct Client {

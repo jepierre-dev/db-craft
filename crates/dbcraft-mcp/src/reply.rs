@@ -16,11 +16,18 @@ pub(crate) struct Reply {
     pub data: Option<Value>,
     pub rows: Option<u64>,
     pub truncated: bool,
+    /// SQL of the agent, on its way back in a block of its own.
+    pub script: Option<String>,
+    pub is_error: bool,
+    /// What the activity record says, if it is not what the rest implies.
+    pub outcome: Option<AgentOutcome>,
 }
 
 impl Reply {
     pub fn outcome(&self) -> AgentOutcome {
-        if self.truncated {
+        if let Some(outcome) = self.outcome {
+            outcome
+        } else if self.truncated {
             AgentOutcome::Truncated
         } else {
             AgentOutcome::Completed
@@ -28,7 +35,11 @@ impl Reply {
     }
 
     pub fn into_result(self) -> Value {
-        tool_result(self.notes, self.data.as_ref(), false)
+        let mut result = tool_result(self.notes, self.data.as_ref(), self.is_error);
+        if let (Some(script), Some(content)) = (self.script, result["content"].as_array_mut()) {
+            content.push(json!({ "type": "text", "text": script }));
+        }
+        result
     }
 }
 

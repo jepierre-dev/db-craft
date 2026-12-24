@@ -97,6 +97,7 @@ fn page(model: &SchemaModel, arguments: &Arguments, max_bytes: usize) -> Reply {
         data: Some(data),
         rows: None,
         truncated: has_more || oversized > 0,
+        ..Reply::default()
     }
 }
 

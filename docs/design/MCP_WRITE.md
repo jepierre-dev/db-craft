@@ -118,16 +118,23 @@ application still says what happened. Altering only the row gives `unknown`.
 - `check_write(proposal)`: waits up to 25 s for the answer. It only knows the proposals of its own
   process, so an agent cannot look at those of another.
 
-They are always listed, like the others, and marked `readOnlyHint: false`, `destructiveHint: true`,
-`idempotentHint: false`. The six tools of 0.3.0 do not change. The instructions of the server, which
-say «Todo es de solo lectura», do.
+They are always listed, like the others. `propose_write` is marked `readOnlyHint: false`,
+`destructiveHint: true`, `idempotentHint: false`. `check_write` changes nothing, so it keeps the marks
+of a read, and clients need not ask before each wait. The six tools of 0.3.0 do not change, except that
+`list_connections` explains `write`. The instructions of the server, which said «Todo es de solo
+lectura», do.
 
-Cancelling the call, or closing the client, withdraws a pending proposal. Once running, only the user
-can stop it.
+Cancelling either call, or closing the client, withdraws a pending proposal. Once running, only the
+user can stop it. If the server is killed it cannot withdraw anything: the proposal waits until it
+expires, and the user may still approve it.
+
+The answer is given even if the permission was withdrawn meanwhile: an agent that did not know that its
+change was saved could propose it again.
 
 | Status | What it says |
 |---|---|
 | `pending` | Waiting for the user. Use `check_write`; do not propose it again |
+| `running` | Approved, and not finished yet. Use `check_write` |
 | `done` | Approved and saved, with the rows affected by each statement |
 | `rejected` | The user said no. Do not insist or rephrase it |
 | `expired`, `void`, `withdrawn` | Not run. `void` says that something changed, never what |
@@ -280,7 +287,7 @@ name is drawn like this. «Copiar SQL» copies the original.
 |---|---|
 | SQL | 16,000 bytes and 50 statements. A person has to read it; more comes back as a script |
 | Reason | 300 characters |
-| Waiting | 3 per server process, 5 in total |
+| Waiting | 3 per server process, counting the one that is running, and 5 in total |
 | Expiry | 10 minutes from its creation, also while the dialog is open |
 | The same SQL after a rejection | Refused until the application closes, on that connection, ignoring spaces and comments |
 | 3 rejections in a row on a connection | Refused for 10 minutes |
@@ -290,7 +297,9 @@ not count as rejections.
 
 ## 9. History
 
-- The server records `propose_write` in `agent_activity`, as any call.
+- The server records `propose_write` in `agent_activity`, as any call. Its entry stays open
+  («Sin terminar») until the proposal ends, however many calls that takes, and then has that outcome.
+  Each `check_write` has an entry of its own, with the connection.
 - The approver adds another entry with the decision. For an approval it is written **before** running
   (`begin_agent_write`) and completed after, so a crash leaves «No se sabe si se guardó».
 - Each end has its own outcome, given by `ProposalAnswer::outcome` and `ProposalStatus::outcome`. 0.3.0
@@ -351,7 +360,7 @@ Temporary `DBCRAFT_DATA_DIR`, a vault in memory and `wk_mcp` only.
 | 5 | Proposals: seal, table, states and approver lock | storage: `proposals/{mod,seal,approver,sender}.rs`, `store/lock.rs` | 1 |
 | 6 | PostgreSQL writer | postgres: `approved_write.rs`, `driver.rs` | 1, 2 |
 | 7 | SQLite writer | sqlite: `approved_write.rs`, `driver.rs` | 1, 2 |
-| 8 | The two tools | mcp: `tools/{propose,definitions,mod}.rs`, `gate.rs`, `limits.rs`, `protocol/era.rs`, `tests/no_way_to_write.rs` | 2, 4, 5 |
+| 8 | The two tools | mcp: `desk.rs`, `tools/{propose,job,definitions,mod}.rs`, `gate.rs`, `reply.rs`, `server.rs`, `limits.rs`, `protocol/era.rs`, `tests/{proposals,no_way_to_write}.rs` | 2, 4, 5 |
 | 9 | Approver: polling, checks, execution, limits | ui: `runtime/write_desk.rs`, `runtime/write_run.rs`, `app/agent_writes.rs`, `app.rs` | 4–7 |
 | 10 | Dialog and notice, with invented proposals until 9 is ready | ui: `state/write_review.rs`, `views/write_dialog.rs` | 1–3 |
 | 11 | «Escritura» in the panel, and the new outcomes | ui: `views/agents/{access,activity}.rs`, `state/agents.rs`, `app/agents.rs` | 4, 9, 10 |

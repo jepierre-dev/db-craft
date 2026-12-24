@@ -8,16 +8,20 @@ pub(crate) enum Tool {
     RunReadQuery,
     ExplainQuery,
     DraftMigration,
+    ProposeWrite,
+    CheckWrite,
 }
 
 impl Tool {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::ListConnections,
         Self::DescribeSchema,
         Self::DrawDiagram,
         Self::RunReadQuery,
         Self::ExplainQuery,
         Self::DraftMigration,
+        Self::ProposeWrite,
+        Self::CheckWrite,
     ];
 
     pub fn name(self) -> &'static str {
@@ -28,6 +32,8 @@ impl Tool {
             Self::RunReadQuery => "run_read_query",
             Self::ExplainQuery => "explain_query",
             Self::DraftMigration => "draft_migration",
+            Self::ProposeWrite => "propose_write",
+            Self::CheckWrite => "check_write",
         }
     }
 
@@ -43,6 +49,8 @@ impl Tool {
             Self::RunReadQuery => "Consultar filas",
             Self::ExplainQuery => "Ver el plan de una consulta",
             Self::DraftMigration => "Redactar una migración",
+            Self::ProposeWrite => "Proponer un cambio",
+            Self::CheckWrite => "Ver qué pasó con una propuesta",
         }
     }
 
@@ -50,7 +58,8 @@ impl Tool {
         match self {
             Self::ListConnections => {
                 "Devuelve las conexiones de DB Craft que el usuario deja usar, con su motor, su \
-                 entorno y su permiso: «schema» (solo la estructura) o «read» (también filas)."
+                 entorno y su permiso: «schema» (solo la estructura), «read» (también filas) o \
+                 «write» (además, proponer cambios)."
             }
             Self::DescribeSchema => {
                 "Describe tablas, columnas, claves, índices, enumerados y demás objetos de una \
@@ -74,6 +83,19 @@ impl Tool {
                 "Redacta el SQL que lleva la estructura de una base de datos a la de otra, o el \
                  que la crea desde cero si no se indica «current_connection». Explica cada paso, su riesgo, lo que se perdería y lo que no puede hacer. No ejecuta nada: es \
                  un borrador para que lo revise una persona. No lee filas."
+            }
+            Self::ProposeWrite => {
+                "Propone un cambio de filas o de estructura. DB Craft se lo enseña al usuario y \
+                 solo lo ejecuta si lo aprueba, en una transacción: todo o nada. Espera la \
+                 respuesta unos segundos; si aún no la hay, devuelve «pending» y un \
+                 identificador para check_write. Úsala solo si el usuario ha pedido el cambio. No \
+                 admite órdenes de transacción, funciones, triggers, DO, CALL, roles ni permisos. \
+                 En producción no ejecuta nada: devuelve el SQL para dárselo al usuario. Necesita \
+                 permiso «write»."
+            }
+            Self::CheckWrite => {
+                "Dice cómo va una propuesta de propose_write hecha en esta sesión, y espera unos \
+                 segundos si el usuario aún no ha respondido. No propone nada de nuevo."
             }
         }
     }
@@ -175,6 +197,37 @@ impl Tool {
                 }),
                 json!(["wanted_connection"]),
             ),
+            Self::ProposeWrite => (
+                json!({
+                    "connection": connection,
+                    "sql": {
+                        "type": "string",
+                        "description": "Una o varias sentencias completas, separadas por «;» y \
+                            sin parámetros. El usuario las verá tal cual: 16000 bytes y 50 \
+                            sentencias como mucho."
+                    },
+                    "max_rows": {
+                        "type": "integer", "minimum": 1,
+                        "description": "Filas que pueden cambiar, como mucho, entre todas las \
+                            sentencias. Si cambian más, se deshace todo. Obligatorio con INSERT, \
+                            UPDATE, DELETE y MERGE."
+                    },
+                    "reason": {
+                        "type": "string", "maxLength": 300,
+                        "description": "Para qué es el cambio, en una frase para el usuario."
+                    }
+                }),
+                json!(["connection", "sql"]),
+            ),
+            Self::CheckWrite => (
+                json!({
+                    "proposal": {
+                        "type": "string",
+                        "description": "Identificador que devolvió propose_write."
+                    }
+                }),
+                json!(["proposal"]),
+            ),
         };
         json!({
             "type": "object",
@@ -188,15 +241,16 @@ impl Tool {
 /// Always the same and in the same order, whatever the permissions are.
 pub(crate) fn definitions() -> Vec<Value> {
     let describe = |tool: Tool| {
+        let proposes = tool == Tool::ProposeWrite;
         json!({
             "name": tool.name(),
             "title": tool.title(),
             "description": tool.description(),
             "inputSchema": tool.input_schema(),
             "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
+                "readOnlyHint": !proposes,
+                "destructiveHint": proposes,
+                "idempotentHint": !proposes,
                 "openWorldHint": false
             }
         })
@@ -208,6 +262,7 @@ pub(crate) fn definitions() -> Vec<Value> {
 mod tests {
     use super::*;
     use crate::limits::Limits;
+    use dbcraft_core::services::write_review::{MAX_WRITE_BYTES, MAX_WRITE_STATEMENTS};
 
     #[test]
     fn the_descriptions_state_the_real_limits() {
@@ -223,6 +278,8 @@ mod tests {
                 limits.default_timeout.as_secs(),
                 limits.max_timeout.as_secs()
             ),
+            format!("{MAX_WRITE_BYTES} bytes y {MAX_WRITE_STATEMENTS} sentencias"),
+            format!("\"maxLength\":{}", limits.max_reason_chars),
         ] {
             assert!(text.contains(&expected), "{expected}");
         }

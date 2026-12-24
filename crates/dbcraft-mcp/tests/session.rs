@@ -38,10 +38,14 @@ fn a_whole_session() {
     assert_eq!(*versions, json!(["2026-07-28"]));
     let tools = client.request("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(tools.len(), 6);
-    assert!(tools
-        .iter()
-        .all(|t| t["annotations"]["readOnlyHint"] == true));
+    assert_eq!(tools.len(), 8);
+    for tool in tools {
+        let hints = &tool["annotations"];
+        let proposes = tool["name"] == "propose_write";
+        assert_eq!(hints["readOnlyHint"], !proposes, "{tool}");
+        assert_eq!(hints["destructiveHint"], proposes, "{tool}");
+        assert_eq!(hints["idempotentHint"], !proposes, "{tool}");
+    }
 
     let list = client.call("list_connections", json!({})).ok().data;
     assert_eq!(list["connections"].as_array().unwrap().len(), 2);
