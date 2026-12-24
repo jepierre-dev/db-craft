@@ -105,6 +105,8 @@ async fn a_whole_session_without_ever_showing_the_password() {
         "SELECT set_config('transaction_read_only', 'off', false)",
         "COPY dbc_test_mcp.t TO PROGRAM 'true'",
         "SELECT pg_read_file('postgresql.conf')",
+        "SELECT ts_rewrite('a'::tsquery, 'SELECT ''a''::tsquery, ''b''::tsquery')::text",
+        "SELECT s.pg_terminate_backend FROM generate_series(0, 0) AS s",
         "CREATE TABLE dbc_test_mcp.u ()",
         "SELECT no_existe",
     ] {
