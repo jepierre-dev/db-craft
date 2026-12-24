@@ -15,6 +15,7 @@
 - **`dbcraft-sqlite`**: wrapper sobre `rusqlite` (`bundled`) ejecutado en un hilo dedicado por sesión con `InterruptHandle` para cancelación.
 - **`dbcraft-postgres`**: wrapper sobre `tokio-postgres` con `CancelToken`, tipado exacto por `Type`/OID, `prepare()` para obtener columnas incluso con 0 filas, e introspección vía `pg_catalog`.
 - **`dbcraft-ssh`**: túneles SSH con `russh`, que dan al driver un flujo en vez de abrir un puerto local. Ver [SSH.md](./SSH.md).
+- **`dbcraft-update`**: pregunta a GitHub por versiones nuevas, comprueba su firma y sustituye los programas instalados. Ver [design/SELF_UPDATE.md](./design/SELF_UPDATE.md).
 - **`dbcraft-ui`**: interfaz nativa con `eframe`/`egui`, runtime `tokio` en segundo plano comunicado por canales `mpsc` (`UiCommand` -> worker, `AppEvent` + `ctx.request_repaint()` -> UI) y una grilla propia que solo da formato y pinta las celdas visibles.
 
 ## Llavero del sistema

@@ -96,6 +96,12 @@ $expected = (Select-String -Path SHA256SUMS.txt -SimpleMatch $file).Line.Split("
 
 This proves that the file arrived complete and is the one in the release. It does not replace a signature: whoever could change the release could change both files.
 
+#### New versions
+
+Versions after 0.4.0 look for a newer one once a day and tell you when there is. It only asks GitHub for the list, with nothing about you, your computer or your connections. Turn it off in "Actualizaciones", the icon at the bottom of the left bar.
+
+Releases are not signed yet, so for now the app only opens the download page. To update by hand, close the app and the AI agents that use it, and replace both programs. [How updates work](./docs/design/SELF_UPDATE.md).
+
 ### From Source
 ```bash
 git clone https://github.com/jepierre-dev/db-craft.git
@@ -120,6 +126,7 @@ crates/
 ├── dbcraft-postgres/   # PostgreSQL adapter (tokio-postgres)
 ├── dbcraft-storage/    # Local SQLite persistence + OS keyring SecretStore
 ├── dbcraft-ssh/        # SSH tunnels
+├── dbcraft-update/     # Finds, checks and installs new versions
 ├── dbcraft-mcp/        # Local MCP server for AI agents, and its registration in other apps
 └── dbcraft-ui/         # Native desktop presentation (eframe/egui)
 ```

@@ -4,7 +4,7 @@ How DB Craft finds out that there is a newer version, and how it installs it. Th
 `crates/dbcraft-update`; the interface is in `app/updates.rs`, `runtime/updates.rs`,
 `state/updates.rs` and `views/updates.rs` of `dbcraft-ui`.
 
-**Today the app only announces new versions.** It installs nothing until there is a release key:
+**For now, the app only announces new versions.** It installs nothing until there is a release key:
 see [Decisions for the maintainer](#decisions-for-the-maintainer).
 
 ## What the user sees
@@ -17,7 +17,7 @@ see [Decisions for the maintainer](#decisions-for-the-maintainer).
   «Actualizar», «Saltar esta versión» and «Cerrar». A skipped version is not announced again, but
   is still there if the user asks.
 - «Actualizar» downloads, checks and replaces the programs while the app goes on working. Then it
-  offers to restart, now or later.
+  offers to restart, now or later. A download goes on with the dialog closed.
 - Where it cannot install, the button is «Abrir página de descarga» and the dialog says why.
 
 ## Checking
@@ -30,9 +30,9 @@ web server sees: the IP address and the time. Downloading a package also tells f
   versions that are not newer are ignored. The highest of the rest is offered.
 - The version decides, not the «Pre-release» mark of GitHub, which every `0.x` has. For the same
   reason it asks for the list and not for `/releases/latest`, which skips what has that mark.
-- It runs in its own thread, which ends with the check: nothing stays in memory. The automatic one
-  waits 20 seconds after startup. If GitHub could not be reached, it tries again after an hour;
-  only a check that got an answer counts as the one of the day.
+- It runs in its own thread, which ends with the check. The automatic one waits 20 seconds after
+  startup. If GitHub could not be reached, it tries again after an hour; only a check that got an
+  answer counts as the one of the day.
 - The notes are shown as plain text, without links to click: they are not signed.
 
 ## Installing
@@ -187,6 +187,9 @@ Our own readers of HTTP, zip and tar are acceptable because they are not what se
 an archive is only opened after its signature and its sum.
 
 The package goes to disk as it arrives and is extracted in pieces: it is never whole in memory.
+
+Measured on Windows (GNU, release profile): `dbcraft.exe` goes from 21,098,496 to 21,534,208 bytes,
+436 KB more (2.1 %). `dbcraft-mcp.exe` does not change.
 
 ## Publishing a release
 

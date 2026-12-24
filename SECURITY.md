@@ -36,4 +36,6 @@ The project is maintained by volunteers and does not guarantee response times. T
   - In PostgreSQL, changes that are not data of the database: temporary tables, notifications, locks, settings of the session, or cancelling the sessions of others. In version 15 and earlier, large objects can also change.
   - In SQLite, saving a copy in a new file with `VACUUM INTO`, and reading other database files with `ATTACH`.
 - The confirmation before deleting or changing all the rows of a table reads the statement. It cannot see what a function, a trigger or a `DO` block does inside.
+- The app asks GitHub once a day for the list of releases, unless you turn it off in "Actualizaciones". GitHub sees your IP address, as any website does, and nothing else about you.
+- The app only installs an update signed with a key that it has inside. There is no key yet, so it only opens the download page. What the signature does and does not protect is in [the design](./docs/design/SELF_UPDATE.md#security).
 - Released binaries are not signed. See [how to verify a download](./README.md#verify-the-download).
