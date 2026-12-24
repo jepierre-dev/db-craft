@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - AI agents can propose changes, and DB Craft runs them only if you approve them. The new level "Escritura" is off by default, asks before it is turned on, and cannot be chosen in connections that are production, read-only or without an environment. The app shows all the SQL, the connection, the limit of rows and warnings about what deletes or changes whole tables. What you approve runs once, in one transaction: if it fails or changes more rows than announced, everything is undone. An approval protects from the mistakes of an agent, not from other programs on your computer. See [docs/MCP.md](./docs/MCP.md#cambios-que-propone-un-agente).
 - The activity of the agents says how each proposed change ended: saved, rejected, expired, cancelled, failed or, if the connection was lost at the last moment, that it is not known.
+
+## [0.3.2] - 2026-12-24
+
+### Added
 - The "Agentes de IA" panel also connects Antigravity and Gemini CLI. Antigravity, Antigravity IDE and their terminal program share one file, so they are one entry. An old Antigravity that uses another file is not changed: the app asks you to update it. Gemini CLI has only been checked against its documentation and source code.
 - The activity of the agents shows the name of the application for Antigravity and Gemini CLI, which introduce themselves with a technical one.
 
