@@ -14,7 +14,8 @@ pub enum Mark {
     Hidden,
     /// The font has no drawing for it, or the one it has means nothing outside this program.
     Undrawable,
-    /// Not Latin, where SQL code is expected: it may pass for a Latin letter or a sign.
+    /// It may pass for another one: in SQL code, whatever is not an ordinary Latin letter. In the
+    /// rest, a letter drawn like a Latin one in the same word as Latin letters.
     Foreign,
 }
 
@@ -65,6 +66,7 @@ pub fn visible_sql(
 ) -> VisibleText<'_> {
     let mut tokens = tokens(sql, engine).peekable();
     let mut after_latin = false;
+    let mut words = Words::new(sql);
     let foreign = move |at: usize, c: char| {
         while tokens.next_if(|token| token.end <= at).is_some() {}
         // Comments are not tokens.
@@ -73,15 +75,24 @@ pub fn visible_sql(
             .is_some_and(|t| t.start <= at && t.kind != TokenKind::StringLiteral);
         let accent = after_latin && is_accent(c);
         after_latin = accent || c.is_ascii_alphabetic() || is_latin(c);
-        in_code && !c.is_ascii() && !after_latin
+        // Asked always too.
+        let is_disguised = words.is_disguised(at, c);
+        match in_code {
+            true => !c.is_ascii() && (!after_latin || imitates_in_latin(c)),
+            false => is_disguised,
+        }
     };
     mark(sql, true, can_draw, foreign)
 }
 
 /// A text of one line that is not SQL, such as a name or a reason. Tabs and line breaks are
-/// marked too: they could imitate the lines around it. Other alphabets are not.
+/// marked too: they could imitate the lines around it. Other alphabets are not, unless they are
+/// mixed with Latin letters to look like them.
 pub fn visible_line(text: &str, can_draw: impl FnMut(char) -> bool) -> VisibleText<'_> {
-    mark(text, false, can_draw, |_, _| false)
+    let mut words = Words::new(text);
+    mark(text, false, can_draw, move |at, c| {
+        words.is_disguised(at, c)
+    })
 }
 
 /// The first character that no proposal may have: NUL, or a control character other than a tab
@@ -187,6 +198,68 @@ fn is_latin(c: char) -> bool {
         | 'ø'..='\u{1bf}'
         | '\u{1c4}'..='\u{24f}'
         | '\u{1e00}'..='\u{1eff}')
+}
+
+/// Finds the words written with letters of two alphabets that look the same: «аdmin» with the
+/// first letter in Cyrillic. Each word is read once.
+struct Words<'a> {
+    text: &'a str,
+    /// Where the last word read ends, and whether it is a mixed one.
+    end: usize,
+    is_mixed: bool,
+}
+
+impl<'a> Words<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            end: 0,
+            is_mixed: false,
+        }
+    }
+
+    fn is_disguised(&mut self, at: usize, c: char) -> bool {
+        if at >= self.end && !c.is_ascii() && imitates_latin(c) {
+            // The Latin letters may come before it, so the word is read from its start.
+            let is_in_word = |c: char| c.is_alphanumeric() || is_accent(c);
+            let start = self.text[..at].trim_end_matches(is_in_word).len();
+            let rest = &self.text[start..];
+            let word = &rest[..rest.find(|c| !is_in_word(c)).unwrap_or(rest.len())];
+            self.end = start + word.len();
+            self.is_mixed = word.chars().any(|c| c.is_ascii_alphabetic() || is_latin(c));
+        }
+        self.is_mixed && at < self.end && imitates_latin(c)
+    }
+}
+
+/// Letters of other alphabets drawn like Latin ones, or nearly. Not a whole list of Unicode: the
+/// ones of Cyrillic and Greek, and the Latin alphabet itself in full width and in mathematics.
+fn imitates_latin(c: char) -> bool {
+    matches!(c,
+        // Cyrillic.
+        'а' | 'в' | 'е' | 'к' | 'м' | 'н' | 'о' | 'р' | 'с' | 'т' | 'у' | 'х' | 'ѕ' | 'і' | 'ї'
+        | 'ј' | 'ѵ' | 'һ' | 'ԁ' | 'ԍ' | 'ԛ' | 'ԝ' | 'ӏ' | 'ё' | 'ѐ' | 'ү' | 'ҽ' | 'г' | 'ь' | 'п'
+        | 'А' | 'В' | 'Е' | 'К' | 'М' | 'Н' | 'О' | 'Р' | 'С' | 'Т' | 'У' | 'Х' | 'Ѕ' | 'І' | 'Ї'
+        | 'Ј' | 'Ѵ' | 'Һ' | 'Ԍ' | 'Ԛ' | 'Ԝ' | 'Ӏ' | 'Ё' | 'Ѐ' | 'Ү' | 'З' | 'Ь'
+        // Greek. Not the ones of units and formulas, such as μ, Ω or Δ.
+        | 'α' | 'ε' | 'η' | 'ι' | 'κ' | 'ν' | 'ο' | 'ρ' | 'τ' | 'υ' | 'χ' | 'γ' | 'ϲ' | 'ϳ'
+        | 'Α' | 'Β' | 'Ε' | 'Ζ' | 'Η' | 'Ι' | 'Κ' | 'Μ' | 'Ν' | 'Ο' | 'Ρ' | 'Τ' | 'Υ' | 'Χ' | 'Ϲ'
+        | 'Ϳ'
+        // One of phonetics, the Kelvin sign, full width, and mathematics.
+        | 'ɑ' | 'ɡ' | 'ɩ' | '\u{212a}'
+        | '\u{ff21}'..='\u{ff3a}'
+        | '\u{ff41}'..='\u{ff5a}'
+        | '\u{1d400}'..='\u{1d6a5}')
+}
+
+/// Letters of the Latin alphabet itself that pass for another one, or for two. Where a name is
+/// expected it is better to say which one it is, though some languages do use them.
+fn imitates_in_latin(c: char) -> bool {
+    matches!(c,
+        'ı' | 'ȷ' | 'ĸ' | 'ſ' | 'Ƅ' | 'ƅ' | 'Ɩ' | 'Ƨ' | 'ƨ' | 'Ƽ' | 'ƽ' | 'Ʌ'
+        | 'Ĳ' | 'ĳ' | 'ŉ' | 'ƍ' | 'Ʒ' | 'ƶ' | 'Ƶ' | 'ƚ' | 'Ȣ' | 'ȣ'
+        | '\u{1c4}'..='\u{1cc}'
+        | '\u{1f1}'..='\u{1f3}')
 }
 
 /// Accents written apart from their letter, as macOS does in the names of files.
