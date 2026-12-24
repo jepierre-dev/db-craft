@@ -14,7 +14,10 @@ pub fn render_parameter_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
         return;
     };
     let focus = std::mem::take(&mut prompt.focus);
-    let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    // On a button, such as "Cancelar", Enter presses that button.
+    let focused = ctx.memory(|m| m.focused());
+    let in_field = focused.is_none_or(|id| TextEdit::load_state(ctx, id).is_some());
+    let enter = in_field && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     let (mut run, mut cancel) = (enter, false);
 
     let modal = egui::Modal::new(egui::Id::new("parameter_dialog"))

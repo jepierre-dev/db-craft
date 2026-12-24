@@ -100,7 +100,9 @@ pub fn handle(
         }
     }
 
-    if response.clicked() || response.double_clicked() {
+    // Only with the mouse: with the keyboard on the drawing, Enter and Space are a click too, but
+    // one without a place, which would clear the selection.
+    if response.clicked_by(PointerButton::Primary) {
         diagram.search_open = false;
         response.request_focus();
         let table = response

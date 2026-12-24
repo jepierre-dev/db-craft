@@ -94,7 +94,7 @@ impl Window {
     }
 
     /// Screen position of a point of the diagram. The canvas goes down to the bottom.
-    fn screen(&self, point: Point) -> Pos2 {
+    pub fn screen(&self, point: Point) -> Pos2 {
         let camera = self.diagram.camera;
         let bar = self.size.y - self.canvas_height();
         pos2(
