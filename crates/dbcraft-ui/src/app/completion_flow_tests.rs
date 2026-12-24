@@ -386,6 +386,7 @@ fn it_goes_on_with_the_last_schema_after_disconnecting() {
     assert!(h.labels().contains(&"orders"));
     let id = h.app.schema_watch.as_ref().unwrap().connection;
     h.app.delete_connection_now(id);
+    h.wait_for("borrar", |app| !app.is_being_deleted(id));
     assert!(h.app.schema_watch.is_none());
 }
 

@@ -1,5 +1,8 @@
+use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
+use dbcraft_core::DbError;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -7,7 +10,8 @@ use tokio::time::Instant;
 const REST: Duration = Duration::from_secs(5);
 
 /// Uses of the explorer session that somebody is waiting for. What is read in the background
-/// gives way to them.
+/// gives way to them. Each connection has its own: one that no longer answers must not hold back
+/// the next.
 #[derive(Default)]
 pub(super) struct Visits(watch::Sender<Log>);
 
@@ -16,18 +20,38 @@ struct Log {
     total: u64,
     ongoing: usize,
     last_end: Option<Instant>,
+    /// The connection has gone away.
+    closed: bool,
 }
 
 /// It ends when dropped, also if the visit is abandoned halfway.
-pub(super) struct Visit<'a>(&'a Visits);
+pub(super) struct Visit(Arc<Visits>);
 
 impl Visits {
-    pub(super) fn start(&self) -> Visit<'_> {
+    pub(super) fn start(self: &Arc<Self>) -> Visit {
         self.0.send_modify(|log| {
             log.total += 1;
             log.ongoing += 1;
         });
-        Visit(self)
+        Visit(Arc::clone(self))
+    }
+
+    /// Lets go of everybody who was waiting for something of this connection.
+    pub(super) fn close(&self) {
+        self.0.send_modify(|log| log.closed = true);
+    }
+
+    /// Does `work`, or leaves it halfway as soon as the connection goes away.
+    pub(super) async fn while_open<T>(
+        &self,
+        work: impl Future<Output = Result<T, DbError>>,
+    ) -> Result<T, DbError> {
+        let mut changes = self.0.subscribe();
+        tokio::select! {
+            result = work => result,
+            // It only fails without a sender, and `self` is one.
+            _ = changes.wait_for(|log| log.closed) => Err(super::connection_changed()),
+        }
     }
 
     pub(super) fn are_ongoing(&self) -> bool {
@@ -65,7 +89,16 @@ impl Visits {
     }
 }
 
-impl Drop for Visit<'_> {
+impl Visit {
+    pub(super) async fn while_open<T>(
+        &self,
+        work: impl Future<Output = Result<T, DbError>>,
+    ) -> Result<T, DbError> {
+        self.0.while_open(work).await
+    }
+}
+
+impl Drop for Visit {
     fn drop(&mut self) {
         self.0 .0.send_modify(|log| {
             log.ongoing -= 1;

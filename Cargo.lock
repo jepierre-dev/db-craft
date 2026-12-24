@@ -1221,6 +1221,7 @@ dependencies = [
  "egui_extras",
  "futures-util",
  "rfd",
+ "rusqlite",
  "russh",
  "tokio",
  "tracing",

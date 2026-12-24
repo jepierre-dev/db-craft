@@ -65,7 +65,7 @@ pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
                     }
                 } else {
                     let (color, text) = match &app.connecting {
-                        Some(name) => (p.warning, format!("Conectando a {name}...")),
+                        Some(connecting) => (p.warning, connecting.text()),
                         None => (p.text_muted, "Sin conexión".to_string()),
                     };
                     theme::status_dot(ui, color, false);

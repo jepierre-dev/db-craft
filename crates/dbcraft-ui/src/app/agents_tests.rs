@@ -503,6 +503,9 @@ fn an_application_is_connected_undone_and_disconnected() {
 fn activity_is_listed_and_cleared() {
     let mut panel = Panel::open(&[]);
     panel.click("Actividad");
+    panel
+        .h
+        .wait_for("actividad", |app| app.agents.activity.is_some());
     assert!(panel.sees("Ningún agente ha usado DB Craft todavía."));
     let call = AgentCall {
         client: Some("Agente\nraro".to_string()),

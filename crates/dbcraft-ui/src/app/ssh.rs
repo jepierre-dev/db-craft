@@ -4,6 +4,7 @@ use dbcraft_core::{ConnectionConfig, DbError, ServerInfo, SshError};
 use uuid::Uuid;
 
 use crate::app::DbCraftApp;
+use crate::runtime::vault::Details;
 use crate::runtime::{HostKeyCommand, UiCommand};
 use crate::state::{
     BottomTab, Confirmation, ConfirmedAction, Level, SshAttempt, SshPrompt, SshQuestion, SshRetry,
@@ -38,10 +39,20 @@ impl DbCraftApp {
         if !self.conn_form.validate() {
             return;
         }
+        // While editing, an empty password field means "the one already stored".
+        let mut config = self.conn_form.to_config();
+        if self.warn_if_unusable(config.id, &config.name) {
+            return;
+        }
         let test_id = Uuid::new_v4();
         self.conn_form.test_id = Some(test_id);
-        // While editing, an empty password field means "the one already stored".
-        let config = self.with_stored_password(self.conn_form.to_config());
+        match self.read_secrets(&mut config, Details::Typed) {
+            Some(read) => self.conn_form.test_read = Some((read, Box::new(config))),
+            None => self.start_test(test_id, config),
+        }
+    }
+
+    pub(super) fn start_test(&mut self, test_id: Uuid, config: ConnectionConfig) {
         self.conn_form.tested = Some(config.clone());
         self.worker
             .send(UiCommand::TestConnection { test_id, config });
@@ -200,19 +211,16 @@ impl DbCraftApp {
 
     /// Keeps the passphrase of a connection that has just worked, if the user wanted to.
     pub(super) fn remember_passphrase(&mut self, attempt: SshAttempt) {
-        let saved = self.saved_connections.iter();
+        let mut saved = self.saved_connections.iter();
         let same = |c: &&ConnectionConfig| {
             c.id == attempt.config.id && c.ssh == attempt.config.ssh && attempt.remember
         };
-        let (Some(mut config), Some(store)) = (saved.clone().find(same).cloned(), &self.store)
-        else {
+        let Some(mut config) = saved.find(same).cloned() else {
             return;
         };
         config.ssh_secret = attempt.config.ssh_secret;
-        if let Err(err) = store.save_connection(&config) {
-            let text = format!("No se pudo guardar la frase en el llavero: {err}");
-            self.messages.notify(Level::Warning, text);
-        }
+        let failure = "No se pudo guardar la frase en el llavero".to_string();
+        self.store_connection(&config, failure, Level::Warning);
     }
 
     pub(crate) fn request_forget_ssh_host(&mut self, host: String, port: u16) {

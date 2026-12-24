@@ -26,7 +26,8 @@ directamente. Por eso, con túnel:
 
 - `host`, `port` y `url` no contienen el destino, sino un nombre `.invalid` que explica qué pasa
   y el puerto 0. El destino real solo está en `tunnel_target`.
-- La contraseña de la base está en una cuenta del almacén que esas versiones no conocen.
+- La contraseña de la base está en una cuenta del almacén que esas versiones no conocen. La decide
+  `connection_secrets.rs`; ver [ARCHITECTURE.md](./ARCHITECTURE.md#llavero-del-sistema).
 - Si una de ellas edita la conexión, se conservan el nombre, el usuario, la base y las demás
   opciones. El destino y la contraseña que escriba se descartan: no se envían a ningún sitio.
 - Si la borra, los secretos del túnel se eliminan la próxima vez que se abra DB Craft.

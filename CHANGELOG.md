@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Typing in a console with the cursor out of view brings it back into view.
 - When the server goes away while it saves, consoles and cell edits say that it is not known whether the changes were saved, instead of showing it as an ordinary error.
+- The window no longer freezes while the credential store of the system asks for permission, and connecting or testing a connection can be cancelled.
 
 ### Security
 - An SSH server whose key has changed or is revoked is always rejected, and so is one for which DB Craft and `known_hosts` disagree. SSH passwords and passphrases are kept in the OS credential store.

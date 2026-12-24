@@ -1,6 +1,9 @@
 mod diagram_positions;
 mod plaintext_secrets;
+mod resolving;
 mod saving;
+mod source;
+mod startup;
 mod tunnel_target;
 
 use std::path::{Path, PathBuf};
@@ -13,16 +16,17 @@ use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
+use crate::connection_secrets::{SecretChanges, SecretReader};
 use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
 use crate::error::StorageError;
 use crate::host_keys::{SshHostKeys, HOST_KEYS_SCHEMA};
 use crate::models::QueryHistoryEntry;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 use crate::ssh;
-use tunnel_target::Stored;
 
 pub use diagram_positions::DiagramPosition;
 pub use saving::ConnectionVersion;
+pub use source::StoreSource;
 
 /// Older entries are pruned: history is a convenience, not an ever-growing log on disk.
 const MAX_HISTORY_ENTRIES: i64 = 5_000;
@@ -41,7 +45,7 @@ pub struct AppStore {
 /// Who opens the database. Several processes and threads have it open at the same time.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
-    /// It also keeps it in order: it moves old passwords and rewrites the file, once per start.
+    /// It also keeps it in order, once per start.
     App,
     /// Only adds what it needs. It would be wrong to rewrite the file under the application.
     Guest,
@@ -49,13 +53,10 @@ enum Role {
 
 impl AppStore {
     /// Opens (or creates) the default local database inside the OS user data directory, or in
-    /// `DBCRAFT_DATA_DIR` if set, and pairs it with the native OS keyring.
+    /// `DBCRAFT_DATA_DIR` if set, and pairs it with the native OS keyring. Then the application has
+    /// to call `protect_without_vault`.
     pub fn open_default() -> Result<Self, StorageError> {
-        Self::open_as(
-            &default_path()?,
-            Arc::new(KeyringSecretStore::new()),
-            Role::App,
-        )
+        Self::open_unprotected(&default_path()?, Arc::new(KeyringSecretStore::new()))
     }
 
     /// The same database for another program, such as the MCP server, whether the application is
@@ -70,6 +71,16 @@ impl AppStore {
 
     /// Opens a store at a specific SQLite file path with a custom `SecretStore`.
     pub fn open_at_path(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, StorageError> {
+        let store = Self::open_unprotected(path, secrets)?;
+        store.protect_secrets();
+        Ok(store)
+    }
+
+    /// The same without using the vault, like `open_default`.
+    pub fn open_unprotected(
+        path: &Path,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Self, StorageError> {
         Self::open_as(path, secrets, Role::App)
     }
 
@@ -195,8 +206,6 @@ impl AppStore {
         self.init_agent_tables()?;
         if role == Role::App {
             diagram_positions::create_table(&self.conn)?;
-            self.protect_plaintext_secrets();
-            self.protect_tunnels();
         }
         Ok(())
     }
@@ -228,31 +237,7 @@ impl AppStore {
     pub fn save_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
         // First, so that sessions already open obey a new restriction even if saving fails.
         MigrationGuard::connection_saved(config);
-        let mut config = config.clone();
-        config.move_url_password_to_secret();
-        self.write_connection(&config)
-    }
-
-    /// The row and its secrets. The password must not be in the URL any more.
-    fn write_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
-        let before = self.save_in_steps(
-            config.id,
-            |secrets, before| {
-                ssh::save_secret(&self.conn, secrets, config)?;
-                tunnel_target::save_password(secrets, config, before)
-            },
-            |tx, before, has_password| write_row(tx, config, before, has_password),
-        )?;
-        // Only now: until the row is saved, this is where it says that the password is.
-        match (before, config.ssh.is_some()) {
-            // If the vault fails, the next start tries again.
-            (Some(_), true) => drop(self.forget_direct_password(config.id)),
-            (Some(before), false) if before.has_tunnel() => {
-                self.forget_tunnel_password(config.id)?;
-            }
-            _ => {}
-        }
-        Ok(())
+        self.save_connection_quietly(config)
     }
 
     /// Lists all saved connections (without loading passwords from the OS keyring).
@@ -339,26 +324,15 @@ impl AppStore {
         Ok(list)
     }
 
-    /// Hydrates a `ConnectionConfig` with its stored secrets from the OS keyring right before connecting.
-    pub fn resolve_with_secret(
-        &self,
-        config: &ConnectionConfig,
-    ) -> Result<ConnectionConfig, StorageError> {
-        let version = self.connection_version(config.id)?;
-        self.secret_reader().resolve(config, &version)
-    }
-
     /// To read secrets without holding the store: the vault may take as long as the user does.
     pub fn secret_reader(&self) -> SecretReader {
-        SecretReader(Arc::clone(&self.secrets))
+        SecretReader::new(Arc::clone(&self.secrets))
     }
 
     /// Deletes a saved connection and purges its stored secrets from the OS keyring.
     pub fn delete_connection(&self, connection_id: Uuid) -> Result<(), StorageError> {
         // Secrets first: if the vault fails, the row survives and the user can retry.
-        ssh::delete_secrets(self.secrets.as_ref(), connection_id)?;
-        self.forget_tunnel_password(connection_id)?;
-        self.secrets.delete_password(connection_id)?;
+        SecretChanges::to_delete(connection_id).apply(self.secrets.as_ref())?;
         self.conn.execute(
             "DELETE FROM connections WHERE id = ?1",
             params![connection_id.to_string()],
@@ -506,94 +480,6 @@ impl AppStore {
     pub fn clear_history(&self) -> Result<(), StorageError> {
         self.conn.execute("DELETE FROM query_history", [])?;
         Ok(())
-    }
-}
-
-/// Its secrets are saved apart, before.
-fn write_row(
-    conn: &Connection,
-    config: &ConnectionConfig,
-    before: Option<Stored>,
-    mut has_password: bool,
-) -> Result<(), StorageError> {
-    let now = Utc::now().to_rfc3339();
-    if config.ssh.is_some() {
-        // Here it is about the account that earlier versions use, emptied below.
-        has_password = before.is_some();
-    }
-    let destination = tunnel_target::Columns::of(config)?;
-
-    conn.execute(
-        r#"
-            INSERT INTO connections (
-                id, name, engine, host, port, database_name, username, url,
-                read_only, has_password, group_name, color_tag, tls_mode, ssh_config,
-                tunnel_target, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                engine = excluded.engine,
-                host = excluded.host,
-                port = excluded.port,
-                database_name = excluded.database_name,
-                username = excluded.username,
-                url = excluded.url,
-                read_only = excluded.read_only,
-                has_password = excluded.has_password,
-                group_name = excluded.group_name,
-                color_tag = excluded.color_tag,
-                tls_mode = excluded.tls_mode,
-                ssh_config = excluded.ssh_config,
-                tunnel_target = excluded.tunnel_target,
-                updated_at = excluded.updated_at
-            "#,
-        params![
-            config.id.to_string(),
-            config.name,
-            engine_to_str(config.engine),
-            destination.host,
-            destination.port.map(i64::from),
-            config.database,
-            config.username,
-            destination.url,
-            i64::from(config.read_only),
-            i64::from(has_password),
-            config.group,
-            config.color_tag,
-            config.tls.map(TlsMode::as_str),
-            ssh::encode(config.ssh.as_ref())?,
-            destination.tunnel_target,
-            now,
-        ],
-    )?;
-    Ok(())
-}
-
-/// Reads the secrets of the connections, and nothing else.
-#[derive(Clone)]
-pub struct SecretReader(Arc<dyn SecretStore>);
-
-impl SecretReader {
-    /// See [`AppStore::resolve_with_secret`]. `version` says where to look.
-    pub fn resolve(
-        &self,
-        config: &ConnectionConfig,
-        version: &ConnectionVersion,
-    ) -> Result<ConnectionConfig, StorageError> {
-        let mut hydrated = config.clone();
-        // It is still in the URL until the application can move it. Here it is only told apart,
-        // so that it is treated as a password: never shown, nor quoted in an error.
-        if hydrated.move_url_password_to_secret() && hydrated.password.as_deref() == Some("") {
-            hydrated.password = None;
-        }
-        if hydrated.password.is_none() {
-            hydrated.password =
-                tunnel_target::load_password(self.0.as_ref(), config.id, version.stored)?;
-        }
-        if hydrated.ssh_secret.is_none() {
-            hydrated.ssh_secret = ssh::load_secret(self.0.as_ref(), config)?;
-        }
-        Ok(hydrated)
     }
 }
 

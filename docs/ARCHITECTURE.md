@@ -17,6 +17,20 @@
 - **`dbcraft-ssh`**: túneles SSH con `russh`, que dan al driver un flujo en vez de abrir un puerto local. Ver [SSH.md](./SSH.md).
 - **`dbcraft-ui`**: interfaz nativa con `eframe`/`egui`, runtime `tokio` en segundo plano comunicado por canales `mpsc` (`UiCommand` -> worker, `AppEvent` + `ctx.request_repaint()` -> UI) y una grilla propia que solo da formato y pinta las celdas visibles.
 
+## Llavero del sistema
+
+El llavero puede pedir permiso al usuario y esperar la respuesta sin límite, así que la interfaz nunca lo usa en su hilo (`runtime/vault.rs`).
+
+- Cada petición tiene su propio hilo, y las de una misma conexión van una detrás de otra. Una pregunta sin contestar no detiene a las demás conexiones ni impide cerrar la app.
+- Conectar y probar se pueden cancelar mientras se espera. Una respuesta que ya no interesa se descarta, y si la lectura no había empezado no llega a preguntarse nada.
+- `connection_secrets.rs`, en `dbcraft-storage`, es el único sitio que decide en qué cuentas del llavero están los secretos de una conexión y qué cambia en ellas al guardarla, al añadir o quitar el túnel y al borrarla.
+- Al guardar, SQLite nunca queda bloqueada mientras el llavero espera. Primero se marca la conexión como «a medias», después va el llavero y por último una transacción corta comprueba que nadie más la haya guardado, escribe la fila y quita la marca. Si otra ventana se adelantó, no se pisa su cambio.
+- Una conexión a medias no se abre: su contraseña podría ser de otro destino. Pasa si el programa se cerró entre los dos pasos. Se arregla al guardarla de nuevo, y una contraseña que se deje en blanco se borra en vez de darse por buena.
+- Conectar usa siempre lo que está guardado, no lo que muestra la ventana, y comprueba que no haya cambiado mientras se leía el secreto. Si no se puede guardar un cambio, la lista vuelve a mostrar lo guardado.
+- Al borrar, primero va el llavero. Si falla, la conexión sigue ahí. Al cerrar se esperan 3 s como mucho, y antes se avisa de lo que falta.
+- Al arrancar, las contraseñas que dejaron versiones anteriores se pasan al llavero con la ventana ya abierta (`app/protection.rs`). Esas conexiones no se pueden usar, editar ni borrar hasta que termine; las demás, sí.
+- Lo que no necesita un secreto (SQLite, cambiar el nombre o el grupo) no toca el llavero.
+
 ## Diagramas
 
 - Se leen con la sesión del explorador, no con la de una consola: no ven cambios sin confirmar ni afectan a la transacción del usuario. En `:memory:` la sesión es la misma para todos; la lectura abierta y la transacción siguen donde estaban.
@@ -28,7 +42,7 @@
 Cada conexión tiene un solo `SchemaCache`, que vive en `Sessions` y desaparece con ella. Lo comparten el diagrama, su edición y las sugerencias, y se lee siempre con la sesión del explorador, por `sessions/schema_read.rs`. Aplicar un diseño lo vacía. La comprobación que hace una migración antes de cambiar nada lee la base por su cuenta.
 
 - **Cuándo se refresca para las sugerencias.** Al conectar, tras DDL o `COMMIT`, con F5, después de que el diagrama lea o aplique cambios, y al abrir la lista si han pasado más de 30 s (5 min si el motor no puede decir si cambió). Escribir nunca espera.
-- **Cede el paso.** Desplegar el árbol, ver una tabla, leer un diagrama, contar lo que pierde un plan o aplicarlo interrumpen esa lectura, que vuelve a empezar después. A la segunda interrupción seguida espera a que el explorador lleve 5 s sin usarse, para no empezar en vano una y otra vez. Nunca cancela a los demás.
+- **Cede el paso.** Desplegar el árbol, ver una tabla, leer un diagrama, contar lo que pierde un plan o aplicarlo interrumpen esa lectura, que vuelve a empezar después. A la segunda interrupción seguida espera a que el explorador lleve 5 s sin usarse, para no empezar en vano una y otra vez. Nunca cancela a los demás. Cada conexión lleva su propia cuenta: una que no contesta no retrasa a la siguiente, y al desconectar se suelta lo que estaba esperando.
 - **Límites.** Una lectura cada vez y 30 s por intento. Tras un fallo no se repite sola hasta pasado un minuto. Un esquema que no cabe en memoria solo se vuelve a leer si se pide.
 - **Índice.** `IndexSlot` guarda el que usan las sugerencias. El nuevo se construye aparte y se cambia de golpe. Compara el modelo con el de la caché, porque el diagrama también pudo renovarla. Al desconectar se sigue completando con el último; al borrar la conexión se libera.
 

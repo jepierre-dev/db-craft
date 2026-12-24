@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use dbcraft_core::domain::schema::{MigrationError, MigrationReport, MigrationRequest};
@@ -22,6 +22,7 @@ struct Shared {
     let_go: Semaphore,
     cancelled: Semaphore,
     cancels: AtomicUsize,
+    hangs: AtomicBool,
 }
 
 impl Engine {
@@ -36,6 +37,7 @@ impl Engine {
             let_go: Semaphore::new(0),
             cancelled: Semaphore::new(0),
             cancels: AtomicUsize::new(0),
+            hangs: AtomicBool::new(false),
         }))
     }
 
@@ -57,6 +59,11 @@ impl Engine {
 
     pub fn let_go(&self) {
         self.0.let_go.add_permits(1);
+    }
+
+    /// The next time somebody explores, there is no answer.
+    pub fn hang_once(&self) {
+        self.0.hangs.store(true, Ordering::SeqCst);
     }
 
     pub fn cancels(&self) -> usize {
@@ -113,6 +120,9 @@ impl DatabaseSession for Engine {
         &mut self,
         _: Option<&ObjectPath>,
     ) -> Result<Vec<MetadataNode>, DbError> {
+        if self.0.hangs.swap(false, Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         Ok(Vec::new())
     }
 

@@ -67,8 +67,9 @@ fn connection_row(
     actions: &mut Vec<ExplorerAction>,
 ) {
     let is_active = app.is_active(cfg.id);
-    let is_connecting = app.connecting.as_deref() == Some(cfg.name.as_str());
-    let can_connect = !is_active && app.connecting.is_none();
+    let is_connecting = app.connecting.as_ref().is_some_and(|c| c.id == cfg.id);
+    let waits_for_vault = app.waits_for_vault(cfg.id);
+    let can_connect = !is_active && app.connecting.is_none() && !app.is_unusable(cfg.id);
 
     let size = Vec2::new(ui.available_width(), 27.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -97,7 +98,7 @@ fn connection_row(
 
         let status = if is_active {
             70.0
-        } else if is_connecting || (hovered && can_connect) {
+        } else if is_connecting || waits_for_vault || (hovered && can_connect) {
             72.0
         } else {
             0.0
@@ -117,6 +118,9 @@ fn connection_row(
                 }
             } else if is_connecting {
                 ui.spinner();
+            } else if waits_for_vault {
+                ui.spinner()
+                    .on_hover_text("Esperando al llavero del sistema");
             } else if hovered && can_connect {
                 let button =
                     egui::Button::new(RichText::new("Conectar").color(p.accent_fg).small())
@@ -160,9 +164,13 @@ fn context_menu(
         );
         let action = ExplorerAction::ShowDiagram(DiagramView::All);
         item(ui, "Ver diagrama".into(), true, action);
+    } else if app.connecting.as_ref().is_some_and(|c| c.id == cfg.id) {
+        let action = ExplorerAction::CancelConnecting;
+        item(ui, "Cancelar la conexión".into(), true, action);
     } else {
+        let can_connect = app.connecting.is_none() && !app.is_unusable(cfg.id);
         let action = ExplorerAction::Connect(cfg.clone());
-        item(ui, "Conectar".into(), app.connecting.is_none(), action);
+        item(ui, "Conectar".into(), can_connect, action);
     }
     ui.separator();
     let action = ExplorerAction::EditConnection(cfg.clone());

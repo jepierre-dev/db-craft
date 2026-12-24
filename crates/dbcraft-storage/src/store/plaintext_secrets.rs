@@ -16,11 +16,11 @@ const PENDING: i64 = 0;
 /// Version 1 did not look at the errors of the history.
 const CLEAN: i64 = 2;
 
-struct UrlWithPassword {
-    connection_id: String,
+pub(super) struct UrlWithPassword {
+    pub connection_id: String,
     url: String,
     without_password: String,
-    password: String,
+    pub password: String,
 }
 
 impl AppStore {
@@ -61,7 +61,7 @@ impl AppStore {
     }
 
     /// Reads only the URLs, so that a damaged connection does not stop the others.
-    fn urls_with_password(&self) -> Result<Vec<UrlWithPassword>, StorageError> {
+    pub(super) fn urls_with_password(&self) -> Result<Vec<UrlWithPassword>, StorageError> {
         let mut stmt = self
             .conn
             .prepare("SELECT id, url FROM connections WHERE url IS NOT NULL")?;

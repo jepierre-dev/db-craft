@@ -28,6 +28,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+rusqlite.workspace = true
 async-trait.workspace = true
 # For the SSH server of the tests, which is the one in dbcraft-ssh.
 aws-lc-rs.workspace = true

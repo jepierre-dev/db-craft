@@ -26,6 +26,13 @@ pub enum StorageError {
     )]
     ConnectionChanged,
 
+    /// The destination and the secrets may be of different versions.
+    #[error(
+        "esta conexión se está guardando en otra ventana de DB Craft, o no terminó de guardarse. \
+         Si no es lo primero, ábrela, escribe de nuevo sus contraseñas y guárdala"
+    )]
+    ConnectionUnsettled,
+
     #[error("Datos corruptos en almacenamiento local: {0}")]
     CorruptData(String),
 }

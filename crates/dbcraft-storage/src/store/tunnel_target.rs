@@ -14,9 +14,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::AppStore;
+use crate::connection_secrets::SecretChanges;
 use crate::error::StorageError;
-use crate::secrets::SecretStore;
-use crate::ssh;
 
 #[cfg(test)]
 mod tests;
@@ -35,6 +34,9 @@ const DELETED_TUNNELS: &str = "
     BEGIN
         INSERT OR IGNORE INTO deleted_tunnels (connection_id) VALUES (OLD.id);
     END;";
+
+/// Connections saved before the destination was kept apart.
+const TOGETHER: &str = "ssh_config IS NOT NULL AND tunnel_target IS NULL";
 
 #[derive(Serialize, Deserialize)]
 struct Target {
@@ -94,88 +96,24 @@ pub(super) fn init(conn: &Connection) -> Result<(), StorageError> {
     Ok(conn.execute_batch(DELETED_TUNNELS)?)
 }
 
-fn account(id: Uuid) -> String {
-    format!("tunnel-database:{id}")
+/// An earlier version has saved them, or their password has not been deleted yet.
+fn unhidden() -> String {
+    format!(
+        "tunnel_target IS NOT NULL AND ssh_config IS NOT NULL
+         AND (host IS NOT '{NO_HOST}' OR port IS NOT {NO_PORT} OR url IS NOT NULL
+              OR has_password <> 0)"
+    )
 }
 
-/// What decides in which account the password of a saved connection is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Stored {
-    /// Saved with its real destination apart.
-    has_target: bool,
-    has_tunnel: bool,
-    has_password: bool,
+fn ids_where(conn: &Connection, condition: &str) -> Result<Vec<String>, StorageError> {
+    let mut stmt = conn.prepare(&format!("SELECT id FROM connections WHERE {condition}"))?;
+    let ids = stmt.query_map([], |row| row.get(0))?;
+    Ok(ids.collect::<Result<_, _>>()?)
 }
 
-impl Stored {
-    pub(super) fn new(has_tunnel: bool, has_target: bool, has_password: bool) -> Self {
-        Self {
-            has_target: has_tunnel && has_target,
-            has_tunnel,
-            has_password,
-        }
-    }
-
-    pub(super) fn has_tunnel(&self) -> bool {
-        self.has_tunnel
-    }
-}
-
-/// The password of a connection, which depends on how it was saved.
-pub(super) fn load_password(
-    secrets: &dyn SecretStore,
-    id: Uuid,
-    stored: Option<Stored>,
-) -> Result<Option<String>, StorageError> {
-    if stored.is_some_and(|s| s.has_target) {
-        return secrets.get_secret(&account(id));
-    }
-    let password = secrets.get_password(id)?;
-    // The application may have just moved it.
-    if password.is_none() && stored.is_some_and(|s| s.has_tunnel) {
-        return secrets.get_secret(&account(id));
-    }
-    Ok(password)
-}
-
-/// Saves the password, or takes the stored one to where it belongs now. Goes before saving the
-/// connection, and returns whether there is one.
-pub(super) fn save_password(
-    secrets: &dyn SecretStore,
-    config: &ConnectionConfig,
-    before: Option<Stored>,
-) -> Result<bool, StorageError> {
-    let id = config.id;
-    let has_tunnel = config.ssh.is_some();
-    let set = |password: &str| match has_tunnel {
-        true => secrets.set_secret(&account(id), password),
-        false => secrets.set_password(id, password),
-    };
-    if let Some(password) = config.password.as_deref().filter(|p| !p.is_empty()) {
-        set(password)?;
-        return Ok(true);
-    }
-    // Without a vault, connections that need no password can still be saved.
-    let Some(before) = before.filter(|b| b.has_target != has_tunnel) else {
-        let kept = match has_tunnel {
-            true => secrets.get_secret(&account(id)),
-            false => secrets.get_password(id),
-        };
-        return Ok(kept.is_ok_and(|password| password.is_some()));
-    };
-    match load_password(secrets, id, Some(before)) {
-        Ok(Some(password)) => set(&password).map(|()| true),
-        Ok(None) => {
-            // One typed in an earlier version was never meant for this destination.
-            match has_tunnel {
-                true => secrets.delete_secret(&account(id))?,
-                false => secrets.delete_password(id)?,
-            }
-            Ok(false)
-        }
-        Err(err) if before.has_password || before.has_target => Err(err),
-        Err(_) => Ok(false),
-    }
+/// The connections that `protect_tunnels` is going to change.
+pub(super) fn unprotected(conn: &Connection) -> Result<Vec<String>, StorageError> {
+    ids_where(conn, &format!("{TOGETHER} OR {}", unhidden()))
 }
 
 impl AppStore {
@@ -188,10 +126,6 @@ impl AppStore {
             params![id.to_string()],
         )?;
         Ok(())
-    }
-
-    pub(super) fn forget_tunnel_password(&self, id: Uuid) -> Result<(), StorageError> {
-        self.secrets.delete_secret(&account(id))
     }
 
     /// Once the row is gone, and with it the secrets.
@@ -209,27 +143,23 @@ impl AppStore {
         let _ = self.purge_deleted_tunnels();
     }
 
-    /// Connections saved before the destination was kept apart.
     fn separate_old_targets(&self) -> Result<(), StorageError> {
-        for config in self.connections_where("ssh_config IS NOT NULL AND tunnel_target IS NULL")? {
+        for config in self.connections_where(TOGETHER)? {
             let url = config.url.as_deref();
             // Its password could not be moved to the vault, so this would lose it.
             if url.is_some_and(|url| split_url_password(url).1.is_some()) {
                 continue;
             }
-            let _ = self.write_connection(&config);
+            // Left halfway: its password may not be for this destination, so the user decides.
+            if self.connection_version(config.id)?.is_settled() {
+                let _ = self.save_connection_quietly(&config);
+            }
         }
         Ok(())
     }
 
     fn hide_targets_again(&self) -> Result<(), StorageError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id FROM connections WHERE tunnel_target IS NOT NULL AND ssh_config IS NOT NULL
-             AND (host IS NOT ?1 OR port IS NOT ?2 OR url IS NOT NULL OR has_password <> 0)",
-        )?;
-        let changed = stmt
-            .query_map(params![NO_HOST, NO_PORT], |row| row.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
+        let changed = ids_where(&self.conn, &unhidden())?;
         for id in changed {
             self.conn.execute(
                 "UPDATE connections SET host = ?2, port = ?3, url = NULL, has_password = 1
@@ -253,8 +183,7 @@ impl AppStore {
             .collect::<Result<Vec<(String, bool)>, _>>()?;
         for (stored_id, exists_again) in deleted {
             if let (Ok(id), false) = (Uuid::parse_str(&stored_id), exists_again) {
-                ssh::delete_secrets(self.secrets.as_ref(), id)?;
-                self.forget_tunnel_password(id)?;
+                SecretChanges::to_delete(id).apply(self.secrets.as_ref())?;
             }
             self.forget_deleted_tunnel(&stored_id)?;
         }

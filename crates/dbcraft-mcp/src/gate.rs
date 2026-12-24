@@ -61,7 +61,7 @@ pub(crate) enum CallError {
     /// Or it was, and the application ended halfway.
     #[error(
         "La conexión se está guardando en DB Craft, o se quedó a medias. Si sigue así, pide al \
-         usuario que la abra y la guarde de nuevo."
+         usuario que la abra, escriba de nuevo sus contraseñas y la guarde."
     )]
     BeingSaved,
     /// This process may have been started in any folder, so it would be anybody's file.

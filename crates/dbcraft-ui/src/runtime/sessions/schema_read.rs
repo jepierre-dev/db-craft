@@ -99,7 +99,7 @@ impl Sessions {
         epoch: Epoch,
         read_id: u64,
     ) -> Result<Arc<SchemaModel>, DbError> {
-        let _visit = self.visit().await;
+        let _visit = self.visit(epoch).await?;
         self.read::<Whole>(epoch, read_id).await
     }
 
@@ -113,12 +113,20 @@ impl Sessions {
         read_id: u64,
         longest: Duration,
     ) -> Result<(Refresh, Vec<String>), DbError> {
+        let visits = {
+            let state = self.state.lock().await;
+            state.check(epoch)?;
+            Arc::clone(&state.visits)
+        };
         let mut interrupted = 0;
         loop {
-            let visits = match interrupted {
-                0 | 1 => self.visits.none_ongoing().await,
-                _ => self.visits.at_rest().await,
+            let quiet = async {
+                Ok(match interrupted {
+                    0 | 1 => visits.none_ongoing().await,
+                    _ => visits.at_rest().await,
+                })
             };
+            let seen = visits.while_open(quiet).await?;
             let too_long = async {
                 tokio::time::sleep(longest).await;
                 self.cancel_schema_read(read_id).await;
@@ -130,7 +138,7 @@ impl Sessions {
                 result = too_long => result,
             };
             match result {
-                Err(DbError::Cancelled) if self.visits.total() != visits => interrupted += 1,
+                Err(DbError::Cancelled) if visits.total() != seen => interrupted += 1,
                 result => return result,
             }
         }
@@ -173,7 +181,7 @@ impl Sessions {
             return Err(DbError::Cancelled);
         }
         if in_background {
-            if self.visits.are_ongoing() {
+            if state.visits.are_ongoing() {
                 return Err(DbError::Cancelled);
             }
             state.schema_reads.background = Some(id);

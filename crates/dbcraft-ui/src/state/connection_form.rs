@@ -3,6 +3,7 @@ use std::path::Path;
 use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
 use uuid::Uuid;
 
+use crate::runtime::vault::PendingRead;
 use crate::state::SshForm;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +40,8 @@ pub struct ConnectionForm {
     pub tested: Option<ConnectionConfig>,
     /// Identifies the test in progress, so an answer for a form already closed is ignored.
     pub test_id: Option<Uuid>,
+    /// The test waits for the stored password. Closing the form gives it up.
+    pub test_read: Option<(PendingRead, Box<ConnectionConfig>)>,
     pub focus_first_field: bool,
 }
 
@@ -66,6 +69,7 @@ impl Default for ConnectionForm {
             test_status: None,
             tested: None,
             test_id: None,
+            test_read: None,
             focus_first_field: true,
         }
     }
@@ -109,6 +113,13 @@ impl ConnectionForm {
     /// Closes the form and forgets what was typed, password included.
     pub fn close(&mut self) {
         *self = Self::default();
+    }
+
+    /// Stops waiting for the test in progress. Its answer will be ignored.
+    pub fn cancel_test(&mut self) {
+        self.test_id = None;
+        self.test_read = None;
+        self.tested = None;
     }
 
     /// Checks the fields in use and leaves the first problem in `error`.

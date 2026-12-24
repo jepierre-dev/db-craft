@@ -7,6 +7,7 @@ use std::sync::Arc;
 use dbcraft_core::{SshAuthMethod, SshConfig};
 
 use super::*;
+use crate::connection_secrets::tunnel_password_account;
 use crate::secrets::{MemorySecretStore, SecretStore};
 
 const PASSWORD: &str = "clave-de-la-base";
@@ -296,7 +297,9 @@ fn connections_saved_with_the_destination_in_sight_are_updated() {
         )
         .unwrap();
     let vault = &folder.vault;
-    vault.delete_secret(&account(config.id)).unwrap();
+    vault
+        .delete_secret(&tunnel_password_account(config.id))
+        .unwrap();
     vault.set_password(config.id, PASSWORD).unwrap();
 
     // Without a vault it stays as it was, instead of losing the password.
@@ -338,7 +341,12 @@ fn the_password_follows_the_connection_when_the_tunnel_is_added_or_removed() {
     let mut direct = with_tunnel.clone();
     (direct.ssh, direct.ssh_secret) = (None, None);
     store.save_connection(&direct).unwrap();
-    let hidden = || folder.vault.get_secret(&account(direct.id)).unwrap();
+    let hidden = || {
+        folder
+            .vault
+            .get_secret(&tunnel_password_account(direct.id))
+            .unwrap()
+    };
     let password = || {
         let ready = store.resolve_with_secret(&only(&store)).unwrap();
         ready.password
@@ -371,7 +379,7 @@ fn deleting_leaves_no_secret_whichever_version_does_it() {
     let config = tunnelled();
     let secrets = || {
         let accounts = [
-            account(config.id),
+            tunnel_password_account(config.id),
             format!("ssh-password:{}", config.id),
             format!("conn:{}", config.id),
         ];

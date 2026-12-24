@@ -2,6 +2,7 @@ pub mod agents;
 pub mod autosave;
 pub mod completion;
 pub mod confirm;
+pub mod connecting;
 pub mod connection_form;
 pub mod diagram;
 pub mod discard_prompt;
@@ -22,6 +23,7 @@ pub mod text_edit;
 
 pub use completion::{CompletedField, CompletionState, ListKey};
 pub use confirm::{Confirmation, ConfirmedAction};
+pub use connecting::{Connecting, ConnectingStep};
 pub use connection_form::{ConnectionForm, FormField};
 pub use diagram::{
     key_targets, Applying, Camera, DiagramRead, DiagramSource, DiagramState, DiagramView, Draft,

@@ -209,7 +209,7 @@ fn target_selector(
     action: &mut Option<Action>,
 ) {
     let selected = match (&app.active_connection, &app.connecting) {
-        (_, Some(name)) => RichText::new(format!("Conectando a {name}...")).color(p.warning),
+        (_, Some(connecting)) => RichText::new(connecting.text()).color(p.warning),
         (Some(active), None) => {
             let (tag, _, _) = engine_tag(active.config.engine, p);
             RichText::new(format!("[{tag}] {}", active.config.name))
