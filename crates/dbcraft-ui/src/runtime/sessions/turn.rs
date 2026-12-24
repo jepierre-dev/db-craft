@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use dbcraft_core::{CancelHandle, DatabaseSession, DbError};
@@ -12,6 +13,7 @@ use super::SharedSession;
 pub struct Turn {
     stop: Notify,
     phase: Mutex<Phase>,
+    is_cancelled: AtomicBool,
 }
 
 #[derive(Default)]
@@ -54,6 +56,8 @@ impl Turn {
     /// Keeps the phase locked until the engine has been told, and `leave` needs it. So whatever
     /// comes next on that session is safe.
     pub async fn cancel(&self) -> Result<(), DbError> {
+        // Before telling the engine, which may have nothing to stop at that moment.
+        self.is_cancelled.store(true, Ordering::SeqCst);
         let mut phase = self.phase.lock().await;
         let result = match &*phase {
             Phase::Working(engine) => engine.cancel().await,
@@ -62,6 +66,11 @@ impl Turn {
         *phase = Phase::Over;
         self.stop.notify_one();
         result
+    }
+
+    /// For work of several statements, to look at between them.
+    pub fn is_cancelled(&self) -> bool {
+        self.is_cancelled.load(Ordering::SeqCst)
     }
 
     /// Asks the engine to stop and lets the work say how it ended. It can be asked again: between

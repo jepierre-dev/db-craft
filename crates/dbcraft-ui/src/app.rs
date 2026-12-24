@@ -33,7 +33,7 @@ mod parameter_keys_tests;
 mod parameters;
 #[cfg(test)]
 #[path = "../../dbcraft-postgres/tests/turn/mod.rs"]
-mod postgres_turn;
+pub(crate) mod postgres_turn;
 mod protection;
 mod queries;
 pub(crate) mod results;
