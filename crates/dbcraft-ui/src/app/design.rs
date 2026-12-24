@@ -43,7 +43,14 @@ impl DbCraftApp {
         let name = diagram.map(|d| d.name.clone()).unwrap_or_default();
         let active = self.active_connection.as_ref();
         let Some(active) = active.filter(|_| self.can_refresh_diagram()) else {
-            let refusal = "Conéctate de nuevo a esta base de datos para aplicar los cambios.";
+            let refusal = match self.diagram_has_another_destination() {
+                true => {
+                    "Estos cambios se prepararon sobre otra base: esta conexión lleva ahora a un \
+                     destino distinto. Guarda el script, o vuelve a poner el destino anterior y \
+                     conéctate."
+                }
+                false => "Conéctate de nuevo a esta base de datos para aplicar los cambios.",
+            };
             return Target {
                 name,
                 refusal: Some(refusal.to_string()),
@@ -214,7 +221,10 @@ impl DbCraftApp {
                 self.refresh_schema();
             }
             Err(error) => {
-                let text = format!("No se aplicó el diseño: {error}");
+                let text = match error.is_uncertain() {
+                    true => format!("No se sabe si se aplicó el diseño: {error}"),
+                    false => format!("No se aplicó el diseño: {error}"),
+                };
                 self.tell(steps.is_some(), Level::Error, text);
                 // It may have been left halfway. If nothing was done, asking costs little.
                 self.refresh_completion_schema();

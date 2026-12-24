@@ -1,5 +1,5 @@
 //! Reading the catalog while another session drops what is being read. Ignored by default.
-//! Everything lives in a schema of its own (`dbcraft_test_race`), which is dropped at the end:
+//! Everything lives in a schema of its own (`dbc_test_race`), which is dropped at the end:
 //! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-postgres --test schema_race_live -- --ignored`
 //!
 //! Nothing depends on being fast enough: the other session holds the locks until the reader is
@@ -15,10 +15,11 @@ use dbcraft_core::{
 };
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_schema::plan_migration;
+use turn::Turn;
 
-const SCHEMA: &str = "dbcraft_test_race";
+mod turn;
 
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const SCHEMA: &str = "dbc_test_race";
 
 type Session = Box<dyn DatabaseSession>;
 
@@ -100,7 +101,7 @@ fn own(model: SchemaModel) -> SchemaModel {
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn the_schema_is_read_again_if_something_disappears_meanwhile() {
-    let _turn = TURN.lock().await;
+    let _turn = Turn::take();
     let (mut session, mut other) = (open().await, open().await);
     for sql in DROPS {
         create(&mut other).await;
@@ -113,13 +114,12 @@ async fn the_schema_is_read_again_if_something_disappears_meanwhile() {
         let after = own(session.read_schema().await.unwrap());
         assert_eq!(found.unwrap(), after, "{sql}");
     }
-    drop_all(&mut other).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn the_explorer_and_the_table_view_also_try_again() {
-    let _turn = TURN.lock().await;
+    let _turn = Turn::take();
     let (mut session, mut other) = (open().await, open().await);
     for in_transaction in [false, true] {
         create(&mut other).await;
@@ -140,13 +140,12 @@ async fn the_explorer_and_the_table_view_also_try_again() {
         drop_under_a_reader(&mut other, DROPS[0], async { found = Some(read.await) }).await;
         assert_eq!(found.unwrap().len(), 2);
     }
-    drop_all(&mut other).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn the_transaction_of_the_user_survives() {
-    let _turn = TURN.lock().await;
+    let _turn = Turn::take();
     let (mut session, mut other) = (open().await, open().await);
     for sql in DROPS {
         create(&mut other).await;
@@ -186,13 +185,12 @@ async fn the_transaction_of_the_user_survives() {
     run(&mut session, "COMMIT").await;
     let rows = run(&mut other, "SELECT count(*)::text FROM @.kept").await;
     assert_eq!(rows.unwrap().display_compact(), "2");
-    drop_all(&mut other).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn a_migration_ends_in_a_conflict_and_changes_nothing() {
-    let _turn = TURN.lock().await;
+    let _turn = Turn::take();
     let (mut session, mut other) = (open().await, open().await);
     for sql in DROPS {
         create(&mut other).await;
@@ -215,7 +213,7 @@ async fn a_migration_ends_in_a_conflict_and_changes_nothing() {
             panic!("{sql}: {error}");
         };
         let is_named = |name: &str| changes.iter().any(|c| c.contains(name));
-        assert!(is_named("dbcraft_test_race.t»"), "{error}");
+        assert!(is_named("dbc_test_race.t»"), "{error}");
         assert!(!is_named("kept"), "{error}");
         let after = session.read_schema().await.unwrap();
         let mut tables = after.tables.iter();
@@ -223,7 +221,6 @@ async fn a_migration_ends_in_a_conflict_and_changes_nothing() {
         assert!(kept.unwrap().columns[0].nullable);
         assert_eq!(session.tx_state(), TxState::Idle);
     }
-    drop_all(&mut other).await;
 }
 
 /// Starts reading more rows than a page, and returns the read that stays open.
@@ -243,7 +240,7 @@ async fn read_a_page(session: &mut Session) -> u64 {
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn an_open_read_and_the_retries_do_not_mix_in_the_same_transaction() {
-    let _turn = TURN.lock().await;
+    let _turn = Turn::take();
     let (mut session, mut other) = (open().await, open().await);
     for in_transaction in [false, true] {
         create(&mut other).await;
@@ -276,13 +273,12 @@ async fn an_open_read_and_the_retries_do_not_mix_in_the_same_transaction() {
         let rows = run(&mut other, "SELECT count(*)::text FROM @.kept").await;
         assert_eq!(rows.unwrap().display_compact(), "2");
     }
-    drop_all(&mut other).await;
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn a_change_left_open_is_explained_instead_of_waited_for() {
-    let _turn = TURN.lock().await;
+    let _turn = Turn::take();
     let (mut session, mut other) = (open().await, open().await);
     create(&mut other).await;
     run(&mut other, "BEGIN").await;
@@ -300,5 +296,4 @@ async fn a_change_left_open_is_explained_instead_of_waited_for() {
     let columns = session.table_details(&table()).await.unwrap().columns;
     assert_eq!(columns.len(), 3);
     assert!(session.read_schema().await.is_ok());
-    drop_all(&mut other).await;
 }

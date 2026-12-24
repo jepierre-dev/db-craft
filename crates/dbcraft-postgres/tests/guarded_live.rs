@@ -16,6 +16,9 @@ fn config() -> ConnectionConfig {
     cfg.move_url_password_to_secret();
     cfg
 }
+use turn::Turn;
+
+mod turn;
 
 fn limits() -> ReadLimits {
     ReadLimits {
@@ -44,17 +47,23 @@ async fn read(sql: &str) -> Result<GuardedRows, DbError> {
     read_with(sql, GuardedAction::Rows, limits()).await
 }
 
-/// A schema of its own for each test, which run at the same time.
+/// A schema of its own for each test.
 struct Fixture {
     session: Box<dyn DatabaseSession>,
+    /// After the session, which is closed first.
+    _turn: Turn,
     schema: &'static str,
 }
 
 impl Fixture {
     async fn new(schema: &'static str) -> Self {
+        let turn = Turn::take();
         let session = PostgresDriver::new().open_session(&config()).await.unwrap();
-        let mut fixture = Self { session, schema };
-        fixture.drop_schema().await;
+        let mut fixture = Self {
+            session,
+            _turn: turn,
+            schema,
+        };
         for sql in [
             "CREATE SCHEMA $",
             "CREATE TABLE $.t (id int PRIMARY KEY, name text)",
@@ -83,27 +92,23 @@ impl Fixture {
             _ => panic!("expected rows"),
         }
     }
-
-    async fn drop_schema(&mut self) {
-        self.run("DROP SCHEMA IF EXISTS $ CASCADE").await;
-    }
 }
 
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn ordinary_queries_keep_their_values() {
-    let mut fixture = Fixture::new("guarded_ok").await;
+    let _fixture = Fixture::new("dbc_test_ok").await;
     for (sql, rows) in [
-        ("SELECT * FROM guarded_ok.t ORDER BY id; -- fin", 2),
-        ("TABLE guarded_ok.t", 2),
+        ("SELECT * FROM dbc_test_ok.t ORDER BY id; -- fin", 2),
+        ("TABLE dbc_test_ok.t", 2),
         ("VALUES (1), (2), (3)", 3),
         (
-            "WITH a AS (SELECT * FROM guarded_ok.t) SELECT name FROM a -- fin",
+            "WITH a AS (SELECT * FROM dbc_test_ok.t) SELECT name FROM a -- fin",
             2,
         ),
         ("SELECT 1 AS a, 2 AS a, 3", 1),
         ("SELECT pg_sleep(0)", 1),
-        ("SELECT t FROM guarded_ok.t", 2),
+        ("SELECT t FROM dbc_test_ok.t", 2),
         ("SELECT $$)$$ || '(--' /* ) */", 1),
     ] {
         let result = read(sql).await;
@@ -132,13 +137,12 @@ async fn ordinary_queries_keep_their_values() {
     assert_eq!(result.columns[8], ("n".to_string(), "name".to_string()));
     let ordered = read("SELECT i FROM generate_series(1, 50) i ORDER BY i DESC").await;
     assert_eq!(ordered.unwrap().rows[0][0], DbValue::Int(50));
-    fixture.drop_schema().await;
 }
 
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn every_attempt_to_write_or_escape_is_rejected() {
-    let mut fixture = Fixture::new("guarded_no").await;
+    let mut fixture = Fixture::new("dbc_test_no").await;
     for sql in [
         "INSERT INTO $.t VALUES (3, 'x')",
         "INSERT INTO $.t VALUES (3, 'x') RETURNING id",
@@ -184,21 +188,21 @@ async fn every_attempt_to_write_or_escape_is_rejected() {
         "SHOW server_version",
         "",
     ] {
-        let sql = sql.replace("$.", "guarded_no.");
+        let sql = sql.replace("$.", "dbc_test_no.");
         let result = read(&sql).await;
         assert!(result.is_err(), "{sql} was allowed: {result:?}");
     }
     for sql in [
-        "ANALYZE SELECT guarded_no.sneaky()",
-        "(ANALYZE) SELECT guarded_no.sneaky()",
-        "INSERT INTO guarded_no.t VALUES (3, 'x')",
-        "SELECT 1; DELETE FROM guarded_no.t",
+        "ANALYZE SELECT dbc_test_no.sneaky()",
+        "(ANALYZE) SELECT dbc_test_no.sneaky()",
+        "INSERT INTO dbc_test_no.t VALUES (3, 'x')",
+        "SELECT 1; DELETE FROM dbc_test_no.t",
     ] {
         let result = read_with(sql, GuardedAction::Plan, limits()).await;
         assert!(result.is_err(), "{sql} was planned: {result:?}");
     }
     let plan = read_with(
-        "SELECT guarded_no.sneaky() FROM guarded_no.t",
+        "SELECT dbc_test_no.sneaky() FROM dbc_test_no.t",
         GuardedAction::Plan,
         limits(),
     )
@@ -216,16 +220,15 @@ async fn every_attempt_to_write_or_escape_is_rejected() {
         fixture.count("SELECT is_called FROM $.s").await,
         DbValue::Bool(false)
     );
-    fixture.drop_schema().await;
 }
 
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn what_was_blocked_is_told_apart_from_a_mistake() {
-    let mut fixture = Fixture::new("guarded_why").await;
+    let mut fixture = Fixture::new("dbc_test_why").await;
     let both = [GuardedAction::Rows, GuardedAction::Plan];
     let kind = |sql: &'static str, action| async move {
-        let sql = sql.replace("$.", "guarded_why.");
+        let sql = sql.replace("$.", "dbc_test_why.");
         read_with(&sql, action, limits()).await.unwrap_err()
     };
     for action in both {
@@ -278,7 +281,6 @@ async fn what_was_blocked_is_told_apart_from_a_mistake() {
         fixture.count("SELECT count(*) FROM $.t").await,
         DbValue::Int(2)
     );
-    fixture.drop_schema().await;
 }
 
 #[tokio::test]

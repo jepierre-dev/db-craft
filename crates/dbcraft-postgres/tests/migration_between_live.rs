@@ -4,8 +4,11 @@ use dbcraft_core::domain::schema::{MigrationOptions, SchemaModel};
 use dbcraft_core::{ConnectionConfig, DatabaseDriver, DatabaseSession, QueryOptions};
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_schema::{differences, Migration};
+use turn::Turn;
 
-const SCHEMA: &str = "dbcraft_test_migration";
+mod turn;
+
+const SCHEMA: &str = "dbc_test_migration";
 
 const BEFORE: &[&str] = &[
     "CREATE TYPE @.state AS ENUM ('new', 'sent')",
@@ -65,6 +68,7 @@ fn from_another_database(model: &SchemaModel) -> SchemaModel {
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn the_draft_leaves_both_databases_alike() {
+    let _turn = Turn::take();
     let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL is not set");
     let mut config = ConnectionConfig::postgres("live", "", 0, "", "", None);
     config.url = Some(url);
@@ -85,5 +89,4 @@ async fn the_draft_leaves_both_databases_alike() {
     run(session, "COMMIT").await;
     let result = differences(&migration.design, &read(session).await);
     assert_eq!(result.structural, Vec::<String>::new());
-    run(session, &format!("DROP SCHEMA {SCHEMA} CASCADE")).await;
 }

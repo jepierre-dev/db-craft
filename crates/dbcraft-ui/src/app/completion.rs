@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dbcraft_complete::Completions;
-use dbcraft_core::EngineKind;
+use dbcraft_core::{ConnectionConfig, EngineKind};
 use uuid::Uuid;
 
 use crate::app::editing::{apply_edit, edit_text, filter_id};
@@ -121,6 +121,18 @@ impl DbCraftApp {
         let watch = self.schema_watch.as_ref();
         if watch.is_some_and(|w| w.connection == connection) {
             self.drop_schema_watch();
+        }
+    }
+
+    /// Forgets the schema kept to go on writing without a connection if `now`, as saved, leads
+    /// somewhere else than `before`.
+    pub(super) fn forget_schema_if_moved(
+        &mut self,
+        before: &ConnectionConfig,
+        now: &ConnectionConfig,
+    ) {
+        if before.id == now.id && !before.same_destination(now) {
+            self.forget_schema_of(now.id);
         }
     }
 

@@ -1,5 +1,5 @@
 //! Schema tests against a real PostgreSQL server, ignored by default. Everything they create
-//! lives in schemas of their own (`dbcraft_test_*`), which are dropped at the end:
+//! lives in schemas of their own (`dbc_test_*`), which are dropped at the end:
 //! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-postgres --test schema_live -- --ignored`
 use dbcraft_core::domain::schema::{
     IdentityKind, IndexKey, LogicalType, OpaqueKind, QualifiedName, SchemaModel, Table, TableOption,
@@ -9,9 +9,9 @@ use dbcraft_core::{
 };
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_schema::{diff, generate_ddl, rename_column, rename_table, validate, Action, Risk};
+use turn::Turn;
 
-/// An extension can only be installed once per database, so these tests take turns.
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+mod turn;
 
 async fn open() -> Box<dyn DatabaseSession> {
     let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL is not set");
@@ -131,10 +131,6 @@ const SHOP: &[&str] = &[
 ];
 
 async fn create_shop(session: &mut dyn DatabaseSession, schema: &str) {
-    // The extension of a test that did not finish would get in the way.
-    for leftover in ["dbcraft_test_trip", "dbcraft_test_rename"] {
-        drop_schema(session, leftover).await;
-    }
     for sql in SHOP {
         // Addresses such as `x@y` keep their at sign.
         let sql = sql.replace("@.", &format!("{schema}."));
@@ -146,8 +142,8 @@ async fn create_shop(session: &mut dyn DatabaseSession, schema: &str) {
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn generated_ddl_recreates_an_equivalent_schema() {
-    let schema = "dbcraft_test_trip";
-    let _turn = TURN.lock().await;
+    let schema = "dbc_test_trip";
+    let _turn = Turn::take();
     let mut session = open().await;
     let s = session.as_mut();
     create_shop(s, schema).await;
@@ -245,8 +241,8 @@ fn describes_the_shop(model: &SchemaModel, schema: &str) {
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn renames_are_recognized_wherever_they_are_made() {
-    let schema = "dbcraft_test_rename";
-    let _turn = TURN.lock().await;
+    let schema = "dbc_test_rename";
+    let _turn = Turn::take();
     let mut session = open().await;
     let s = session.as_mut();
     create_shop(s, schema).await;
@@ -268,7 +264,6 @@ async fn renames_are_recognized_wherever_they_are_made() {
         run(s, &sql).await;
     }
     let after = read(s, schema).await;
-    drop_schema(s, schema).await;
 
     for (target, expected) in [(&edited, 2), (&after, 4)] {
         let changes = diff(&before, target).changes;
@@ -298,11 +293,10 @@ async fn renames_are_recognized_wherever_they_are_made() {
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn reading_does_not_disturb_the_transaction_of_the_user() {
-    let schema = "dbcraft_test_tx";
-    let _turn = TURN.lock().await;
+    let schema = "dbc_test_tx";
+    let _turn = Turn::take();
     let mut session = open().await;
     let s = session.as_mut();
-    drop_schema(s, schema).await;
     for sql in [
         "BEGIN".to_string(),
         format!("CREATE SCHEMA {schema}"),

@@ -143,12 +143,32 @@ impl Sessions {
         }
     }
 
-    /// Forgets a session whose connection was lost, so the next run opens a new one.
-    pub async fn discard_tab(&self, epoch: Epoch, tab_id: Uuid) {
+    /// Forgets a session whose connection was lost, so the next run opens a new one. Nothing is
+    /// run again here: the server may have done it before the connection went away.
+    pub async fn check_lost<T>(
+        &self,
+        epoch: Epoch,
+        tab_id: Uuid,
+        result: Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let Err(DbError::Connection(reason)) = result else {
+            return result;
+        };
         let mut state = self.state.lock().await;
-        if state.epoch == epoch {
-            state.tabs.remove(&tab_id);
+        if state.epoch != epoch {
+            return Err(DbError::Connection(reason));
         }
+        state.tabs.remove(&tab_id);
+        let ssh = state.config.as_ref().and_then(|c| c.ssh.as_ref());
+        Err(DbError::Connection(match ssh {
+            Some(ssh) => format!(
+                "se cortó mientras pasaba por el túnel SSH de «{}» ({reason}).\nNo se ha \
+                 repetido nada. Si había una transacción abierta, se perdió lo que no estuviera \
+                 confirmado. Al ejecutar otra vez se abrirá un túnel nuevo.",
+                ssh.host
+            ),
+            None => reason,
+        }))
     }
 
     pub async fn close_tab(&self, tab_id: Uuid) {
@@ -222,6 +242,21 @@ impl Sessions {
     async fn reopen_explorer(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
         let config = self.state.lock().await.check(epoch)?.clone();
         let session = self.registry.open_session(&config).await?;
+        self.replace_explorer(epoch, session).await
+    }
+
+    /// The same for something nobody asked for: it never opens a tunnel.
+    async fn reopen_explorer_in_background(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
+        let config = self.state.lock().await.check(epoch)?.clone();
+        let session = self.registry.open_session_in_background(&config).await?;
+        self.replace_explorer(epoch, session).await
+    }
+
+    async fn replace_explorer(
+        &self,
+        epoch: Epoch,
+        session: Box<dyn DatabaseSession>,
+    ) -> Result<SharedSession, DbError> {
         let session: SharedSession = Arc::new(Mutex::new(session));
         let mut state = self.state.lock().await;
         state.check(epoch)?;

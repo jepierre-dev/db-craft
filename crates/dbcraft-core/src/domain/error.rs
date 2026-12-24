@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+use crate::domain::ssh::SshError;
 use crate::services::sql_safety::tries_to_write;
 
 /// Unified error type returned by all database drivers and core operations.
@@ -7,6 +8,10 @@ use crate::services::sql_safety::tries_to_write;
 pub enum DbError {
     #[error("Error de conexión: {0}")]
     Connection(String),
+
+    /// Kept typed: the user must be asked about an unknown server or a missing passphrase.
+    #[error(transparent)]
+    Ssh(#[from] SshError),
 
     #[error("Error ejecutando consulta: {0}")]
     Query(String),

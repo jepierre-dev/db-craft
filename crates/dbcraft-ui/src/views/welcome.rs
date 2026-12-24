@@ -17,7 +17,7 @@ const SHORTCUTS: [(&str, &str); 5] = [
 
 enum Action {
     New(EngineKind),
-    Connect(ConnectionConfig),
+    Connect(Box<ConnectionConfig>),
     OpenTable(ObjectPath),
     ShowDiagram,
 }
@@ -54,7 +54,7 @@ pub fn render_welcome(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
 
     match action {
         Some(Action::New(engine)) => app.conn_form.open_new(engine),
-        Some(Action::Connect(cfg)) => app.connect_to_saved(cfg),
+        Some(Action::Connect(cfg)) => app.connect_to_saved(*cfg),
         Some(Action::OpenTable(path)) => app.open_table_preview(path),
         Some(Action::ShowDiagram) => app.request_diagram(ui.ctx(), Some(DiagramView::All)),
         None => {}
@@ -154,7 +154,7 @@ fn disconnected(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette, action: &mut O
                 let demo = demo
                     .cloned()
                     .unwrap_or_else(|| ConnectionConfig::sqlite_memory("SQLite Demo (:memory:)"));
-                *action = Some(Action::Connect(demo));
+                *action = Some(Action::Connect(Box::new(demo)));
             }
         });
     });

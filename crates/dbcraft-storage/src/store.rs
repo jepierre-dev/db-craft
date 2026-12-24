@@ -13,8 +13,10 @@ use uuid::Uuid;
 
 use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
 use crate::error::StorageError;
+use crate::host_keys::{SshHostKeys, HOST_KEYS_SCHEMA};
 use crate::models::QueryHistoryEntry;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
+use crate::ssh;
 
 pub use diagram_positions::DiagramPosition;
 
@@ -112,6 +114,11 @@ impl AppStore {
         })
     }
 
+    /// SSH servers the user trusts. `None` when the store is in memory.
+    pub fn host_keys(&self) -> Option<SshHostKeys> {
+        self.db_path.clone().map(SshHostKeys::new)
+    }
+
     fn init_schema(&self, role: Role) -> Result<(), StorageError> {
         self.conn.execute_batch(
             r#"
@@ -133,6 +140,7 @@ impl AppStore {
                 group_name TEXT,
                 color_tag TEXT,
                 tls_mode TEXT,
+                ssh_config TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -160,6 +168,7 @@ impl AppStore {
             "#,
         )?;
         self.conn.execute_batch(CONSOLES_SCHEMA)?;
+        self.conn.execute_batch(HOST_KEYS_SCHEMA)?;
         // Lightweight forward migrations for existing local databases.
         let _ = self
             .conn
@@ -170,6 +179,9 @@ impl AppStore {
         let _ = self
             .conn
             .execute("ALTER TABLE connections ADD COLUMN tls_mode TEXT", []);
+        let _ = self
+            .conn
+            .execute("ALTER TABLE connections ADD COLUMN ssh_config TEXT", []);
         self.init_agent_tables()?;
         if role == Role::App {
             diagram_positions::create_table(&self.conn)?;
@@ -221,13 +233,15 @@ impl AppStore {
                     .is_ok_and(|stored| stored.is_some())
             }
         };
+        ssh::save_secret(&self.conn, self.secrets.as_ref(), &config)?;
 
         self.conn.execute(
             r#"
             INSERT INTO connections (
                 id, name, engine, host, port, database_name, username, url,
-                read_only, has_password, group_name, color_tag, tls_mode, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)
+                read_only, has_password, group_name, color_tag, tls_mode, ssh_config,
+                created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 engine = excluded.engine,
@@ -241,6 +255,7 @@ impl AppStore {
                 group_name = excluded.group_name,
                 color_tag = excluded.color_tag,
                 tls_mode = excluded.tls_mode,
+                ssh_config = excluded.ssh_config,
                 updated_at = excluded.updated_at
             "#,
             params![
@@ -257,6 +272,7 @@ impl AppStore {
                 config.group,
                 config.color_tag,
                 config.tls.map(TlsMode::as_str),
+                ssh::encode(config.ssh.as_ref())?,
                 now,
             ],
         )?;
@@ -268,7 +284,7 @@ impl AppStore {
         let mut stmt = self.conn.prepare(
             r#"
             SELECT id, name, engine, host, port, database_name, username, url,
-                   read_only, group_name, color_tag, tls_mode
+                   read_only, group_name, color_tag, tls_mode, ssh_config
             FROM connections
             ORDER BY COALESCE(group_name, ''), created_at ASC, name ASC
             "#,
@@ -287,6 +303,7 @@ impl AppStore {
             group: Option<String>,
             color_tag: Option<String>,
             tls: Option<String>,
+            ssh: Option<String>,
         }
 
         let rows = stmt.query_map([], |row| {
@@ -303,6 +320,7 @@ impl AppStore {
                 group: row.get(9)?,
                 color_tag: row.get(10)?,
                 tls: row.get(11)?,
+                ssh: row.get(12)?,
             })
         })?;
 
@@ -328,12 +346,14 @@ impl AppStore {
                 color_tag: r.color_tag,
                 // Unknown values fall back to the default, which is the strictest one.
                 tls: r.tls.as_deref().and_then(TlsMode::parse),
+                ssh: ssh::decode(r.ssh.as_deref())?,
+                ssh_secret: None,
             });
         }
         Ok(list)
     }
 
-    /// Hydrates a `ConnectionConfig` with its stored password from the OS keyring right before connecting.
+    /// Hydrates a `ConnectionConfig` with its stored secrets from the OS keyring right before connecting.
     pub fn resolve_with_secret(
         &self,
         config: &ConnectionConfig,
@@ -347,12 +367,16 @@ impl AppStore {
         if hydrated.password.is_none() {
             hydrated.password = self.secrets.get_password(config.id)?;
         }
+        if hydrated.ssh_secret.is_none() {
+            hydrated.ssh_secret = ssh::load_secret(self.secrets.as_ref(), config)?;
+        }
         Ok(hydrated)
     }
 
-    /// Deletes a saved connection and purges its stored password from the OS keyring.
+    /// Deletes a saved connection and purges its stored secrets from the OS keyring.
     pub fn delete_connection(&self, connection_id: Uuid) -> Result<(), StorageError> {
-        // Secret first: if the vault fails, the row survives and the user can retry.
+        // Secrets first: if the vault fails, the row survives and the user can retry.
+        ssh::delete_secrets(self.secrets.as_ref(), connection_id)?;
         self.secrets.delete_password(connection_id)?;
         self.conn.execute(
             "DELETE FROM connections WHERE id = ?1",

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dbcraft_core::domain::schema::{
     Column, DestructiveChange, MigrationOptions, MigrationPlan, MigrationStep, ObjectId,
@@ -155,17 +155,19 @@ impl<'a> Planner<'a> {
         }
         let mut all_seeds = seeds.to_vec();
         all_seeds.extend(recreated.iter());
-        let affected = dependents(self.from.model, &all_seeds);
-        let new_ids: std::collections::HashMap<_, _> =
-            self.links.iter().map(|(new, old)| (old, new)).collect();
+        let affected = dependents(self.from.model, &all_seeds, &self.options.search_path);
+        let new_ids: HashMap<_, _> = self.links.iter().map(|(new, old)| (old, new)).collect();
         let mut unchanged = HashSet::new();
-        for object in affected {
+        let mut guessed = HashMap::new();
+        for dependent in affected {
+            let object = dependent.object;
             if !drop.insert(object.id.clone()) {
                 continue;
             }
             if let Some(new) = new_ids.get(&object.id) {
                 create.insert((*new).clone());
                 unchanged.insert((*new).clone());
+                guessed.extend(dependent.guessed.map(|name| (object.id.clone(), name)));
             }
         }
 
@@ -189,6 +191,7 @@ impl<'a> Planner<'a> {
             drop,
             create: order(self.to.model, &create),
             unchanged,
+            guessed,
         };
         self.refuse_stale_texts(&work);
         work
@@ -256,6 +259,8 @@ pub(crate) struct OpaqueWork<'a> {
     pub(crate) create: Vec<&'a OpaqueObject>,
     /// Those of `create` that stay the same and are only there because of what they use.
     pub(crate) unchanged: HashSet<ObjectId>,
+    /// Those of `drop` that are only there because they may be using this other object.
+    guessed: HashMap<ObjectId, QualifiedName>,
 }
 
 impl OpaqueWork<'_> {
@@ -265,7 +270,12 @@ impl OpaqueWork<'_> {
             .create
             .iter()
             .any(|new| new.kind == object.kind && (new.name == object.name || new.id == object.id));
-        if returns {
+        if let Some(used) = self.guessed.get(&object.id) {
+            format!(
+                "Quitar {label} «{}» por si usa «{used}»: su texto no dice de qué esquema es «{}»",
+                object.name, used.name
+            )
+        } else if returns {
             format!(
                 "Quitar {label} «{}» mientras cambia lo que usa",
                 object.name

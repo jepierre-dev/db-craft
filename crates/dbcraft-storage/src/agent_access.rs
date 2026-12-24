@@ -35,6 +35,13 @@ const TABLES: &str = r#"
         UPDATE agent_access SET production_read_confirmed = 0 WHERE connection_id = NEW.id;
     END;
 
+    CREATE TRIGGER IF NOT EXISTS agent_access_forget_confirmation_of_tunnel
+    AFTER UPDATE ON connections
+    WHEN OLD.ssh_config IS NOT NEW.ssh_config
+    BEGIN
+        UPDATE agent_access SET production_read_confirmed = 0 WHERE connection_id = NEW.id;
+    END;
+
     CREATE TRIGGER IF NOT EXISTS agent_access_forget_connection
     AFTER DELETE ON connections
     BEGIN
@@ -182,6 +189,8 @@ fn to_grant(level: &str, confirmed: bool) -> AgentGrant {
 
 #[cfg(test)]
 mod tests {
+    use dbcraft_core::{SshAuthMethod, SshConfig};
+
     use super::*;
 
     fn store_with(tag: &str) -> (AppStore, ConnectionConfig) {
@@ -250,6 +259,23 @@ mod tests {
         assert_eq!(access(&store), Some(AgentAccess::Read));
 
         cfg.database = "nominas.db".to_string();
+        store.save_connection(&cfg).unwrap();
+        assert_eq!(access(&store), Some(AgentAccess::Schema));
+
+        // The same address at the other end of a tunnel is another computer.
+        assert!(store.confirm_production_read(cfg.id).unwrap());
+        cfg.ssh = Some(SshConfig {
+            host: "bastion".to_string(),
+            port: 22,
+            username: "ana".to_string(),
+            auth: SshAuthMethod::Agent,
+        });
+        store.save_connection(&cfg).unwrap();
+        assert_eq!(access(&store), Some(AgentAccess::Schema));
+        assert!(store.confirm_production_read(cfg.id).unwrap());
+        store.save_connection(&cfg).unwrap();
+        assert_eq!(access(&store), Some(AgentAccess::Read));
+        cfg.ssh.as_mut().unwrap().port = 2222;
         store.save_connection(&cfg).unwrap();
         assert_eq!(access(&store), Some(AgentAccess::Schema));
     }

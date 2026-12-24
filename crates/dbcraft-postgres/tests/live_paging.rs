@@ -9,6 +9,9 @@ use dbcraft_core::{
 use dbcraft_postgres::PostgresDriver;
 
 type Session = Box<dyn DatabaseSession>;
+use turn::Turn;
+
+mod turn;
 
 async fn open() -> Session {
     let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL is not set");
@@ -56,23 +59,23 @@ async fn state_of(watcher: &mut Session, pid: i64) -> String {
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn pages_share_one_snapshot_and_leave_nothing_behind() {
+    let _turn = Turn::take();
     let (mut s, mut other) = (open().await, open().await);
     let id = pid(&mut s).await;
-    run(&mut other, "DROP TABLE IF EXISTS paging_snapshot").await;
     run(
         &mut other,
-        "CREATE TABLE paging_snapshot AS SELECT g AS id FROM generate_series(1, 25) g",
+        "CREATE TABLE dbc_test_paging AS SELECT g AS id FROM generate_series(1, 25) g",
     )
     .await;
 
-    let mut rs = paged(&mut s, "SELECT id FROM paging_snapshot", 10, MINUTE).await;
+    let mut rs = paged(&mut s, "SELECT id FROM dbc_test_paging", 10, MINUTE).await;
     assert_eq!(
         s.tx_state(),
         TxState::Idle,
         "the user has not opened anything"
     );
     assert_eq!(state_of(&mut other, id).await, "idle in transaction");
-    run(&mut other, "UPDATE paging_snapshot SET id = -id").await;
+    run(&mut other, "UPDATE dbc_test_paging SET id = -id").await;
     while let Some(read) = rs.more {
         rs.append(s.fetch_more(read.id, 10).await.unwrap());
     }
@@ -82,12 +85,11 @@ async fn pages_share_one_snapshot_and_leave_nothing_behind() {
     assert_eq!(state_of(&mut other, id).await, "idle");
 
     // Any other statement also ends the read, and with it the lock.
-    paged(&mut s, "SELECT id FROM paging_snapshot", 10, MINUTE).await;
+    paged(&mut s, "SELECT id FROM dbc_test_paging", 10, MINUTE).await;
     run(&mut s, "SELECT 1").await;
     assert_eq!(state_of(&mut other, id).await, "idle");
-    paged(&mut s, "SELECT id FROM paging_snapshot", 10, MINUTE).await;
+    paged(&mut s, "SELECT id FROM dbc_test_paging", 10, MINUTE).await;
     s.end_read().await.unwrap();
-    run(&mut other, "DROP TABLE paging_snapshot").await;
 }
 
 #[tokio::test]

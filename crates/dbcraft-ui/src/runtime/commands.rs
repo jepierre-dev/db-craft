@@ -9,7 +9,7 @@ use dbcraft_core::{
 };
 use uuid::Uuid;
 
-use crate::runtime::{DesignCommand, FileCommand};
+use crate::runtime::{DesignCommand, FileCommand, HostKeyCommand};
 use crate::state::SummaryKey;
 
 /// Number of a connection within this run of the app. Commands carry the one the user was
@@ -113,6 +113,7 @@ pub enum UiCommand {
         tab_id: Uuid,
     },
     SqlFile(FileCommand),
+    HostKey(HostKeyCommand),
     ExportResult {
         result: ResultSet,
         format: ExportFormat,

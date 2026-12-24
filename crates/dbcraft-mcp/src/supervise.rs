@@ -29,7 +29,7 @@ pub(crate) async fn cancelled(mut signal: CancelSignal) {
 /// Everything that can stop an operation from outside.
 pub(crate) struct Supervisor<'a> {
     pub gate: &'a Gate,
-    /// With its password.
+    /// With its secrets.
     pub config: &'a ConnectionConfig,
     pub needed: AgentAccess,
     pub signal: CancelSignal,
@@ -38,6 +38,7 @@ pub(crate) struct Supervisor<'a> {
 
 impl Supervisor<'_> {
     /// Runs `work` until it ends or has to stop. When it stops, `cancel` reaches the database.
+    /// Only a session that is already open has one.
     pub async fn run<T>(
         &self,
         work: impl Future<Output = Result<T, DbError>>,
@@ -52,8 +53,12 @@ impl Supervisor<'_> {
         let reason = loop {
             tokio::select! {
                 result = &mut work => {
-                    let secret = self.config.password.as_deref();
-                    return result.map_err(|e| CallError::from_engine(e, secret));
+                    return result.map_err(|e| match e {
+                        DbError::Connection(_) | DbError::Ssh(_) if cancel.is_some() => {
+                            CallError::Lost
+                        }
+                        other => CallError::from_engine(other, self.config),
+                    });
                 }
                 () = &mut stop => break CallError::Cancelled,
                 () = &mut expired => break CallError::TimedOut,

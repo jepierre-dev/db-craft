@@ -14,9 +14,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dbcraft_core::domain::schema::{ObjectId, SchemaModel};
+use dbcraft_core::ConnectionConfig;
 use dbcraft_diagram::{DiagramScene, Mark, Place, Point};
 use dbcraft_schema_diagram::match_tables;
-use uuid::Uuid;
 
 use arrange::{Arranged, Start};
 use camera::Flight;
@@ -55,8 +55,9 @@ pub enum Drag {
 pub struct DiagramState {
     /// Name of the database, or of the example.
     pub name: String,
-    /// Connection it was read from. `None` for the example.
-    pub connection: Option<Uuid>,
+    /// Connection it was read from, as it was then: later it may lead to another database.
+    /// `None` for the example.
+    pub connection: Option<ConnectionConfig>,
     /// False while a console is in front. The diagram keeps its arrangement.
     pub visible: bool,
     pub view: DiagramView,

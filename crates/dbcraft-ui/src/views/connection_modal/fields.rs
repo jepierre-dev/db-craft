@@ -100,11 +100,16 @@ pub(super) fn form_fields(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) 
     ui.end_row();
 }
 
-fn label(ui: &mut egui::Ui, p: &Palette, text: &str) {
+pub(super) fn label(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.label(RichText::new(text).color(p.text_secondary));
 }
 
-fn text_field(ui: &mut egui::Ui, p: &Palette, value: &mut String, hint: &str) -> egui::Response {
+pub(super) fn text_field(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    value: &mut String,
+    hint: &str,
+) -> egui::Response {
     ui.add(
         TextEdit::singleline(value)
             .desired_width(FIELD_WIDTH)

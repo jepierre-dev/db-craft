@@ -17,7 +17,7 @@ use crate::state::{DiagramView, Editing, Failure, Level, Review};
 pub(super) const APPLY: &str = "Aplicar a la base";
 
 /// Everything written on the screen in the next frame.
-fn screen(h: &mut Harness) -> String {
+pub(super) fn screen(h: &mut Harness) -> String {
     fn read(shape: &egui::Shape, text: &mut String) {
         match shape {
             egui::Shape::Text(t) => {
@@ -55,9 +55,17 @@ pub(super) fn open_diagram(h: &mut Harness, view: DiagramView) {
 }
 
 pub(super) fn column(h: &Harness, table: &str, name: &str) -> ObjectId {
-    let source = h.app.diagram.as_ref().unwrap().source.clone().unwrap();
+    let diagram = h.app.diagram.as_ref().unwrap();
+    let source = diagram.source.clone().unwrap();
     let model = source.model.as_ref().unwrap();
-    let table = model.tables.iter().find(|t| t.name.name == table).unwrap();
+    // Other schemas may have a table with the same name.
+    let is_in_view = |schema: &str| match &diagram.view {
+        DiagramView::Schema(wanted) => wanted == schema,
+        _ => true,
+    };
+    let mut tables = model.tables.iter();
+    let table = tables.find(|t| t.name.name == table && is_in_view(&t.name.schema));
+    let table = table.unwrap();
     table.column(name).unwrap().id.clone()
 }
 
@@ -89,7 +97,7 @@ pub(super) fn end_of_apply(h: &mut Harness) {
 }
 
 /// Presses the button and returns why it failed, if it did.
-fn apply(h: &mut Harness) -> Option<Failure> {
+pub(super) fn apply(h: &mut Harness) -> Option<Failure> {
     h.app.apply_design();
     assert!(editing(h).applying.is_some());
     end_of_apply(h);
@@ -350,13 +358,14 @@ fn a_diagram_opened_again_shows_what_was_known_and_then_what_has_changed() {
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 fn postgres_names_the_console_in_the_way_whether_it_reads_or_has_a_transaction() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     let mut h = Harness::in_memory();
     let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL");
     let mut config = ConnectionConfig::postgres("pg", "", 5432, "", "", None);
     config.url = Some(url);
     h.app.save_connection_entry(&config);
     connect(&mut h, config.clone());
-    let schema = format!("design_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("dbc_test_{}", uuid::Uuid::new_v4().simple());
     run(&mut h, &format!("CREATE SCHEMA {schema}"));
     let table = format!("{schema}.items");
     let create = format!("CREATE TABLE {table} (id int PRIMARY KEY, name text)");
@@ -382,7 +391,6 @@ fn postgres_names_the_console_in_the_way_whether_it_reads_or_has_a_transaction()
 
     assert_eq!(apply(&mut h), None);
     assert!(editing(&h).outcome.is_some());
-    run(&mut h, &format!("DROP SCHEMA {schema} CASCADE"));
 }
 
 /// `cargo test --release -p dbcraft-ui measure_opening -- --ignored --nocapture`

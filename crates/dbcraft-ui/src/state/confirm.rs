@@ -19,6 +19,10 @@ pub enum ConfirmedAction {
     Connect(Box<ConnectionConfig>),
     Disconnect,
     DeleteConnection(Uuid),
+    ForgetSshHost {
+        host: String,
+        port: u16,
+    },
     ClearHistory,
     /// Lets agents read rows of a production connection. Declining leaves what it had.
     AllowAgentRead {

@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::app::DbCraftApp;
 use crate::runtime::UiCommand;
-use crate::state::{BottomTab, Confirmation, ConfirmedAction, Level, QueryTab};
+use crate::state::{BottomTab, Confirmation, ConfirmedAction, Level, QueryTab, SshAttempt};
 
 /// Schemas loaded ahead of time so search and filter find tables without expanding anything.
 const MAX_PRELOADED_ROOTS: usize = 40;
@@ -29,7 +29,7 @@ impl DbCraftApp {
             );
         }
         let mut public = cfg.clone();
-        public.password = None;
+        public.forget_secrets();
 
         if let Some(active) = self.active_connection.as_mut() {
             if active.config.id == public.id {
@@ -39,12 +39,12 @@ impl DbCraftApp {
                 // The rest describes the session already open. Showing "solo lectura" over a
                 // session that can still write would be worse than waiting for a reconnection.
                 let needs_reconnect = cfg.password.is_some()
+                    || cfg.ssh_secret.is_some()
+                    || active.config.ssh != public.ssh
                     || active.config.read_only != public.read_only
-                    || active.config.host != public.host
-                    || active.config.port != public.port
-                    || active.config.database != public.database
+                    || active.config.tls != public.tls
                     || active.config.username != public.username
-                    || active.config.url != public.url;
+                    || !active.config.same_destination(&public);
                 if needs_reconnect {
                     self.messages.notify(
                         Level::Warning,
@@ -52,6 +52,12 @@ impl DbCraftApp {
                     );
                 }
             }
+        }
+
+        let saved = self.saved_connections.iter().find(|c| c.id == public.id);
+        // While connected, what is known is from the session that is open.
+        if let Some(before) = saved.filter(|c| !self.is_active(c.id)).cloned() {
+            self.forget_schema_if_moved(&before, &public);
         }
 
         match self
@@ -68,7 +74,7 @@ impl DbCraftApp {
         let mut copy = cfg.clone();
         copy.id = Uuid::new_v4();
         copy.name = format!("{} (copia)", cfg.name);
-        copy.password = None;
+        copy.forget_secrets();
         self.save_connection_entry(&copy);
         self.conn_form.open_edit(&copy);
     }
@@ -85,7 +91,14 @@ impl DbCraftApp {
             return;
         };
         let mut reasons = vec![
-            "Se borrará su configuración y la contraseña guardada en el llavero.".to_string(),
+            match cfg.ssh {
+                Some(_) => {
+                    "Se borrarán su configuración y sus contraseñas del llavero, incluida la \
+                            del túnel SSH."
+                }
+                None => "Se borrará su configuración y la contraseña guardada en el llavero.",
+            }
+            .to_string(),
             "La base de datos no se toca.".to_string(),
         ];
         if self.is_active(id) {
@@ -137,9 +150,18 @@ impl DbCraftApp {
     }
 
     pub(super) fn connect_now(&mut self, cfg: ConnectionConfig) {
+        self.start_connecting(cfg, false);
+    }
+
+    /// `remember` keeps the SSH passphrase of `cfg` once the connection works.
+    pub(super) fn start_connecting(&mut self, cfg: ConnectionConfig, remember: bool) {
         self.connecting = Some(cfg.name.clone());
         self.failed_connection = None;
         let config = self.with_stored_password(cfg);
+        self.ssh_attempt = config.ssh.is_some().then(|| SshAttempt {
+            config: config.clone(),
+            remember,
+        });
         self.worker.send(UiCommand::Connect { config });
     }
 

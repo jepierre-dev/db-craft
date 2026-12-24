@@ -7,7 +7,8 @@ use dbcraft_schema::{Migration, MigrationResult};
 
 use crate::runtime::sessions::design_work::LIMITS;
 use crate::runtime::sessions::Sessions;
-use crate::runtime::{sql_files, Epoch};
+use crate::runtime::worker::Emitter;
+use crate::runtime::{sql_files, AppEvent, Epoch};
 
 pub enum DesignCommand {
     /// Finds out what each loss of a plan amounts to.
@@ -46,11 +47,8 @@ pub enum DesignEvent {
     ScriptSaved(Result<PathBuf, String>),
 }
 
-pub async fn handle(
-    command: DesignCommand,
-    sessions: &Sessions,
-    emit: &(dyn Fn(DesignEvent) + Sync),
-) {
+pub(super) async fn handle(command: DesignCommand, sessions: &Sessions, out: &Emitter) {
+    let emit = |event| out.emit(AppEvent::Design(event));
     match command {
         DesignCommand::Count {
             epoch,
@@ -65,7 +63,7 @@ pub async fn handle(
                 });
             };
             let counting = sessions.count(epoch, work_id, questions, LIMITS, &answer);
-            counting.await;
+            out.reached(epoch, &counting.await);
         }
         DesignCommand::Apply {
             epoch,
@@ -74,7 +72,9 @@ pub async fn handle(
             confirmed,
         } => {
             let applying = sessions.apply_design(epoch, work_id, &migration, &confirmed);
-            let result = Box::new(applying.await);
+            let (result, contact) = applying.await;
+            out.reached(epoch, &contact);
+            let result = Box::new(result);
             emit(DesignEvent::Applied { work_id, result });
         }
         DesignCommand::Interrupt { work_id } => sessions.interrupt_design(work_id).await,

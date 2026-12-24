@@ -10,10 +10,13 @@ mod state;
 mod theme;
 mod views;
 
-use dbcraft_core::{DriverRegistry, RowPool, SpillStorage};
+use std::sync::Arc;
+
+use dbcraft_core::{DriverRegistry, HostKeyStore, RowPool, SpillStorage};
 use dbcraft_mcp::clients::{ClientPaths, ServerEntry};
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
+use dbcraft_ssh::{default_known_hosts, HostTrust, SshTunnels, TunnelOptions};
 use dbcraft_storage::{AppStore, SpillDir};
 
 use crate::app::DbCraftApp;
@@ -35,6 +38,10 @@ fn main() -> eframe::Result<()> {
     registry.register(PostgresDriver::new());
 
     let store = AppStore::open_default();
+    let host_keys = store.as_ref().ok().and_then(AppStore::host_keys);
+    let host_keys = host_keys.map(|keys| Arc::new(keys) as Arc<dyn HostKeyStore>);
+    let trust = HostTrust::new(default_known_hosts().into_iter().collect(), host_keys);
+    registry.set_tunnels(Arc::new(SshTunnels::new(trust, TunnelOptions::default())));
     // Next to the local database, in a folder that only the user can read.
     let folder = store.as_ref().ok().and_then(AppStore::db_path);
     let spill = folder
@@ -52,7 +59,7 @@ fn main() -> eframe::Result<()> {
     if let Ok(icon) =
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/branding/icon_64.png"))
     {
-        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+        viewport = viewport.with_icon(Arc::new(icon));
     }
 
     let native_options = eframe::NativeOptions {

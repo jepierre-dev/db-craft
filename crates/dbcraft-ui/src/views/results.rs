@@ -1,6 +1,7 @@
 use dbcraft_core::{ExecutionOutcome, ExportFormat, InsertTarget, ResultSet};
 use egui::{Margin, RichText};
 
+use crate::app::ssh::failure_text;
 use crate::app::DbCraftApp;
 use crate::runtime::UiCommand;
 use crate::state::{Level, QueryTab};
@@ -169,6 +170,7 @@ fn render_connection_failure(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palett
     egui::Frame::new()
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
+            let error = failure_text(&config, error);
             let text = format!("No se pudo conectar a «{}».\n{error}", config.name);
             theme::status_banner(ui, &text, p.danger, p.danger_bg, p.danger_border);
             ui.add_space(8.0);

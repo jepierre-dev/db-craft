@@ -77,11 +77,14 @@ pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let (dot_r, _) =
                                     ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                                ui.painter().circle_filled(
-                                    dot_r.center(),
-                                    3.2,
-                                    env_color.unwrap_or(p.success),
-                                );
+                                let center = dot_r.center();
+                                if active.lost {
+                                    let stroke = Stroke::new(1.3_f32, p.warning);
+                                    ui.painter().circle_stroke(center, 3.0, stroke);
+                                } else {
+                                    let color = env_color.unwrap_or(p.success);
+                                    ui.painter().circle_filled(center, 3.2, color);
+                                }
 
                                 let (tag, fg, bg) = engine_tag(cfg.engine, &p);
                                 theme::compact_tag(ui, tag, fg, bg);

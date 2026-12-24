@@ -75,7 +75,7 @@ pub(super) fn connect(h: &mut Harness, config: ConnectionConfig) {
 }
 
 /// Reads the diagram with a result half read, and goes on with the result.
-fn check_open_read(h: &mut Harness, table: &str) {
+pub(super) fn check_open_read(h: &mut Harness, table: &str) {
     run(h, &format!("SELECT * FROM {table} ORDER BY id"));
     assert_eq!(rows_read(h), 100);
     let names = read_diagram(h);
@@ -154,12 +154,13 @@ fn a_diagram_of_a_file_leaves_reads_and_transactions_of_consoles_alone() {
 #[test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 fn postgres_diagrams_leave_reads_and_transactions_of_consoles_alone() {
+    let _turn = crate::app::postgres_turn::Turn::take();
     let mut h = Harness::in_memory();
     let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL");
     let mut config = ConnectionConfig::postgres("pg", "", 5432, "", "", None);
     config.url = Some(url);
     connect(&mut h, config);
-    let schema = format!("flow_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("dbc_test_{}", uuid::Uuid::new_v4().simple());
     run(&mut h, &format!("CREATE SCHEMA {schema}"));
     let table = format!("{schema}.items");
     run(
@@ -196,7 +197,6 @@ fn postgres_diagrams_leave_reads_and_transactions_of_consoles_alone() {
     assert_eq!(tx(&h), TxState::InTransaction);
     run(&mut h, "COMMIT");
     assert!(read_diagram(&mut h).contains(&"borrador".to_string()));
-    run(&mut h, &format!("DROP SCHEMA {schema} CASCADE"));
 }
 
 #[test]

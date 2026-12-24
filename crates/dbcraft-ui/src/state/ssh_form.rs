@@ -1,0 +1,212 @@
+use std::path::PathBuf;
+
+use dbcraft_core::{SshAuthMethod, SshConfig, DEFAULT_SSH_PORT};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SshMethod {
+    Password,
+    PrivateKey,
+    Agent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SshField {
+    Host,
+    Port,
+    Username,
+    KeyPath,
+}
+
+/// "Túnel SSH" section of the connection form.
+pub struct SshForm {
+    pub enabled: bool,
+    pub host: String,
+    pub port: String,
+    pub username: String,
+    pub method: SshMethod,
+    pub key_path: String,
+    /// Password or passphrase just typed.
+    pub secret: String,
+    pub show_secret: bool,
+    pub error: Option<(SshField, &'static str)>,
+    /// Folds or unfolds the section on the next frame.
+    pub unfold: Option<bool>,
+    /// It is unfolding: it has to end up in view.
+    pub unfolding: bool,
+    /// Method of the saved connection: its secret may already be in the vault.
+    saved_method: Option<SshMethod>,
+}
+
+impl Default for SshForm {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: DEFAULT_SSH_PORT.to_string(),
+            username: String::new(),
+            method: SshMethod::Password,
+            key_path: String::new(),
+            secret: String::new(),
+            show_secret: false,
+            error: None,
+            unfold: Some(false),
+            unfolding: false,
+            saved_method: None,
+        }
+    }
+}
+
+impl SshForm {
+    pub fn from_config(config: Option<&SshConfig>) -> Self {
+        let Some(config) = config else {
+            return Self::default();
+        };
+        let (method, key_path) = match &config.auth {
+            SshAuthMethod::Password => (SshMethod::Password, String::new()),
+            SshAuthMethod::PrivateKey { path } => {
+                (SshMethod::PrivateKey, path.to_string_lossy().into_owned())
+            }
+            SshAuthMethod::Agent => (SshMethod::Agent, String::new()),
+        };
+        Self {
+            enabled: true,
+            host: config.host.clone(),
+            port: config.port.to_string(),
+            username: config.username.clone(),
+            method,
+            key_path,
+            saved_method: Some(method),
+            ..Self::default()
+        }
+    }
+
+    pub fn to_config(&self) -> Option<SshConfig> {
+        self.enabled.then(|| SshConfig {
+            host: self.host.trim().to_string(),
+            port: self.server_port().unwrap_or(DEFAULT_SSH_PORT),
+            username: self.username.trim().to_string(),
+            auth: match self.method {
+                SshMethod::Password => SshAuthMethod::Password,
+                SshMethod::PrivateKey => SshAuthMethod::PrivateKey {
+                    path: PathBuf::from(self.key_path.trim()),
+                },
+                SshMethod::Agent => SshAuthMethod::Agent,
+            },
+        })
+    }
+
+    /// `None` keeps the one already saved.
+    pub fn typed_secret(&self) -> Option<String> {
+        let used = self.enabled && self.method != SshMethod::Agent;
+        (used && !self.secret.is_empty()).then(|| self.secret.clone())
+    }
+
+    pub fn may_have_saved_secret(&self) -> bool {
+        self.saved_method == Some(self.method)
+    }
+
+    /// A password is never tried as a passphrase, nor the other way round.
+    pub fn set_method(&mut self, method: SshMethod) {
+        if method != self.method {
+            self.method = method;
+            self.secret.clear();
+            self.error = None;
+        }
+    }
+
+    pub fn server_port(&self) -> Option<u16> {
+        self.port.trim().parse().ok().filter(|port| *port > 0)
+    }
+
+    /// Checks the fields in use. A problem unfolds the section, or nobody would see it.
+    pub fn validate(&mut self) -> bool {
+        self.error = self.first_error();
+        if self.error.is_some() {
+            self.unfold = Some(true);
+        }
+        self.error.is_none()
+    }
+
+    fn first_error(&self) -> Option<(SshField, &'static str)> {
+        if !self.enabled {
+            return None;
+        }
+        if self.host.trim().is_empty() {
+            return Some((SshField::Host, "Indica el servidor SSH"));
+        }
+        if self.server_port().is_none() {
+            return Some((SshField::Port, "Debe ser un número entre 1 y 65535"));
+        }
+        if self.username.trim().is_empty() {
+            return Some((SshField::Username, "Indica el usuario del servidor SSH"));
+        }
+        if self.method == SshMethod::PrivateKey && self.key_path.trim().is_empty() {
+            return Some((SshField::KeyPath, "Elige el archivo de la clave privada"));
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filled() -> SshForm {
+        SshForm {
+            enabled: true,
+            host: " bastion ".to_string(),
+            username: "ana".to_string(),
+            unfold: None,
+            ..SshForm::default()
+        }
+    }
+
+    #[test]
+    fn settings_survive_a_round_trip() {
+        let key = SshAuthMethod::PrivateKey {
+            path: "claves/id_ed25519".into(),
+        };
+        for auth in [SshAuthMethod::Password, key, SshAuthMethod::Agent] {
+            let config = SshConfig {
+                host: "bastion".to_string(),
+                port: 2222,
+                username: "ana".to_string(),
+                auth,
+            };
+            let mut form = SshForm::from_config(Some(&config));
+            assert!(form.validate() && form.may_have_saved_secret());
+            assert_eq!(form.to_config(), Some(config));
+        }
+        assert_eq!(SshForm::from_config(None).to_config(), None);
+    }
+
+    #[test]
+    fn problems_are_shown_next_to_their_field_and_unfold_the_section() {
+        let check = |change: fn(&mut SshForm), expected| {
+            let mut form = filled();
+            change(&mut form);
+            assert!(!form.validate());
+            assert_eq!(form.error.unwrap().0, expected);
+            assert_eq!(form.unfold, Some(true));
+            form.enabled = false;
+            assert!(form.validate(), "a tunnel that is off needs nothing");
+        };
+        check(|f| f.host.clear(), SshField::Host);
+        check(|f| f.port = "0".to_string(), SshField::Port);
+        check(|f| f.username.clear(), SshField::Username);
+        check(|f| f.method = SshMethod::PrivateKey, SshField::KeyPath);
+        assert!(filled().validate());
+    }
+
+    #[test]
+    fn a_secret_belongs_to_one_method() {
+        let mut form = filled();
+        form.secret = "hunter2".to_string();
+        assert_eq!(form.typed_secret().as_deref(), Some("hunter2"));
+        form.set_method(SshMethod::PrivateKey);
+        assert_eq!(form.typed_secret(), None);
+        form.secret = "frase".to_string();
+        form.method = SshMethod::Agent;
+        assert_eq!(form.typed_secret(), None);
+    }
+}

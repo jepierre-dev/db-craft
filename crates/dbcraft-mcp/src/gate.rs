@@ -1,9 +1,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dbcraft_core::{split_url_password, AgentAccess, ConnectionConfig, DbError, EngineKind};
+use dbcraft_core::{AgentAccess, ConnectionConfig, DbError, EngineKind};
 use dbcraft_storage::{AgentCall, AgentOutcome, AppStore, StorageError};
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::ssh_errors::explain;
 
 /// Why a call ends without a result. The text is for the agent.
 #[derive(Debug, Error)]
@@ -25,6 +27,14 @@ pub(crate) enum CallError {
     /// What the engine answered. It may quote data, so it is shown as such.
     #[error("La base de datos no pudo completar la operación.")]
     Engine(String),
+    /// The database was never reached.
+    #[error("{0}")]
+    Tunnel(&'static str),
+    #[error(
+        "Se perdió la conexión con la base de datos durante la operación. No se ha repetido: \
+         puedes volver a intentarlo."
+    )]
+    Lost,
     #[error("La operación superó el tiempo máximo y se canceló en la base de datos.")]
     TimedOut,
     #[error("Operación cancelada.")]
@@ -45,22 +55,28 @@ impl CallError {
             Self::Blocked(_) => AgentOutcome::Blocked,
             Self::TimedOut => AgentOutcome::TimedOut,
             Self::Cancelled => AgentOutcome::Cancelled,
-            Self::Invalid(_) | Self::Engine(_) | Self::Busy | Self::Storage => AgentOutcome::Failed,
+            Self::Invalid(_)
+            | Self::Engine(_)
+            | Self::Tunnel(_)
+            | Self::Lost
+            | Self::Busy
+            | Self::Storage => AgentOutcome::Failed,
         }
     }
 
-    /// `secret` is the password in use: no driver should mention it, and this makes sure.
-    pub fn from_engine(err: DbError, secret: Option<&str>) -> Self {
+    /// `config` has the secrets in use: no driver should mention them, and this makes sure.
+    pub fn from_engine(err: DbError, config: &ConnectionConfig) -> Self {
         match err {
             DbError::Cancelled => Self::TimedOut,
             DbError::Blocked(reason) => Self::Blocked(reason),
             DbError::UnsupportedOperation(reason) => Self::Invalid(format!("Rechazada: {reason}.")),
+            DbError::Ssh(error) => Self::Tunnel(explain(&error)),
             other => {
-                let text = other.to_string();
-                Self::Engine(match secret.filter(|s| !s.is_empty()) {
-                    Some(secret) => text.replace(secret, "***"),
-                    None => text,
-                })
+                let secrets = [&config.password, &config.ssh_secret];
+                let secrets = secrets.into_iter().flatten().filter(|s| !s.is_empty());
+                Self::Engine(secrets.fold(other.to_string(), |text, secret| {
+                    text.replace(secret.as_str(), "***")
+                }))
             }
         }
     }
@@ -146,13 +162,7 @@ impl Gate {
         needed: AgentAccess,
     ) -> Result<(), CallError> {
         let now = self.find(&config.id.to_string(), needed).await?;
-        let place = |c: &ConnectionConfig| {
-            let database = c.database.clone();
-            // The application may move the password out of the URL meanwhile: it is the same place.
-            let url = c.url.as_deref().map(|url| split_url_password(url).0);
-            (c.engine, c.host.clone(), c.port, database, url)
-        };
-        if place(&now) == place(config) {
+        if config.same_destination(&now) {
             Ok(())
         } else {
             Err(CallError::UnknownConnection)

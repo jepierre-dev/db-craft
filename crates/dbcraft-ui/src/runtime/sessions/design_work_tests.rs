@@ -21,7 +21,7 @@ fn count(sessions: &Arc<Sessions>, epoch: Epoch, sql: &[&str]) -> (Answers, Task
             one: Duration::from_millis(80),
             total: Duration::from_secs(20),
         };
-        sessions.count(epoch, 1, questions, limits, &answer).await;
+        let _ = sessions.count(epoch, 1, questions, limits, &answer).await;
     });
     (answers, task)
 }
@@ -37,7 +37,7 @@ fn apply(sessions: &Arc<Sessions>, epoch: Epoch) -> Task<Result<MigrationResult,
     tokio::spawn(async move {
         let model = SchemaModel::empty(EngineKind::Sqlite);
         let migration = Migration::new(model.clone(), model, MigrationOptions::default());
-        sessions.apply_design(epoch, 1, &migration, &[]).await
+        sessions.apply_design(epoch, 1, &migration, &[]).await.0
     })
 }
 

@@ -57,6 +57,12 @@ fn a_failure_asks_to_read_again_only_if_the_database_may_be_different() {
     assert_eq!(nothing.state, "No se cambió nada.");
     let half = Failure::new(failed("se cayó", "Quedó hecho el paso 1"), &[]);
     assert!(half.is_stale);
+    assert_eq!(half.title, "El cambio falló");
+    let unknown = failed("se cayó", MigrationError::NO_ANSWER);
+    assert!(unknown.is_uncertain());
+    let unknown = Failure::new(unknown, &[]);
+    assert!(unknown.is_stale, "the plan may be done already");
+    assert_eq!(unknown.title, "No se sabe si el cambio se aplicó");
     let conflict = Failure::new(MigrationError::Conflict(vec!["«a» cambió".into()]), &[]);
     assert!(conflict.is_stale);
     assert_eq!(conflict.reasons, ["«a» cambió"]);

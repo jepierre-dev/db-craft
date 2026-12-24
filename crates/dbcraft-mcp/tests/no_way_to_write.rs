@@ -17,6 +17,7 @@ const FORBIDDEN: &[&str] = &[
     "batch_execute",
     "rusqlite",
     "tokio_postgres",
+    "forget",
 ];
 
 /// The wrapper that hides a complete session, and the two names it needs for it.

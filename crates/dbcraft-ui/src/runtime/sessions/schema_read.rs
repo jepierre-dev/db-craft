@@ -141,7 +141,12 @@ impl Sessions {
         let mut result = self.read_once::<R>(epoch, &read).await;
         if let Err(DbError::Connection(_)) = result {
             // Servers drop idle connections.
-            result = match self.reopen_explorer(epoch).await {
+            let reopened = if R::IN_BACKGROUND {
+                self.reopen_explorer_in_background(epoch).await
+            } else {
+                self.reopen_explorer(epoch).await
+            };
+            result = match reopened {
                 Ok(_) => self.read_once::<R>(epoch, &read).await,
                 Err(err) => Err(err),
             };

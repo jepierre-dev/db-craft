@@ -4,14 +4,16 @@ pub mod services;
 
 pub use domain::{
     AgentAccess, AgentGrant, ArrayRef, CellRef, ColumnMeta, ConnectionConfig, ConnectionMode,
-    DbError, DbValue, EngineCapabilities, EngineKind, ExecutionOutcome, ForeignKeyMeta, IndexMeta,
-    MetadataNode, ObjectKind, ObjectPath, OpenRead, PendingRows, QueryOptions, ResultSet,
-    RowAccess, RowPage, RowPool, RowSpace, RowStore, RowStoreBuilder, RowView, ServerInfo,
-    TableDetails, TlsMode, TxState,
+    DbError, DbValue, EngineCapabilities, EngineKind, ExecutionOutcome, ForeignKeyMeta,
+    HostFingerprint, IndexMeta, MetadataNode, ObjectKind, ObjectPath, OpenRead, PendingRows,
+    QueryOptions, ResultSet, RowAccess, RowPage, RowPool, RowSpace, RowStore, RowStoreBuilder,
+    RowView, ServerInfo, SshAuthMethod, SshConfig, SshError, TableDetails, TlsMode, TxState,
+    DEFAULT_SSH_PORT,
 };
 pub use ports::{
-    CancelHandle, DatabaseDriver, DatabaseSession, GuardedAction, GuardedDriver, GuardedRequest,
-    GuardedRows, GuardedSession, ReadLimits, SpillFile, SpillStorage, Truncation,
+    ByteStream, CancelHandle, DatabaseDriver, DatabaseSession, GuardedAction, GuardedDriver,
+    GuardedRequest, GuardedRows, GuardedSession, HostKeyStore, ReadLimits, SpillFile, SpillStorage,
+    StreamConnector, Truncation, TunnelProvider,
 };
 pub use services::{
     apply_row_edits, assess_risk, build_diff_sql, build_explain_sql, build_table_query,

@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::domain::ssh::SshConfig;
 use crate::domain::transport::TlsMode;
 use crate::services::connection_url::{redact_url_credentials, split_url_password};
 
@@ -81,6 +82,12 @@ pub struct ConnectionConfig {
     /// Encryption chosen by the user. `None` leaves it to `required_tls`.
     #[serde(default)]
     pub tls: Option<TlsMode>,
+    /// SSH server to go through. `host` and `url` are then resolved by that server.
+    #[serde(default)]
+    pub ssh: Option<SshConfig>,
+    /// SSH password or key passphrase. Like `password`, it only lives in memory.
+    #[serde(skip_serializing, default)]
+    pub ssh_secret: Option<String>,
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -97,11 +104,36 @@ impl fmt::Debug for ConnectionConfig {
             .field("url", &self.url.as_deref().map(redact_url_credentials))
             .field("read_only", &self.read_only)
             .field("tls", &self.tls)
+            .field("ssh", &self.ssh)
+            .field("ssh_secret", &self.ssh_secret.as_ref().map(|_| "***"))
             .finish_non_exhaustive()
     }
 }
 
 impl ConnectionConfig {
+    /// Removes every secret, for the copies that are shown or kept around.
+    pub fn forget_secrets(&mut self) {
+        self.password = None;
+        self.ssh_secret = None;
+    }
+
+    /// Whether both lead to the same database. `localhost` is another computer at the other end
+    /// of a tunnel, so the SSH server counts too. How the user logs in does not, nor does a
+    /// password in the URL: moving it to the vault leaves the database where it was.
+    pub fn same_destination(&self, other: &Self) -> bool {
+        let ssh_server = |c: &Self| {
+            let ssh = c.ssh.as_ref()?;
+            Some((ssh.host.trim().to_lowercase(), ssh.port))
+        };
+        let url = |c: &Self| c.url.as_deref().map(|url| split_url_password(url).0);
+        self.engine == other.engine
+            && self.host == other.host
+            && self.port == other.port
+            && self.database == other.database
+            && url(self) == url(other)
+            && ssh_server(self) == ssh_server(other)
+    }
+
     /// Moves a password embedded in `url` to the `password` field, so that persisting the
     /// configuration can never write it to disk. Returns whether anything changed.
     pub fn move_url_password_to_secret(&mut self) -> bool {
@@ -128,6 +160,8 @@ impl ConnectionConfig {
             group: Some("Local".to_string()),
             color_tag: Some("local".to_string()),
             tls: None,
+            ssh: None,
+            ssh_secret: None,
         }
     }
 
@@ -163,6 +197,8 @@ impl ConnectionConfig {
             group: None,
             color_tag: None,
             tls: None,
+            ssh: None,
+            ssh_secret: None,
         }
     }
 }
@@ -186,6 +222,7 @@ pub enum TxState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::SshAuthMethod;
 
     fn with_url(url: &str) -> ConnectionConfig {
         let mut cfg = ConnectionConfig::postgres("x", "localhost", 5432, "db", "u", None);
@@ -195,12 +232,47 @@ mod tests {
 
     #[test]
     fn debug_and_serialization_never_expose_the_password() {
-        let mut cfg = with_url("postgres://u:url-secret@db/app");
-        cfg.password = Some("field-secret".to_string());
-        assert!(!format!("{cfg:?}").contains("secret"));
+        let mut cfg = with_url("postgres://u:url-hunter2@db/app");
+        cfg.password = Some("field-hunter2".to_string());
+        cfg.ssh_secret = Some("ssh-hunter2".to_string());
+        assert!(!format!("{cfg:?}").contains("hunter2"));
 
         cfg.move_url_password_to_secret();
-        assert_eq!(cfg.password.as_deref(), Some("url-secret"));
-        assert!(!serde_json::to_string(&cfg).unwrap().contains("secret"));
+        assert_eq!(cfg.password.as_deref(), Some("url-hunter2"));
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("hunter2"));
+    }
+
+    #[test]
+    fn the_same_address_through_another_ssh_server_is_another_database() {
+        let direct = ConnectionConfig::postgres("pg", "localhost", 5432, "app", "ana", None);
+        let through = |host: &str, port, auth| {
+            let mut config = direct.clone();
+            config.ssh = Some(SshConfig {
+                host: host.to_string(),
+                port,
+                username: "ana".to_string(),
+                auth,
+            });
+            config
+        };
+        let bastion = through("bastion", 22, SshAuthMethod::Agent);
+        assert!(direct.same_destination(&direct));
+        assert!(!direct.same_destination(&bastion) && !bastion.same_destination(&direct));
+        assert!(!bastion.same_destination(&through("otro", 22, SshAuthMethod::Agent)));
+        assert!(!bastion.same_destination(&through("bastion", 2222, SshAuthMethod::Agent)));
+        assert!(bastion.same_destination(&through("Bastion", 22, SshAuthMethod::Password)));
+
+        let mut other = direct.clone();
+        other.database = "otra".to_string();
+        assert!(!direct.same_destination(&other));
+    }
+
+    #[test]
+    fn moving_the_password_out_of_the_url_keeps_the_destination() {
+        let old = with_url("postgres://ana:clave@db/app");
+        let mut moved = old.clone();
+        assert!(moved.move_url_password_to_secret());
+        assert!(old.same_destination(&moved) && moved.same_destination(&old));
+        assert!(!moved.same_destination(&with_url("postgres://ana:clave@otro/app")));
     }
 }

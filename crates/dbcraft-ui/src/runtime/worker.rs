@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::runtime::completion::{self, JobSender};
 use crate::runtime::results;
 use crate::runtime::sessions::{Sessions, Turn};
-use crate::runtime::{sql_files, AppEvent, CompletionJob, Epoch, UiCommand};
+use crate::runtime::{host_keys, sql_files, AppEvent, CompletionJob, Epoch, UiCommand};
 use crate::state::{DiagramRead, DiagramSource, Level};
 
 /// Bridges the immediate-mode egui thread with an asynchronous Tokio runtime.
@@ -93,6 +93,17 @@ impl Emitter {
         self.ctx.request_repaint();
     }
 
+    /// Goes before the result, so that both reach the screen at once. Only an answer proves that
+    /// the connection works, and that includes the errors of the server.
+    pub(super) fn reached<T>(&self, epoch: Epoch, result: &Result<T, DbError>) {
+        let reached = match result {
+            Ok(_) | Err(DbError::Query(_)) => true,
+            Err(DbError::Connection(_) | DbError::Ssh(_)) => false,
+            Err(_) => return,
+        };
+        self.emit(AppEvent::Reached { epoch, reached });
+    }
+
     pub(super) fn notice(&self, level: Level, text: impl Into<String>) {
         self.emit(AppEvent::Notice {
             level,
@@ -105,10 +116,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
     match cmd {
         UiCommand::TestConnection { test_id, config } => {
             let result = sessions.registry().test_connection(&config).await;
-            out.emit(AppEvent::TestConnectionResult {
-                test_id,
-                result: result.map_err(|e| e.to_string()),
-            });
+            out.emit(AppEvent::TestConnectionResult { test_id, result });
         }
         UiCommand::Connect { config } => connect(config, &sessions, &out).await,
         UiCommand::Disconnect => {
@@ -120,6 +128,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
         }
         UiCommand::LoadTableDetails { epoch, path } => {
             let result = sessions.table_details(epoch, &path).await;
+            out.reached(epoch, &result);
             out.emit(AppEvent::TableDetailsLoaded {
                 epoch,
                 path,
@@ -131,11 +140,12 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             read_id,
             known,
         } => {
-            let answer = |result| {
+            let answer = |result: Result<DiagramRead, DbError>| {
+                out.reached(epoch, &result);
                 out.emit(AppEvent::DiagramRead {
                     epoch,
                     read_id,
-                    result,
+                    result: result.map_err(|e| e.to_string()),
                 });
             };
             read_diagram(epoch, read_id, known, &sessions, &answer).await;
@@ -150,8 +160,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
         }
         UiCommand::CancelDiagramRead { read_id } => sessions.cancel_schema_read(read_id).await,
         UiCommand::Design(command) => {
-            let emit = |event| out.emit(AppEvent::Design(event));
-            crate::runtime::design::handle(command, &sessions, &emit).await;
+            crate::runtime::design::handle(command, &sessions, &out).await;
         }
         UiCommand::SaveDiagram { path, content } => {
             let display = path.display().to_string();
@@ -186,6 +195,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 search_path,
             } = execute(epoch, tab_id, &sql, options, source_table, &sessions, &turn).await;
             sessions.finish(tab_id, &turn).await;
+            out.reached(epoch, &result);
             if let Some(search_path) = search_path {
                 out.emit(AppEvent::SearchPathChanged {
                     epoch,
@@ -210,6 +220,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 Ok(session) => match turn.take(&session).await {
                     Ok(mut session) => {
                         let result = apply_row_edits(session.as_mut(), &statements).await;
+                        let result = sessions.check_lost(epoch, tab_id, result).await;
                         let _ = turn.leave().await;
                         (result, Some(session.tx_state()))
                     }
@@ -218,6 +229,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 Err(err) => (Err(err), Some(TxState::Idle)),
             };
             sessions.finish(tab_id, &turn).await;
+            out.reached(epoch, &result);
             out.emit(AppEvent::RowEditsApplied {
                 run_id,
                 result: result.map_err(|e| e.to_string()),
@@ -236,6 +248,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
                 Err(e) => out.notice(Level::Error, format!("Error interno con el archivo: {e}")),
             }
         }
+        UiCommand::HostKey(command) => host_keys::run(command, &out).await,
         UiCommand::FetchMore {
             epoch,
             tab_id,
@@ -247,6 +260,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             let (result, tx_state) =
                 results::fetch_more(&sessions, &turn, epoch, tab_id, read_id, max_rows).await;
             sessions.finish(tab_id, &turn).await;
+            out.reached(epoch, &result);
             out.emit(AppEvent::PageRead {
                 tab_id,
                 request,
@@ -279,7 +293,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
 
 async fn connect(config: ConnectionConfig, sessions: &Sessions, out: &Emitter) {
     let mut public_config = config.clone();
-    public_config.password = None;
+    public_config.forget_secrets();
     match sessions.registry().open_session(&config).await {
         Ok(session) => {
             let info = session.server_info().clone();
@@ -293,7 +307,7 @@ async fn connect(config: ConnectionConfig, sessions: &Sessions, out: &Emitter) {
         }
         Err(err) => out.emit(AppEvent::ConnectFailed {
             config: public_config,
-            error: err.to_string(),
+            error: err,
         }),
     }
 }
@@ -304,7 +318,7 @@ async fn read_diagram(
     read_id: u64,
     mut known: Option<Arc<SchemaModel>>,
     sessions: &Sessions,
-    answer: &(dyn Fn(Result<DiagramRead, String>) + Sync),
+    answer: &(dyn Fn(Result<DiagramRead, DbError>) + Sync),
 ) {
     if known.is_none() {
         if let Some(kept) = sessions.kept_schema(epoch).await {
@@ -320,7 +334,7 @@ async fn read_diagram(
         Some(old) if Arc::ptr_eq(&old, &new) || old == new => DiagramRead::Unchanged,
         _ => DiagramRead::Changed(DiagramSource::from_model(new)),
     });
-    answer(result.map_err(|e| e.to_string()));
+    answer(result);
 }
 
 async fn load_children(
@@ -330,6 +344,7 @@ async fn load_children(
     out: &Emitter,
 ) {
     let result = sessions.list_children(epoch, parent.as_ref()).await;
+    out.reached(epoch, &result);
     out.emit(AppEvent::ChildrenLoaded {
         epoch,
         parent,
@@ -382,28 +397,24 @@ async fn execute(
         Err(err) => (Err(err), None),
     };
 
-    match (&mut result, source_table) {
-        (Ok(ExecutionOutcome::Rows(rs)), Some(path)) => {
-            // Drivers do not know which result columns form the key, and without it editing a
-            // row would have to match on every column. The lookup goes through the explorer
-            // session: if it failed here it would abort the transaction the user has open.
-            if let Ok(details) = sessions.table_details(epoch, &path).await {
-                for column in &mut rs.columns {
-                    if let Some(meta) = details.columns.iter().find(|c| c.name == column.name) {
-                        column.is_primary_key = meta.is_primary_key;
-                        column.nullable = meta.nullable;
-                    }
+    if let (Ok(ExecutionOutcome::Rows(rs)), Some(path)) = (&mut result, source_table) {
+        // Drivers do not know which result columns form the key, and without it editing a row
+        // would have to match on every column. The lookup goes through the explorer session: if
+        // it failed here it would abort the transaction the user has open.
+        if let Ok(details) = sessions.table_details(epoch, &path).await {
+            for column in &mut rs.columns {
+                if let Some(meta) = details.columns.iter().find(|c| c.name == column.name) {
+                    column.is_primary_key = meta.is_primary_key;
+                    column.nullable = meta.nullable;
                 }
             }
         }
-        (Err(DbError::Connection(_)), _) => {
-            sessions.discard_tab(epoch, tab_id).await;
-            search_path = Some(None);
-        }
-        _ => {}
+    }
+    if matches!(result, Err(DbError::Connection(_))) {
+        search_path = Some(None);
     }
     Executed {
-        result,
+        result: sessions.check_lost(epoch, tab_id, result).await,
         tx_state,
         search_path,
     }

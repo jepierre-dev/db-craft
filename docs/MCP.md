@@ -50,6 +50,23 @@ Reúne los permisos, las aplicaciones y la actividad. Nunca activa nada por su c
 | `run_read_query` | Lectura | Una consulta de lectura. |
 | `explain_query` | Lectura | Plan estimado, sin ejecutar la consulta. |
 
+## Conexiones con túnel SSH
+
+Funcionan si la conexión también funciona en la aplicación sin preguntar nada: el servidor SSH ya es
+de confianza y su contraseña, o la frase de la clave, está en el llavero.
+
+- Se confía en lo mismo que la aplicación y lo decide el mismo código: las huellas aceptadas en
+  DB Craft y las del `known_hosts` del usuario. Las dos listas solo se leen. Si se contradicen, o si
+  la clave ha cambiado o está revocada, se rechaza. Ver [SSH.md](./SSH.md).
+- El servidor MCP nunca acepta una huella ni pide una frase. Si hace falta, el agente recibe un error
+  que pide abrir la conexión en DB Craft.
+- Una conexión con túnel nunca se abre directamente.
+- Los errores del túnel no incluyen la dirección, el usuario, la huella ni la ruta de la clave.
+- Si el túnel se corta durante una consulta, el error lo dice y la consulta no se repite.
+  PostgreSQL puede no enterarse y seguir con ella hasta su límite de tiempo.
+- Cambiar los ajustes del túnel retira la confirmación de lectura en producción. Cambiar el
+  servidor o el puerto SSH cancela además lo que se esté ejecutando.
+
 ## Límites
 
 | Límite | Por defecto | Máximo |

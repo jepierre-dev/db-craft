@@ -15,27 +15,27 @@ use futures_util::{pin_mut, StreamExt};
 use tokio::task::JoinHandle;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{CancelToken, Client, Statement};
-use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::cursor::{self, can_use_cursor, ReadError, SharedCursor};
 use crate::driver::map_pg_err;
 use crate::introspection;
 use crate::migrator;
+use crate::route::Route;
 use crate::schema_reader;
 use crate::schema_version;
 use crate::type_mapper::push_pg_row;
 
 pub(crate) struct PostgresCancelHandle {
     token: CancelToken,
-    /// Cancelling opens another connection, which needs the same protection as the first one.
-    tls: MakeRustlsConnect,
+    /// Cancelling opens another connection, which must go the same way as the first one.
+    route: Route,
 }
 
 impl PostgresCancelHandle {
-    pub(crate) fn new(client: &Client, tls: MakeRustlsConnect) -> Self {
+    pub(crate) fn new(client: &Client, route: Route) -> Self {
         Self {
             token: client.cancel_token(),
-            tls,
+            route,
         }
     }
 }
@@ -43,10 +43,7 @@ impl PostgresCancelHandle {
 #[async_trait]
 impl CancelHandle for PostgresCancelHandle {
     async fn cancel(&self) -> Result<(), DbError> {
-        self.token
-            .cancel_query(self.tls.clone())
-            .await
-            .map_err(|e| DbError::Connection(format!("No se pudo cancelar la consulta: {e}")))
+        self.route.cancel(&self.token).await
     }
 }
 
@@ -69,9 +66,9 @@ impl PostgresSession {
         server_info: ServerInfo,
         read_only: bool,
         migration_guard: MigrationGuard,
-        tls: MakeRustlsConnect,
+        route: Route,
     ) -> Self {
-        let cancel_handle = Arc::new(PostgresCancelHandle::new(&client, tls));
+        let cancel_handle = Arc::new(PostgresCancelHandle::new(&client, route));
         Self {
             client: Arc::new(client),
             cursor: SharedCursor::default(),

@@ -5,7 +5,7 @@ use dbcraft_storage::QueryHistoryEntry;
 
 use crate::app::{ActiveConnection, DbCraftApp};
 use crate::runtime::{AppEvent, Epoch};
-use crate::state::{BottomTab, Confirmation, ConfirmedAction, Level, Run};
+use crate::state::{Confirmation, ConfirmedAction, Level, Run, SshRetry};
 use crate::views::count;
 
 impl DbCraftApp {
@@ -18,12 +18,7 @@ impl DbCraftApp {
     fn process_event(&mut self, event: AppEvent, ctx: &egui::Context) {
         match event {
             AppEvent::TestConnectionResult { test_id, result } => {
-                if self.conn_form.test_id == Some(test_id) {
-                    self.conn_form.test_id = None;
-                    self.conn_form.test_status = Some(result.map(|info| {
-                        format!("Conexión correcta: {} ({})", info.version, info.database)
-                    }));
-                }
+                self.finish_test(test_id, result);
             }
             AppEvent::Connected {
                 epoch,
@@ -32,6 +27,9 @@ impl DbCraftApp {
             } => {
                 self.connecting = None;
                 self.failed_connection = None;
+                if let Some(attempt) = self.ssh_attempt.take() {
+                    self.remember_passphrase(attempt);
+                }
                 self.messages.log(
                     Level::Success,
                     format!("Conectado a «{}»: {}", config.name, info.version),
@@ -47,19 +45,37 @@ impl DbCraftApp {
                     epoch,
                     config,
                     info,
+                    lost: false,
                 });
             }
             AppEvent::ConnectFailed { config, error } => {
                 self.connecting = None;
-                self.messages.log(
-                    Level::Error,
-                    format!("No se pudo conectar a «{}»: {error}", config.name),
-                );
-                self.failed_connection = Some((config, error));
-                self.bottom_tab = BottomTab::Results;
+                let error = match self.ssh_attempt.take() {
+                    Some(attempt) => self.ask_about_ssh(attempt.config, SshRetry::Connect, error),
+                    None => Some(error),
+                };
+                if let Some(error) = error {
+                    self.show_failed_connection(config, error);
+                }
+            }
+            AppEvent::HostTrusted { result } => self.finish_trust(result),
+            AppEvent::Reached { epoch, reached } => {
+                let active = self.active_connection.as_mut();
+                if let Some(active) = active.filter(|c| c.epoch == epoch) {
+                    let was_lost = std::mem::replace(&mut active.lost, !reached);
+                    if was_lost && reached {
+                        // Reading in the background could not do it by itself.
+                        self.refresh_completion_schema();
+                    }
+                }
             }
             AppEvent::Disconnected => {
-                self.active_connection = None;
+                if let Some(closed) = self.active_connection.take() {
+                    let mut saved = self.saved_connections.iter();
+                    if let Some(now) = saved.find(|c| c.id == closed.config.id).cloned() {
+                        self.forget_schema_if_moved(&closed.config, &now);
+                    }
+                }
                 if let Some(watch) = &mut self.schema_watch {
                     watch.disconnected();
                 }

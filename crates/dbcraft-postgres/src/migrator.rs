@@ -47,7 +47,7 @@ pub(crate) async fn apply(
         }
         let still_allowed = guard.allow_changes();
         still_allowed.map_err(|reason| run.failure(None, reason))?;
-        tx.commit().await.map_err(|e| run.commit_failed(e))?;
+        tx.commit().await.map_err(|e| run.final_failed(None, e))?;
         let steps = request.plan.steps_in(StepPhase::Transaction);
         run.done_outside
             .extend(steps.map(|(_, step)| step.explanation.clone()));
@@ -143,7 +143,7 @@ impl Run<'_> {
     async fn outside(&mut self, client: &Client, phase: StepPhase) -> Result<(), MigrationError> {
         for (i, step) in self.request.plan.steps_in(phase) {
             let result = client.batch_execute(&step.sql).await;
-            result.map_err(|e| self.failed(Some(i), e))?;
+            result.map_err(|e| self.final_failed(Some(i), e))?;
             self.done_outside.push(step.explanation.clone());
         }
         Ok(())
@@ -162,27 +162,42 @@ impl Run<'_> {
         self.failure(step, reason)
     }
 
-    fn commit_failed(&self, error: Error) -> MigrationError {
-        // Without an answer from the server there is no way to know.
-        if error.as_db_error().is_none() {
-            return MigrationError::Failed {
-                step: None,
-                reason: map_pg_err(error).to_string(),
-                state: "La conexión se perdió mientras se confirmaban los cambios: pueden estar \
-                        todos aplicados o ninguno. Vuelve a conectar y compara"
-                    .to_string(),
-                backups: Vec::new(),
-            };
+    /// The same for what cannot be undone: a step outside the transaction, or its `COMMIT`.
+    /// Without an answer from the server there is no way to know whether it was done.
+    fn final_failed(&self, step: Option<usize>, error: Error) -> MigrationError {
+        if error.as_db_error().is_some() {
+            return self.failed(step, error);
         }
-        self.failed(None, error)
+        let done = match &self.done_outside[..] {
+            [] => String::new(),
+            done => format!("Queda aplicado: {}. ", done.join("; ")),
+        };
+        let unknown = match step {
+            Some(_) => "ese paso puede estar aplicado o no, y los siguientes no se hicieron",
+            None => "los cambios de la transacción pueden estar todos aplicados o ninguno",
+        };
+        MigrationError::Failed {
+            step,
+            reason: self.reason(step, map_pg_err(error).to_string()),
+            state: format!(
+                "{done}{}: {unknown}. No se ha repetido nada. Vuelve a leer la base para ver \
+                 cómo quedó",
+                MigrationError::NO_ANSWER
+            ),
+            backups: Vec::new(),
+        }
+    }
+
+    fn reason(&self, step: Option<usize>, reason: String) -> String {
+        match step.map(|i| &self.request.plan.steps[i]) {
+            Some(step) => format!("Falló «{}»: {reason}", step.explanation),
+            None => reason,
+        }
     }
 
     fn failure(&self, step: Option<usize>, reason: String) -> MigrationError {
         let step_failed = step.map(|i| &self.request.plan.steps[i]);
-        let reason = match step_failed {
-            Some(step) => format!("Falló «{}»: {reason}", step.explanation),
-            None => reason,
-        };
+        let reason = self.reason(step, reason);
         let mut state = if self.done_outside.is_empty() {
             "No se cambió nada: el esquema y los datos siguen como estaban".to_string()
         } else {

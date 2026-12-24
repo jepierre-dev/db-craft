@@ -31,6 +31,8 @@ pub const LIMITS: Limits = Limits {
 /// Asking to stop does nothing if the statement has not started yet.
 const INSIST: Duration = Duration::from_millis(200);
 
+const CONTACT_LIMIT: Duration = Duration::from_secs(3);
+
 impl Sessions {
     /// Each `:memory:` connection is another database, so there it has to be the only one.
     async fn session_for_design(&self, epoch: Epoch) -> Result<SharedSession, DbError> {
@@ -48,7 +50,8 @@ impl Sessions {
         Ok(Arc::new(Mutex::new(session)))
     }
 
-    /// Answers every question, with `None` for the ones that failed or took too long.
+    /// Answers every question, with `None` for the ones that failed or took too long. Returns
+    /// whether the database could be reached.
     pub async fn count(
         &self,
         epoch: Epoch,
@@ -56,14 +59,16 @@ impl Sessions {
         questions: Vec<(ObjectId, Option<String>)>,
         limits: Limits,
         answer: &(dyn Fn(ObjectId, Option<i64>) + Sync),
-    ) {
+    ) -> Result<(), DbError> {
         let _visit = self.visit().await;
         let mut left = questions.into_iter();
+        let mut contact = Err(DbError::Cancelled);
         if let Ok(work) = self.register(epoch, work_id).await {
-            if let Ok(session) = self.session_for_design(epoch).await {
+            let opened = self.session_for_design(epoch).await;
+            if let Ok(session) = &opened {
                 let until = Instant::now() + limits.total;
                 let locked = tokio::select! {
-                    session = work.take(&session) => session.ok(),
+                    session = work.take(session) => session.ok(),
                     () = sleep(limits.one) => None,
                 };
                 if let Some(mut session) = locked {
@@ -82,34 +87,39 @@ impl Sessions {
                     let _ = work.leave().await;
                 }
             }
+            contact = opened.map(|_| ());
             self.forget_work(work_id).await;
         }
         left.for_each(|(object, _)| answer(object, None));
+        contact
     }
 
+    /// Tries once. Next to the result goes whether the database can still be reached, which the
+    /// errors of a migration do not tell.
     pub async fn apply_design(
         &self,
         epoch: Epoch,
         work_id: u64,
         migration: &Migration,
         confirmed: &[ObjectId],
-    ) -> Result<MigrationResult, MigrationError> {
-        let refuse = |error: DbError| match error {
-            DbError::Cancelled => MigrationError::Rejected("se canceló antes de empezar".into()),
-            other => MigrationError::Rejected(other.to_string()),
-        };
+    ) -> (Result<MigrationResult, MigrationError>, Result<(), DbError>) {
         // Until what was in memory is forgotten: the next read has to be from after this.
         let _visit = self.visit().await;
-        let work = self.register(epoch, work_id).await.map_err(refuse)?;
-        let result = async {
-            let session = self.session_for_design(epoch).await.map_err(refuse)?;
-            let mut session = work.take(&session).await.map_err(refuse)?;
+        let work = match self.register(epoch, work_id).await {
+            Ok(work) => work,
+            Err(error) => return (Err(refusal(&error)), Err(error)),
+        };
+        let done = async {
+            let session = self.session_for_design(epoch).await?;
+            let mut session = work.take(&session).await?;
             let result = apply_migration(session.as_mut(), migration, confirmed).await;
             // What has been done is done, even if the connection was closed meanwhile.
             let _ = work.leave().await;
-            result
+            let contact = contact_after(session.as_mut(), &result).await;
+            Ok((result, contact))
         }
         .await;
+        let (result, contact) = done.unwrap_or_else(|error| (Err(refusal(&error)), Err(error)));
         self.forget_work(work_id).await;
         // What was in memory is from before, and showing it even for a moment would confuse.
         if !matches!(result, Err(MigrationError::Rejected(_))) {
@@ -117,7 +127,7 @@ impl Sessions {
                 cache.clear();
             }
         }
-        result
+        (result, contact)
     }
 
     pub(super) async fn cache_of(&self, epoch: Epoch) -> Result<Arc<SchemaCache>, DbError> {
@@ -145,6 +155,38 @@ impl Sessions {
     async fn forget_work(&self, work_id: u64) {
         let mut state = self.state.lock().await;
         state.schema_reads.active.remove(&work_id);
+    }
+}
+
+fn refusal(error: &DbError) -> MigrationError {
+    MigrationError::Rejected(match error {
+        DbError::Cancelled => "se canceló antes de empezar".to_string(),
+        other => other.to_string(),
+    })
+}
+
+/// Asks something harmless after a failure that may be a lost connection. The plan is not tried
+/// again.
+async fn contact_after(
+    session: &mut dyn DatabaseSession,
+    result: &Result<MigrationResult, MigrationError>,
+) -> Result<(), DbError> {
+    let is_doubtful = |error: &MigrationError| {
+        let may_be = matches!(
+            error,
+            MigrationError::Failed { .. } | MigrationError::Rejected(_)
+        );
+        may_be && !error.is_in_use()
+    };
+    match result {
+        Err(error) if is_doubtful(error) => {
+            let asking = tokio::time::timeout(CONTACT_LIMIT, session.schema_version());
+            // Taking long says nothing.
+            asking
+                .await
+                .map_or(Err(DbError::Cancelled), |answer| answer.map(|_| ()))
+        }
+        _ => Ok(()),
     }
 }
 

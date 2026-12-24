@@ -1,19 +1,22 @@
 //! Every proposal, tried in a real PostgreSQL. Ignored by default. It uses two schemas of its own
-//! (`dbcraft_test_*`), which are dropped at the end:
+//! (`dbc_test_*`), which are dropped at the end:
 //! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-complete --test postgres_valid_live -- --ignored`
 mod common;
 #[path = "common/engine.rs"]
 mod engine;
+#[path = "../../dbcraft-postgres/tests/turn/mod.rs"]
+mod turn;
 
 use common::index;
 use dbcraft_complete::{ProposalKind, SchemaIndex};
 use dbcraft_core::{ConnectionConfig, DatabaseDriver, EngineKind};
 use dbcraft_postgres::PostgresDriver;
 use engine::{builtins, column, run, Results, Session, Whole};
+use turn::Turn;
 
-const FIRST: &str = "dbcraft_test_complete";
-const SECOND: &str = "dbcraft_test_Complete 2";
-const WORDS: &str = "dbcraft_test_words";
+const FIRST: &str = "dbc_test_complete";
+const SECOND: &str = "dbc_test_Complete 2";
+const WORDS: &str = "dbc_test_words";
 
 async fn open() -> Session {
     let url = std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL is not set");
@@ -33,17 +36,6 @@ async fn read(session: &mut Session, schemas: &[&str]) -> SchemaIndex {
         .opaque
         .retain(|o| is_ours(&o.name.schema) || is_ours(&o.name.name));
     index(model)
-}
-
-async fn drop_schemas(session: &mut Session, schemas: &[&str]) {
-    run(session, "SET client_min_messages = warning").await;
-    for schema in schemas {
-        run(
-            session,
-            &format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"),
-        )
-        .await;
-    }
 }
 
 const OBJECTS: &[&str] = &[
@@ -71,12 +63,12 @@ const OBJECTS: &[&str] = &[
 
 const WHOLE: &[&str] = &[
     "select * from |",
-    "select * from \"dbcraft_test_Complete 2\".|",
+    "select * from \"dbc_test_Complete 2\".|",
     "select | from customers",
     "select | from \"order\"",
     "select o.| from \"order\" o",
     "select | from customers c, \"order\" o",
-    "select | from customers, \"dbcraft_test_Complete 2\".customers x",
+    "select | from customers, \"dbc_test_Complete 2\".customers x",
     "select v.| from every v",
     "select | from summary",
     "select | from parts",
@@ -88,7 +80,7 @@ const WHOLE: &[&str] = &[
     "with w (\"x y\", z) as (select 1, 2) select | from w",
     "with w as (select 1 as a) select * from |",
     "insert into \"order\" (|) overriding system value select null",
-    "insert into \"dbcraft_test_Complete 2\".pair (a, |) values (1, 2)",
+    "insert into \"dbc_test_Complete 2\".pair (a, |) values (1, 2)",
     "update \"order\" set | = null",
     "update \"order\" set id = 1 returning |",
     "delete from \"order\" o using customers c where | is null",
@@ -148,9 +140,9 @@ const GRAMMAR: &[&str] = &[
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn proposals_are_valid() {
+    let _turn = Turn::take();
     let mut session = open().await;
     let s = &mut session;
-    drop_schemas(s, &[FIRST, SECOND]).await;
     for sql in OBJECTS {
         let sql = sql
             .replace('@', FIRST)
@@ -198,16 +190,15 @@ async fn proposals_are_valid() {
             results.check(s, &index, &path, sql, &Whole::Nothing).await;
         }
     }
-    drop_schemas(s, &[FIRST, SECOND]).await;
     results.assert();
 }
 
 #[tokio::test]
 #[ignore = "needs DBCRAFT_TEST_PG_URL"]
 async fn names_that_are_keywords_are_quoted() {
+    let _turn = Turn::take();
     let mut session = open().await;
     let s = &mut session;
-    drop_schemas(s, &[WORDS]).await;
     run(s, &format!("CREATE SCHEMA {WORDS}")).await;
     let words = column(s, "SELECT word FROM pg_get_keywords()").await;
     for word in &words {
@@ -234,7 +225,6 @@ async fn names_that_are_keywords_are_quoted() {
         results.check(s, &index, &path, sql, &Whole::All).await;
     }
     results.assert();
-    drop_schemas(s, &[WORDS]).await;
 }
 
 #[tokio::test]

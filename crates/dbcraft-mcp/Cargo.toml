@@ -11,6 +11,7 @@ dbcraft-postgres.workspace = true
 dbcraft-schema.workspace = true
 dbcraft-schema-diagram.workspace = true
 dbcraft-sqlite.workspace = true
+dbcraft-ssh.workspace = true
 dbcraft-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,4 +21,9 @@ toml_edit.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# For the SSH server of the tests, which is the one in dbcraft-ssh.
+aws-lc-rs.workspace = true
+futures-util.workspace = true
 rusqlite.workspace = true
+russh.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }

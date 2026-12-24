@@ -50,6 +50,24 @@ pub(crate) fn identifiers(sql: &str) -> impl Iterator<Item = String> + '_ {
         .filter_map(move |token| identifier(&token, sql))
 }
 
+/// Every name written in `sql` with its qualifier, if any, ignoring strings and comments.
+pub(crate) fn references(sql: &str) -> impl Iterator<Item = (Option<String>, String)> + '_ {
+    let tokens = tokenize(sql);
+    (0..tokens.len()).filter_map(move |i| {
+        let name = identifier(&tokens[i], sql)?;
+        Some((qualifier(&tokens, i, sql), name))
+    })
+}
+
+/// The name before the dot that precedes a token.
+fn qualifier(tokens: &[Token], i: usize, sql: &str) -> Option<String> {
+    let before = i.checked_sub(2)?;
+    if !tokens[i - 1].is_symbol(sql, ".") {
+        return None;
+    }
+    identifier(&tokens[before], sql)
+}
+
 /// Replaces names, leaving everything else exactly as written. `rename` receives the qualifier,
 /// if any, and the name.
 pub(crate) fn replace_names(
@@ -67,10 +85,7 @@ pub(crate) fn replace_names(
         if is_call && token.kind == TokenKind::Word {
             continue;
         }
-        let qualifier = match i.checked_sub(2) {
-            Some(q) if tokens[i - 1].is_symbol(sql, ".") => identifier(&tokens[q], sql),
-            _ => None,
-        };
+        let qualifier = qualifier(&tokens, i, sql);
         if let Some(new_name) = rename(qualifier.as_deref(), &name) {
             out.push_str(&sql[copied..token.start]);
             out.push_str(&quote(&new_name));
