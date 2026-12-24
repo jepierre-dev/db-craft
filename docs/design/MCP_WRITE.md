@@ -314,7 +314,7 @@ Un agente quiere cambiar datos
   can order on a button does not approve: with a screen reader, the way is Tab and Space.
 - Page Up, Page Down, Home and End move the text: the mouse is not needed to get to the end.
 - The connection and the time left are always in sight. If the window is so small, or the zoom so big,
-  that the dialog does not fit, it says so and cannot be approved.
+  that the dialog does not fit, it says so at the top and cannot be approved. All of it can be scrolled.
 - What the agent wrote, and the warnings, scroll with the SQL, because they can be long. The client and
   the reason go in a block with a background and a bar of its own, so a reason that breaks its lines to
   look like «Base …» stays inside. 300 characters of each are shown, and how many are missing.

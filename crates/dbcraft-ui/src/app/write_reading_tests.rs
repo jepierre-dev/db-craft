@@ -10,7 +10,7 @@ use super::tests::{key_event, Harness};
 use super::write_dialog_tests::{
     approvals, is_painted, open, receive, review, stage, try_to_approve, UNSEEN,
 };
-use crate::state::write_review::samples::{target, Sample};
+use crate::state::write_review::samples::{proposal, target, Sample};
 use crate::state::write_review::{Stage, WriteDecision, WriteEnd};
 use crate::state::Level;
 
@@ -336,6 +336,7 @@ fn what_does_not_fit_cannot_be_approved() {
     // Read, but not to be approved.
     read_with_keys(&mut h);
     assert!(is_read(&h));
+    scroll_to_the_buttons(&mut h);
     assert_eq!(try_to_approve(&mut h), 0);
     h.screen = full;
     frames(&mut h, 60);
@@ -343,6 +344,63 @@ fn what_does_not_fit_cannot_be_approved() {
     assert!(!is_painted(&mut h, "No cabe todo"));
     assert!(is_read(&h), "{} left", lines_left(&h));
     assert_eq!(try_to_approve(&mut h), 1);
+}
+
+/// Whether a text is whole inside the window.
+fn is_in_sight(h: &mut Harness, text: &str) -> bool {
+    let output = h.frame(Vec::new(), NONE);
+    let screen = Rect::from_min_size(Pos2::ZERO, h.screen);
+    output.shapes.iter().any(|clipped| match &clipped.shape {
+        Shape::Text(t) if t.galley.text().contains(text) => {
+            let rect = t.galley.rect.translate(t.pos.to_vec2());
+            clipped.clip_rect.intersect(screen).contains_rect(rect)
+        }
+        _ => false,
+    })
+}
+
+/// Over the facts, which are not part of what the inner bar moves.
+fn scroll_to_the_buttons(h: &mut Harness) {
+    let facts = pos2(h.screen.x / 2.0, 60.0);
+    h.frame(vec![Event::PointerMoved(facts)], NONE);
+    for _ in 0..60 {
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -100.0),
+            modifiers: NONE,
+        };
+        h.frame(vec![wheel], NONE);
+    }
+}
+
+/// However small it is, it says why it cannot be approved, and the way out can be reached.
+#[test]
+fn a_very_small_window_says_that_it_does_not_fit() {
+    let sizes = [
+        (300.0, 150.0),
+        (400.0, 250.0),
+        (560.0, 300.0),
+        (860.0, 400.0),
+    ];
+    for (width, height) in sizes {
+        let mut h = Harness::in_memory();
+        h.screen = vec2(width, height);
+        h.app.agent_writes.receive(proposal(asks(&long(40))));
+        h.app.agent_writes.review();
+        frames(&mut h, 20);
+        h.pause(1.0);
+        frames(&mut h, 20);
+        assert!(is_in_sight(&mut h, "No cabe todo"), "{width} x {height}");
+        // It neither comes and goes, nor stays when there is room again.
+        for _ in 0..10 {
+            assert!(is_in_sight(&mut h, "No cabe todo"));
+        }
+        scroll_to_the_buttons(&mut h);
+        assert!(is_in_sight(&mut h, "Rechazar"), "{width} x {height}");
+        h.screen = vec2(1280.0, 800.0);
+        frames(&mut h, 60);
+        assert!(!is_painted(&mut h, "No cabe todo"));
+    }
 }
 
 /// Finding 1c. They wait until the dialog is closed, so that nothing is lost either.
