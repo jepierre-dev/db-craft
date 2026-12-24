@@ -1,8 +1,9 @@
-use dbcraft_core::services::sql_lexer::{tokenize_for, TokenKind};
-use dbcraft_core::EngineKind;
+//! Functions of PostgreSQL that agents may not use, neither to read nor to propose changes.
 
-/// Functions whose effects a read-only transaction does not stop, or that run SQL received as
-/// text. Entries ending in `*` cover every function that starts that way.
+use super::sql_lexer::{tokenize_for, TokenKind};
+use crate::domain::EngineKind;
+
+/// Functions whose effects no transaction stops nor undoes, or that run SQL received as text. Entries ending in `*` cover every function that starts that way.
 const FORBIDDEN: &[&str] = &[
     // Other servers and other sessions, outside this transaction.
     "dblink*",
@@ -38,9 +39,6 @@ const FORBIDDEN: &[&str] = &[
     "pg_advisory_*",
     "pg_try_advisory_*",
     "set_config",
-    // They write, but without the powers of a superuser all PostgreSQL says is «permission denied».
-    "nextval",
-    "setval",
     // SQL inside a text, which this check cannot see.
     "connectby",
     "crosstab*",
@@ -50,12 +48,28 @@ const FORBIDDEN: &[&str] = &[
     "xpath_table",
 ];
 
-/// Finds a call to a function that agents may not use.
+/// They write, but without the powers of a superuser all PostgreSQL says is «permission denied».
+/// In a change they are normal.
+const FORBIDDEN_IN_READS: &[&str] = &["nextval", "setval"];
+
+/// Finds a call to a function that agents may not use when reading.
 ///
 /// It is the second line of defense and works on the text, so a function of the database that
 /// wraps one of these goes unnoticed. The engine is what prevents writing in this database; for
 /// the rest there is nothing like a role without permissions.
-pub(crate) fn forbidden_call(sql: &str) -> Option<String> {
+pub fn forbidden_in_read(sql: &str) -> Option<String> {
+    forbidden_call(sql, |name| {
+        is_in(FORBIDDEN, name) || is_in(FORBIDDEN_IN_READS, name)
+    })
+}
+
+/// The same for a change. It takes any name before a parenthesis for a call, so it also stops
+/// `INSERT INTO dblink_log (…)`: whoever wants that can run it by hand.
+pub fn forbidden_in_write(sql: &str) -> Option<String> {
+    forbidden_call(sql, |name| is_in(FORBIDDEN, name))
+}
+
+fn forbidden_call(sql: &str, is_forbidden: impl Fn(&str) -> bool) -> Option<String> {
     let tokens = tokenize_for(sql, EngineKind::Postgres);
     for (index, token) in tokens.iter().enumerate() {
         let text = token.text(sql);
@@ -83,8 +97,8 @@ pub(crate) fn forbidden_call(sql: &str) -> Option<String> {
     None
 }
 
-fn is_forbidden(name: &str) -> bool {
-    FORBIDDEN.iter().any(|entry| match entry.strip_suffix('*') {
+fn is_in(list: &[&str], name: &str) -> bool {
+    list.iter().any(|entry| match entry.strip_suffix('*') {
         Some(prefix) => name.starts_with(prefix),
         None => name == *entry,
     })
@@ -107,7 +121,8 @@ mod tests {
             "SELECT U&\"\\0064blink\"('x')",
             "SELECT u&\"d\\0062link\"('x')",
         ] {
-            assert!(forbidden_call(sql).is_some(), "{sql}");
+            assert!(forbidden_in_read(sql).is_some(), "{sql}");
+            assert!(forbidden_in_write(sql).is_some(), "{sql}");
         }
     }
 
@@ -119,7 +134,16 @@ mod tests {
             "SELECT u & \"flags\" FROM t",
             "SELECT pg_size_pretty(pg_relation_size('t'))",
         ] {
-            assert_eq!(forbidden_call(sql), None, "{sql}");
+            assert_eq!(forbidden_in_read(sql), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn sequences_are_only_for_changes() {
+        for name in FORBIDDEN_IN_READS {
+            let sql = format!("INSERT INTO t VALUES ({name}('s'))");
+            assert_eq!(forbidden_in_read(&sql).as_deref(), Some(*name));
+            assert_eq!(forbidden_in_write(&sql), None);
         }
     }
 }

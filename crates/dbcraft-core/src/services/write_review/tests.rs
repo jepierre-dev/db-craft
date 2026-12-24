@@ -110,6 +110,14 @@ fn the_rest_is_refused_for_what_it_is() {
         ("ALTER TABLE t DISABLE TRIGGER ALL", RunsCode),
         ("ALTER TABLE t ENABLE ALWAYS RULE r", RunsCode),
         ("CREATE EXTENSION x", RunsCode),
+        (
+            "DELETE FROM t WHERE pg_terminate_backend(a)",
+            ForbiddenFunction,
+        ),
+        (
+            "CREATE TABLE t (a text DEFAULT pg_read_file('x'))",
+            ForbiddenFunction,
+        ),
         ("GRANT ALL ON t TO u", Permissions),
         ("ALTER ROLE r SUPERUSER", Permissions),
         (

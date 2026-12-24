@@ -184,8 +184,12 @@ One transaction, `READ COMMITTED READ WRITE`, for all the statements. Any error 
 - `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `PREPARE TRANSACTION`… The transaction is DB Craft's.
 - What cannot run in one: `CREATE INDEX CONCURRENTLY`, `VACUUM`, `CREATE DATABASE`, `ALTER SYSTEM`…
 - `SET`, `COPY`, `ATTACH`, `PRAGMA`, `DO`, `CALL`, functions, triggers, roles, `GRANT` and extensions.
-- The functions that `guarded_functions.rs` forbids, except `nextval` and `setval`, which are normal
-  when writing. Parameters without a value.
+- In PostgreSQL, the functions of `services/postgres_functions.rs`, in core. `review_write` looks for
+  them, so the server answers `blocked` without gaining any way to write, and the approver checks it
+  again. The writer must call `forbidden_in_write` too. It is the list for reading without `nextval` and
+  `setval`, which are normal here. A name before a parenthesis counts as a call, so
+  `INSERT INTO dblink_log (…)` is refused as well.
+- Parameters without a value.
 
 **Reading the text is not the defence.** The engines also have to agree:
 
@@ -197,7 +201,8 @@ One transaction, `READ COMMITTED READ WRITE`, for all the statements. Any error 
 - The lexer of DB Craft differs from the engines in two places found while writing this. PostgreSQL
   also ends a `--` comment at a lone carriage return, and SQLite does not nest `/* */`. Both could
   hide a statement from the warnings, so a lone carriage return and a nested comment in SQLite are
-  refused.
+  refused. The lexer now reads as the engine that runs the SQL (`tokenize_for`), and so do
+  `ApprovedWrite` and `visible_sql`.
 
 **Limits while running:** 5 s waiting for a lock, 30 s per statement, 60 s in total. «Detener» works
 until the `COMMIT` is sent. Closing the application asks first, and undoes it.
@@ -340,11 +345,11 @@ Temporary `DBCRAFT_DATA_DIR`, a vault in memory and `wk_mcp` only.
 | # | Task | Files | After |
 |---|---|---|---|
 | 1 | `Write` level, `WriteTarget`, writer port and its call through the registry. `Write` cannot be chosen in the interface yet | core: `domain/agent_access.rs`, `domain/write_target.rs`, `ports/approved_write.rs`, `ports/driver.rs`, `services/registry.rs`; ui: `state/confirm.rs` | — |
-| 2 | Review of the SQL: admitted, warnings, engine differences, fingerprint for repeats | core: `services/write_review.rs`, `services/sql_safety.rs` | — |
+| 2 | Review of the SQL: admitted, warnings, engine differences, fingerprint for repeats | core: `services/write_review.rs`, `services/sql_safety.rs`, `services/postgres_functions.rs` | — |
 | 3 | Text with nothing hidden | core: `services/visible_text.rs` | — |
 | 4 | Permission on disk, triggers and outcomes | storage: `agent_access.rs`, `agent_activity.rs`, a 0.3.0 fixture | 1 |
 | 5 | Proposals: seal, table, states and approver lock | storage: `proposals/{mod,seal,approver,sender}.rs`, `store/lock.rs` | 1 |
-| 6 | PostgreSQL writer | postgres: `approved_write.rs`, `driver.rs`, `guarded_functions.rs` | 1, 2 |
+| 6 | PostgreSQL writer | postgres: `approved_write.rs`, `driver.rs` | 1, 2 |
 | 7 | SQLite writer | sqlite: `approved_write.rs`, `driver.rs` | 1, 2 |
 | 8 | The two tools | mcp: `tools/{propose,definitions,mod}.rs`, `gate.rs`, `limits.rs`, `protocol/era.rs`, `tests/no_way_to_write.rs` | 2, 4, 5 |
 | 9 | Approver: polling, checks, execution, limits | ui: `runtime/write_desk.rs`, `runtime/write_run.rs`, `app/agent_writes.rs`, `app.rs` | 4–7 |

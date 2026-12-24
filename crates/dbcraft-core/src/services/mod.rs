@@ -7,6 +7,7 @@ pub mod exporter;
 pub mod migration_guard;
 pub mod migration_policy;
 pub mod parameters;
+pub mod postgres_functions;
 pub mod registry;
 pub mod schema_cache;
 pub mod secrets_redaction;

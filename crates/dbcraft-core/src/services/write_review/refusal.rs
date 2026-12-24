@@ -26,6 +26,7 @@ pub enum RefusalReason {
     Settings,
     Files,
     RunsCode,
+    ForbiddenFunction,
     Permissions,
     SystemTable,
     NotInThisEngine,
@@ -92,6 +93,10 @@ impl fmt::Display for RefusalReason {
             Self::RunsCode => {
                 "las funciones, los procedimientos, los triggers y las reglas ejecutan código que \
                  no se puede juzgar en esta ventana."
+            }
+            Self::ForbiddenFunction => {
+                "usa una función que no se permite a los agentes: las que tocan archivos, otras \
+                 sesiones u otros servidores, o las que ejecutan SQL escrito dentro de un texto."
             }
             Self::Permissions => "los roles, los permisos y los dueños no se cambian desde aquí.",
             Self::SystemTable => "las tablas internas del motor no se cambian desde aquí.",

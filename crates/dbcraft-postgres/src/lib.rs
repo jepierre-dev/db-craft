@@ -3,7 +3,6 @@ mod cursor;
 mod doubt;
 mod driver;
 mod guarded;
-mod guarded_functions;
 mod guarded_values;
 mod introspection;
 mod migrator;

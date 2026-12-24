@@ -1,5 +1,6 @@
 use super::{RefusalReason, WriteKind};
 use crate::domain::EngineKind;
+use crate::services::postgres_functions::forbidden_in_write;
 use crate::services::sql_lexer::{tokenize_for, Token, TokenKind};
 use crate::services::sql_safety::starts_statement;
 
@@ -34,6 +35,9 @@ pub(super) fn kind(sql: &str, engine: EngineKind) -> Answer {
     let kind = statement.kind()?;
     match engine {
         EngineKind::Postgres if statement.writes_system_table() => Err(RefusalReason::SystemTable),
+        EngineKind::Postgres if forbidden_in_write(sql).is_some() => {
+            Err(RefusalReason::ForbiddenFunction)
+        }
         // It would end the transaction of DB Craft.
         EngineKind::Sqlite if statement.has(&["OR", "ROLLBACK"]) => Err(RefusalReason::Transaction),
         EngineKind::Sqlite if statement.has(&["CONFLICT", "ROLLBACK"]) => {
