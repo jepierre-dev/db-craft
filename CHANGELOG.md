@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.3.1] - release date pending
+## [0.3.1] - 2026-12-24
 
 ### Security
 - **A connection marked as read-only could still write.** In PostgreSQL, some statements could turn the mode off for their session without the app noticing, and what came after was saved. It affects anybody who relied on that mark to run SQL written by others, or by mistake, with a database user who can write. Now PostgreSQL itself keeps every statement in a transaction that cannot go back to writing, also through an SSH tunnel. Statements that only work outside a transaction, such as `VACUUM` and `ALTER SYSTEM`, are now refused in read-only connections. All earlier versions are affected.
