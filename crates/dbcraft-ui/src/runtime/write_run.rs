@@ -93,6 +93,17 @@ impl RunEnd {
     }
 }
 
+/// Why the data of the application could not be read or written, for the user and for the agent.
+pub fn local_trouble(err: &StorageError) -> &'static str {
+    match err.is_busy() {
+        true => {
+            "La base de datos local de DB Craft está ocupada por otro programa. Vuelve a intentarlo \
+             cuando termine."
+        }
+        false => "No se pudieron leer los datos locales de DB Craft.",
+    }
+}
+
 /// The connection as it is saved, only if agents may write there and it is what the user saw.
 pub fn still_allowed(
     store: &AppStore,
@@ -154,7 +165,10 @@ impl Guard {
     /// Reads files. If it cannot be known, it is not allowed.
     fn check(&self) -> Result<(), String> {
         let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let unreadable = |_| "no se pudieron leer los datos locales de DB Craft".to_string();
+        let unreadable = |err: StorageError| match err.is_busy() {
+            true => "la base de datos local de DB Craft está ocupada por otro programa".to_string(),
+            false => "no se pudieron leer los datos locales de DB Craft".to_string(),
+        };
         if still_allowed(&store, &self.target)
             .map_err(unreadable)?
             .is_none()
