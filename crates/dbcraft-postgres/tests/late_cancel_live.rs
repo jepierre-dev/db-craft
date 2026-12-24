@@ -467,11 +467,17 @@ async fn measure_the_cost() {
         };
         let (result, (begin, asked)) =
             tokio::join!(run(&mut session, "SELECT pg_sleep(5)"), request);
-        assert!(matches!(result, Err(DbError::Cancelled)));
+        // With the computer busy it may get there before the query has started, between two of the
+        // messages that prepare it. The server forgets it, and there is nothing to measure.
+        if result.is_ok() {
+            continue;
+        }
+        assert!(matches!(result, Err(DbError::Cancelled)), "{result:?}");
         asking.push(asked);
         run(&mut session, "SELECT 1").await.unwrap();
         whole.push(begin.elapsed());
     }
+    assert!(asking.len() > 50, "only {} were cancelled", asking.len());
     println!("a query that nobody cancels: {:?}", median(plain));
     println!("asking to cancel: {:?}", median(asking));
     println!(
