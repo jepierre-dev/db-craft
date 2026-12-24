@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use dbcraft_core::services::MigrationGuard;
-use dbcraft_core::{redact_sql_secrets, ConnectionConfig, EngineKind, TlsMode};
+use dbcraft_core::{redact_sql_secrets, ConnectionConfig, EngineKind, SshConfig, TlsMode};
 use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
+use crate::connection_secrets::{ConnectionSecrets, SecretChanges};
 use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
 use crate::error::StorageError;
 use crate::host_keys::{SshHostKeys, HOST_KEYS_SCHEMA};
@@ -217,24 +218,50 @@ impl AppStore {
     pub fn save_connection(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
         // First, so that sessions already open obey a new restriction even if saving fails.
         MigrationGuard::connection_saved(config);
+        let changes = self.changes_to_save(config, None)?;
+        // Secrets first: if the vault fails, what was saved before stays as it was.
+        self.connection_secrets().apply(&changes)?;
+        self.save_details(config)
+    }
+
+    /// The vault side of the connections, to use it from another thread.
+    pub fn connection_secrets(&self) -> ConnectionSecrets {
+        ConnectionSecrets::new(Arc::clone(&self.secrets))
+    }
+
+    /// What the vault has to do before `save_details`. `before` is the connection as it was, if
+    /// it was changed so recently that it may not be saved yet.
+    pub fn changes_to_save(
+        &self,
+        config: &ConnectionConfig,
+        before: Option<&ConnectionConfig>,
+    ) -> Result<SecretChanges, StorageError> {
         let mut config = config.clone();
         config.move_url_password_to_secret();
-        let now = Utc::now().to_rfc3339();
-        let has_password = match config.password.as_deref().filter(|p| !p.is_empty()) {
-            Some(pwd) => {
-                self.secrets.set_password(config.id, pwd)?;
-                true
-            }
-            None => {
-                // Keep existing secret only if already stored; if explicitly empty on a new save, nothing to store.
-                // Without a vault, connections that need no password can still be saved.
-                self.secrets
-                    .get_password(config.id)
-                    .is_ok_and(|stored| stored.is_some())
-            }
+        let stored: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT ssh_config FROM connections WHERE id = ?1",
+                params![config.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let account = |ssh: &SshConfig| ssh::account(config.id, ssh);
+        let mut used = match ssh::decode(stored.flatten().as_deref()) {
+            Ok(ssh) => ssh.as_ref().and_then(account).into_iter().collect(),
+            // It could have been any, and saving is the way to repair it.
+            Err(_) => ssh::accounts(config.id).to_vec(),
         };
-        ssh::save_secret(&self.conn, self.secrets.as_ref(), &config)?;
+        used.extend(before.and_then(|c| c.ssh.as_ref()).and_then(account));
+        Ok(SecretChanges::to_save(&config, used))
+    }
 
+    /// Saves everything but the secrets, which are left out without touching the vault.
+    pub fn save_details(&self, config: &ConnectionConfig) -> Result<(), StorageError> {
+        let mut config = config.clone();
+        config.move_url_password_to_secret();
+        let has_password = config.password.as_deref().is_some_and(|p| !p.is_empty());
+        let now = Utc::now().to_rfc3339();
         self.conn.execute(
             r#"
             INSERT INTO connections (
@@ -251,7 +278,7 @@ impl AppStore {
                 username = excluded.username,
                 url = excluded.url,
                 read_only = excluded.read_only,
-                has_password = excluded.has_password,
+                has_password = MAX(has_password, excluded.has_password),
                 group_name = excluded.group_name,
                 color_tag = excluded.color_tag,
                 tls_mode = excluded.tls_mode,
@@ -358,26 +385,19 @@ impl AppStore {
         &self,
         config: &ConnectionConfig,
     ) -> Result<ConnectionConfig, StorageError> {
-        let mut hydrated = config.clone();
-        // It is still in the URL until the application can move it. Here it is only told apart,
-        // so that it is treated as a password: never shown, nor quoted in an error.
-        if hydrated.move_url_password_to_secret() && hydrated.password.as_deref() == Some("") {
-            hydrated.password = None;
-        }
-        if hydrated.password.is_none() {
-            hydrated.password = self.secrets.get_password(config.id)?;
-        }
-        if hydrated.ssh_secret.is_none() {
-            hydrated.ssh_secret = ssh::load_secret(self.secrets.as_ref(), config)?;
-        }
-        Ok(hydrated)
+        self.connection_secrets().resolve(config)
     }
 
     /// Deletes a saved connection and purges its stored secrets from the OS keyring.
     pub fn delete_connection(&self, connection_id: Uuid) -> Result<(), StorageError> {
         // Secrets first: if the vault fails, the row survives and the user can retry.
-        ssh::delete_secrets(self.secrets.as_ref(), connection_id)?;
-        self.secrets.delete_password(connection_id)?;
+        let changes = SecretChanges::to_delete(connection_id);
+        self.connection_secrets().apply(&changes)?;
+        self.delete_details(connection_id)
+    }
+
+    /// Deletes everything but the secrets, which have to be gone already.
+    pub fn delete_details(&self, connection_id: Uuid) -> Result<(), StorageError> {
         self.conn.execute(
             "DELETE FROM connections WHERE id = ?1",
             params![connection_id.to_string()],

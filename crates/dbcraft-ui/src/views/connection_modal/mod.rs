@@ -16,6 +16,7 @@ const LABEL_WIDTH: f32 = 92.0;
 #[derive(Clone, Copy)]
 enum Action {
     Test,
+    CancelTest,
     Save,
     SaveAndConnect,
     ForgetSshHost,
@@ -92,6 +93,7 @@ fn run(app: &mut DbCraftApp, action: Action) {
     match action {
         Action::Close => return app.conn_form.close(),
         Action::Test => return app.test_connection(),
+        Action::CancelTest => return app.conn_form.cancel_test(),
         Action::ForgetSshHost => {
             let ssh = &app.conn_form.ssh;
             if let Some(port) = ssh.server_port() {
@@ -136,7 +138,11 @@ fn test_status(form: &ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
     if form.test_id.is_some() {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new("Probando conexión...").color(p.text_secondary));
+            let text = match form.test_read {
+                Some(_) => "Esperando al llavero del sistema...",
+                None => "Probando conexión...",
+            };
+            ui.label(RichText::new(text).color(p.text_secondary));
         });
     } else if let Some(status) = &form.test_status {
         match status {
@@ -162,9 +168,12 @@ fn buttons(form: &ConnectionForm, ui: &mut egui::Ui, p: &Palette) -> Option<Acti
             action = Some(Action::Save);
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let test = theme::secondary_button(p, "Probar conexión");
-            if ui.add_enabled(form.test_id.is_none(), test).clicked() {
-                action = Some(Action::Test);
+            let (label, chosen) = match form.test_id {
+                Some(_) => ("Cancelar prueba", Action::CancelTest),
+                None => ("Probar conexión", Action::Test),
+            };
+            if ui.add(theme::secondary_button(p, label)).clicked() {
+                action = Some(chosen);
             }
         });
     });

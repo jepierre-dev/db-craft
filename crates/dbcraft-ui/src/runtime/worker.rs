@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::runtime::completion::{self, JobSender};
 use crate::runtime::results;
 use crate::runtime::sessions::{Sessions, Turn};
-use crate::runtime::{host_keys, sql_files, AppEvent, CompletionJob, Epoch, UiCommand};
+use crate::runtime::{host_keys, sql_files, AppEvent, Attempt, CompletionJob, Epoch, UiCommand};
 use crate::state::{DiagramRead, DiagramSource, Level};
 
 /// Bridges the immediate-mode egui thread with an asynchronous Tokio runtime.
@@ -118,7 +118,7 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
             let result = sessions.registry().test_connection(&config).await;
             out.emit(AppEvent::TestConnectionResult { test_id, result });
         }
-        UiCommand::Connect { config } => connect(config, &sessions, &out).await,
+        UiCommand::Connect { config, attempt } => connect(config, &attempt, &sessions, &out).await,
         UiCommand::Disconnect => {
             sessions.disconnect().await;
             out.emit(AppEvent::Disconnected);
@@ -291,10 +291,17 @@ async fn handle(cmd: UiCommand, sessions: Arc<Sessions>, pool: Arc<RowPool>, out
     }
 }
 
-async fn connect(config: ConnectionConfig, sessions: &Sessions, out: &Emitter) {
+async fn connect(config: ConnectionConfig, attempt: &Attempt, sessions: &Sessions, out: &Emitter) {
     let mut public_config = config.clone();
     public_config.forget_secrets();
-    match sessions.registry().open_session(&config).await {
+    let opened = tokio::select! {
+        opened = sessions.registry().open_session(&config) => opened,
+        () = attempt.given_up() => return,
+    };
+    if !attempt.arrive() {
+        return;
+    }
+    match opened {
         Ok(session) => {
             let info = session.server_info().clone();
             let epoch = sessions.activate(config, session).await;

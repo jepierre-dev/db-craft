@@ -81,6 +81,7 @@ impl DbCraftApp {
         let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
         reasons.extend(self.design_lost_on_exit());
         reasons.extend(self.text_lost_on_exit());
+        reasons.extend(self.vault_lost_on_exit());
         if reasons.is_empty() {
             return;
         }

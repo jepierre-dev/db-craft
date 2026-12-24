@@ -62,6 +62,7 @@ pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
 
                 // Active Connection Pill (with environment color strip) + Ghost Disconnect
                 let mut disconnect = false;
+                let mut cancel = false;
                 if let Some(active) = &app.active_connection {
                     let cfg = &active.config;
                     // Whatever the name or path, search and window buttons keep their place.
@@ -132,16 +133,22 @@ pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
                         true,
                     )
                     .clicked();
-                } else if let Some(name) = &app.connecting {
+                } else if let Some(connecting) = &app.connecting {
                     ui.spinner();
-                    let text = format!("Conectando a {name}...");
+                    let text = connecting.text();
                     let font = FontId::proportional(12.0);
                     theme::elided_label(ui, &text, font, p.text_secondary, 260.0);
+                    let tip = "Cancelar la conexión";
+                    cancel = theme::icon_button(ui, &p, Icon::Close, p.text_secondary, tip, true)
+                        .clicked();
                 } else {
                     ui.label(RichText::new("Sin conexión").color(p.text_muted).small());
                 }
                 if disconnect {
                     app.request_disconnect();
+                }
+                if cancel {
+                    app.cancel_connecting();
                 }
 
                 // Right: Window Controls (─, □, ×) + '+' + Search Everywhere Pill

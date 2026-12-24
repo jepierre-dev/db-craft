@@ -212,6 +212,8 @@ fn the_passphrase_is_asked_and_only_the_right_one_is_kept() {
     w.h.type_text("abre");
     w.h.key(Modifiers::NONE, Key::Enter);
     w.h.wait_for("conectar", |app| app.active_connection.is_some());
+    let id = config.id;
+    w.h.wait_for("guardar", |app| !app.waits_for_vault(id));
     let saved = w.vault.get_secret(&account).unwrap();
     assert_eq!(saved.as_deref(), Some("abre"));
 

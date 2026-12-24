@@ -3,8 +3,11 @@ use dbcraft_core::{ConnectionConfig, ObjectKind, ObjectPath};
 use uuid::Uuid;
 
 use crate::app::DbCraftApp;
-use crate::runtime::UiCommand;
-use crate::state::{BottomTab, Confirmation, ConfirmedAction, Level, QueryTab, SshAttempt};
+use crate::runtime::{Attempt, UiCommand};
+use crate::state::{
+    BottomTab, Confirmation, ConfirmedAction, Connecting, ConnectingStep, Level, QueryTab,
+    SshAttempt,
+};
 
 /// Schemas loaded ahead of time so search and filter find tables without expanding anything.
 const MAX_PRELOADED_ROOTS: usize = 40;
@@ -20,14 +23,17 @@ impl DbCraftApp {
 
     /// Saves a connection and updates every place that shows it.
     pub(crate) fn save_connection_entry(&mut self, cfg: &ConnectionConfig) {
-        // The storage does it too, but there may be none.
-        MigrationGuard::connection_saved(cfg);
-        if let Some(Err(err)) = self.store.as_ref().map(|s| s.save_connection(cfg)) {
-            self.messages.notify(
-                Level::Error,
-                format!("No se pudo guardar «{}»: {err}", cfg.name),
-            );
+        if self.is_being_deleted(cfg.id) {
+            let text = format!("«{}» se está eliminando: no se guardó el cambio.", cfg.name);
+            self.messages.notify(Level::Warning, text);
+            return;
         }
+        // Without waiting for the vault, so that sessions already open obey a new restriction.
+        MigrationGuard::connection_saved(cfg);
+        let mut saved = self.saved_connections.iter();
+        let before = saved.find(|c| c.id == cfg.id).cloned();
+        let failure = format!("No se pudo guardar «{}»", cfg.name);
+        self.store_connection(cfg, before.as_ref(), failure, Level::Error);
         let mut public = cfg.clone();
         public.forget_secrets();
 
@@ -114,22 +120,6 @@ impl DbCraftApp {
         });
     }
 
-    pub(super) fn delete_connection_now(&mut self, id: Uuid) {
-        if let Some(Err(err)) = self.store.as_ref().map(|s| s.delete_connection(id)) {
-            self.messages.notify(
-                Level::Error,
-                format!("No se pudo eliminar la conexión: {err}"),
-            );
-            return;
-        }
-        if self.is_active(id) {
-            self.disconnect_now();
-        }
-        self.forget_schema_of(id);
-        self.saved_connections.retain(|c| c.id != id);
-        self.failed_connection.take_if(|(c, _)| c.id == id);
-    }
-
     /// Connects, asking first when the current connection has work that would be lost.
     pub(crate) fn connect_to_saved(&mut self, cfg: ConnectionConfig) {
         if self.connecting.is_some() {
@@ -154,15 +144,54 @@ impl DbCraftApp {
     }
 
     /// `remember` keeps the SSH passphrase of `cfg` once the connection works.
-    pub(super) fn start_connecting(&mut self, cfg: ConnectionConfig, remember: bool) {
-        self.connecting = Some(cfg.name.clone());
+    pub(super) fn start_connecting(&mut self, mut cfg: ConnectionConfig, remember: bool) {
+        if self.is_being_deleted(cfg.id) {
+            let text = format!("«{}» se está eliminando.", cfg.name);
+            self.messages.notify(Level::Warning, text);
+            return;
+        }
         self.failed_connection = None;
-        let config = self.with_stored_password(cfg);
+        let (id, name) = (cfg.id, cfg.name.clone());
+        match self.read_secrets(&mut cfg) {
+            Some(read) => {
+                let step = ConnectingStep::ReadingVault {
+                    read,
+                    config: Box::new(cfg),
+                    remember,
+                };
+                self.connecting = Some(Connecting { id, name, step });
+            }
+            None => self.open_connection(cfg, remember),
+        }
+    }
+
+    /// With the secrets already in `config`.
+    pub(super) fn open_connection(&mut self, config: ConnectionConfig, remember: bool) {
+        let attempt = Attempt::default();
+        self.connecting = Some(Connecting {
+            id: config.id,
+            name: config.name.clone(),
+            step: ConnectingStep::Opening(attempt.clone()),
+        });
         self.ssh_attempt = config.ssh.is_some().then(|| SshAttempt {
             config: config.clone(),
             remember,
         });
-        self.worker.send(UiCommand::Connect { config });
+        self.worker.send(UiCommand::Connect { config, attempt });
+    }
+
+    /// The connection in use, if there is one, goes on.
+    pub(crate) fn cancel_connecting(&mut self) {
+        // When it is too late, the answer is about to come.
+        let given_up = self.connecting.take_if(|c| match &c.step {
+            ConnectingStep::ReadingVault { .. } => true,
+            ConnectingStep::Opening(attempt) => attempt.give_up(),
+        });
+        if let Some(connecting) = given_up {
+            self.ssh_attempt = None;
+            let text = format!("Se canceló la conexión a «{}».", connecting.name);
+            self.messages.log(Level::Info, text);
+        }
     }
 
     pub(crate) fn request_disconnect(&mut self) {
@@ -182,21 +211,6 @@ impl DbCraftApp {
 
     pub(super) fn disconnect_now(&mut self) {
         self.worker.send(UiCommand::Disconnect);
-    }
-
-    /// Adds the password kept in the OS vault, unless a new one was typed.
-    pub(crate) fn with_stored_password(&mut self, cfg: ConnectionConfig) -> ConnectionConfig {
-        match self.store.as_ref().map(|s| s.resolve_with_secret(&cfg)) {
-            Some(Ok(resolved)) => resolved,
-            Some(Err(err)) => {
-                self.messages.notify(
-                    Level::Warning,
-                    format!("No se pudo leer la contraseña del llavero: {err}"),
-                );
-                cfg
-            }
-            None => cfg,
-        }
     }
 
     pub(super) fn reset_explorer(&mut self) {

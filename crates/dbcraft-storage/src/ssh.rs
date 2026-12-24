@@ -1,11 +1,9 @@
 //! SSH side of a saved connection: its settings go to SQLite and its secret to the vault.
 
-use dbcraft_core::{ConnectionConfig, SshAuthMethod, SshConfig};
-use rusqlite::{params, Connection, OptionalExtension};
+use dbcraft_core::{SshAuthMethod, SshConfig};
 use uuid::Uuid;
 
 use crate::error::StorageError;
-use crate::secrets::SecretStore;
 
 pub(crate) fn encode(ssh: Option<&SshConfig>) -> Result<Option<String>, StorageError> {
     ssh.map(serde_json::to_string)
@@ -21,66 +19,17 @@ pub(crate) fn decode(stored: Option<&str>) -> Result<Option<SshConfig>, StorageE
         .map_err(|e| StorageError::CorruptData(format!("configuración SSH: {e}")))
 }
 
-/// Saves the new secret, if there is one, and deletes the one that is no longer used.
-///
-/// Connections that never had a tunnel don't touch the vault: it may not be available.
-pub(crate) fn save_secret(
-    conn: &Connection,
-    secrets: &dyn SecretStore,
-    config: &ConnectionConfig,
-) -> Result<(), StorageError> {
-    let account = |ssh: &SshConfig| account(config.id, &ssh.auth);
-    let current = config.ssh.as_ref().and_then(account);
-    let secret = config.ssh_secret.as_deref().filter(|s| !s.is_empty());
-    if let (Some(account), Some(secret)) = (&current, secret) {
-        secrets.set_secret(account, secret)?;
-    }
-
-    let stored: Option<Option<String>> = conn
-        .query_row(
-            "SELECT ssh_config FROM connections WHERE id = ?1",
-            params![config.id.to_string()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if stored.flatten().is_some() {
-        for unused in accounts(config.id) {
-            if current.as_ref() != Some(&unused) {
-                secrets.delete_secret(&unused)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn load_secret(
-    secrets: &dyn SecretStore,
-    config: &ConnectionConfig,
-) -> Result<Option<String>, StorageError> {
-    let ssh = config.ssh.as_ref();
-    match ssh.and_then(|ssh| account(config.id, &ssh.auth)) {
-        Some(account) => secrets.get_secret(&account),
-        None => Ok(None),
-    }
-}
-
-pub(crate) fn delete_secrets(secrets: &dyn SecretStore, id: Uuid) -> Result<(), StorageError> {
-    accounts(id)
-        .iter()
-        .try_for_each(|account| secrets.delete_secret(account))
-}
-
 /// Separate accounts, so that a password is never tried as a passphrase or the other way round.
-fn account(id: Uuid, auth: &SshAuthMethod) -> Option<String> {
+pub(crate) fn account(id: Uuid, ssh: &SshConfig) -> Option<String> {
     let [password, passphrase] = accounts(id);
-    match auth {
+    match ssh.auth {
         SshAuthMethod::Password => Some(password),
         SshAuthMethod::PrivateKey { .. } => Some(passphrase),
         SshAuthMethod::Agent => None,
     }
 }
 
-fn accounts(id: Uuid) -> [String; 2] {
+pub(crate) fn accounts(id: Uuid) -> [String; 2] {
     [format!("ssh-password:{id}"), format!("ssh-passphrase:{id}")]
 }
 
@@ -89,8 +38,11 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use dbcraft_core::ConnectionConfig;
+    use rusqlite::Connection;
+
     use super::*;
-    use crate::{AppStore, MemorySecretStore};
+    use crate::{AppStore, MemorySecretStore, SecretStore};
 
     struct Fixture {
         dir: PathBuf,

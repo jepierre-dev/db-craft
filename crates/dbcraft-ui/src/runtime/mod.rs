@@ -1,4 +1,5 @@
 pub mod agents;
+mod attempt;
 pub mod commands;
 mod completion;
 pub mod consoles;
@@ -8,8 +9,10 @@ pub mod host_keys;
 mod results;
 mod sessions;
 pub mod sql_files;
+pub mod vault;
 pub mod worker;
 
+pub use attempt::Attempt;
 pub use commands::{CopyFormat, Epoch, UiCommand};
 pub use completion::CompletionJob;
 pub use consoles::{ConsoleEvent, ConsoleRequest, ConsoleSaver};

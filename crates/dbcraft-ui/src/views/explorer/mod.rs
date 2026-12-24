@@ -11,6 +11,7 @@ use crate::theme::{self, icons, Icon, Palette};
 
 enum ExplorerAction {
     Connect(ConnectionConfig),
+    CancelConnecting,
     Disconnect,
     NewConnection(EngineKind),
     EditConnection(ConnectionConfig),
@@ -57,6 +58,7 @@ pub fn render_explorer_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
     for action in actions {
         match action {
             ExplorerAction::Connect(cfg) => app.connect_to_saved(cfg),
+            ExplorerAction::CancelConnecting => app.cancel_connecting(),
             ExplorerAction::Disconnect => app.request_disconnect(),
             ExplorerAction::NewConnection(engine) => app.conn_form.open_new(engine),
             ExplorerAction::EditConnection(cfg) => app.conn_form.open_edit(&cfg),

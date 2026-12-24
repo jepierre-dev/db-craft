@@ -41,9 +41,12 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 pub(crate) mod undo_memory;
+mod vault;
+#[cfg(test)]
+mod vault_flow_tests;
 mod window;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dbcraft_core::services::MigrationGuard;
@@ -52,16 +55,19 @@ use dbcraft_core::{
 };
 use dbcraft_core::{RowPool, ServerInfo, TableDetails};
 use dbcraft_storage::{AppStore, QueryHistoryEntry, SavedConsole, StorageError};
+use uuid::Uuid;
 
 use crate::app::consoles::Autosave;
 use crate::app::held_input::HeldInput;
+use crate::app::vault::VaultChange;
 use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
+use crate::runtime::vault::Vault;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::agents::AgentsState;
 use crate::state::{
-    BottomTab, CompletionState, Confirmation, ConnectionForm, DiagramState, DiscardPrompt, FindBar,
-    Level, MessageLog, ParameterEntry, ParameterPrompt, QueryTab, SchemaWatch, SshAttempt,
-    SshPrompt, DEFAULT_SQL,
+    BottomTab, CompletionState, Confirmation, Connecting, ConnectionForm, DiagramState,
+    DiscardPrompt, FindBar, Level, MessageLog, ParameterEntry, ParameterPrompt, QueryTab,
+    SchemaWatch, SshAttempt, SshPrompt, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -84,9 +90,12 @@ pub struct DbCraftApp {
     pub(crate) store: Option<AppStore>,
     pub(crate) saved_connections: Vec<ConnectionConfig>,
     pub(crate) active_connection: Option<ActiveConnection>,
-    pub(crate) connecting: Option<String>,
+    pub(crate) connecting: Option<Connecting>,
     pub(crate) failed_connection: Option<(ConnectionConfig, DbError)>,
     ssh_attempt: Option<SshAttempt>,
+    vault: Vault,
+    /// What waits for the vault, by request.
+    vault_changes: BTreeMap<Uuid, VaultChange>,
 
     // Lazy explorer tree state
     pub(crate) root_nodes: Vec<MetadataNode>,
@@ -242,6 +251,8 @@ impl DbCraftApp {
             connecting: None,
             failed_connection: None,
             ssh_attempt: None,
+            vault: Vault::new(cc.egui_ctx.clone()),
+            vault_changes: BTreeMap::new(),
             root_nodes: Vec::new(),
             children_cache: HashMap::new(),
             loading_nodes: HashSet::new(),
@@ -416,6 +427,7 @@ impl eframe::App for DbCraftApp {
         if let Some(worker) = self.agents_worker.take() {
             worker.finish();
         }
+        self.finish_vault_changes();
         self.save_consoles_and_finish();
     }
 }

@@ -13,6 +13,7 @@ impl DbCraftApp {
         for event in self.worker.drain_events() {
             self.process_event(event, ctx);
         }
+        self.process_vault_events();
     }
 
     fn process_event(&mut self, event: AppEvent, ctx: &egui::Context) {

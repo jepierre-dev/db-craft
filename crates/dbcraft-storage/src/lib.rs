@@ -1,5 +1,6 @@
 mod agent_access;
 mod agent_activity;
+mod connection_secrets;
 mod console_cipher;
 pub mod consoles;
 pub mod error;
@@ -11,6 +12,7 @@ mod ssh;
 pub mod store;
 
 pub use agent_activity::{AgentActivityEntry, AgentCall, AgentOutcome};
+pub use connection_secrets::{ConnectionSecrets, SecretChanges};
 pub use consoles::{ConsoleSource, ConsoleStore};
 pub use error::StorageError;
 pub use host_keys::SshHostKeys;

@@ -41,7 +41,14 @@ impl DbCraftApp {
         let test_id = Uuid::new_v4();
         self.conn_form.test_id = Some(test_id);
         // While editing, an empty password field means "the one already stored".
-        let config = self.with_stored_password(self.conn_form.to_config());
+        let mut config = self.conn_form.to_config();
+        match self.read_secrets(&mut config) {
+            Some(read) => self.conn_form.test_read = Some((read, Box::new(config))),
+            None => self.start_test(test_id, config),
+        }
+    }
+
+    pub(super) fn start_test(&mut self, test_id: Uuid, config: ConnectionConfig) {
         self.conn_form.tested = Some(config.clone());
         self.worker
             .send(UiCommand::TestConnection { test_id, config });
@@ -204,15 +211,13 @@ impl DbCraftApp {
         let same = |c: &&ConnectionConfig| {
             c.id == attempt.config.id && c.ssh == attempt.config.ssh && attempt.remember
         };
-        let (Some(mut config), Some(store)) = (saved.clone().find(same).cloned(), &self.store)
-        else {
+        let Some(before) = saved.clone().find(same).cloned() else {
             return;
         };
+        let mut config = before.clone();
         config.ssh_secret = attempt.config.ssh_secret;
-        if let Err(err) = store.save_connection(&config) {
-            let text = format!("No se pudo guardar la frase en el llavero: {err}");
-            self.messages.notify(Level::Warning, text);
-        }
+        let failure = "No se pudo guardar la frase en el llavero".to_string();
+        self.store_connection(&config, Some(&before), failure, Level::Warning);
     }
 
     pub(crate) fn request_forget_ssh_host(&mut self, host: String, port: u16) {
