@@ -352,7 +352,8 @@ Un agente quiere cambiar datos
 **Every line seen.** `state/write_reading.rs` keeps which rows of the warnings and of the SQL have been
 seen, and a line counts when all its rows have. A row is seen after 0.4 s whole on screen without
 interruption: while the text slides, each one is there for an instant. It does not matter how the text
-moves: End leaves the middle unseen, and so does dragging the bar.
+moves: End leaves the middle unseen, and so does dragging the bar. A frame adds 0.1 s at most: the time
+without frames may have been spent behind another window.
 
 - Whatever is painted over the dialog hides the rows below it. Notifications are not painted while it is
   open: they wait, and their time does not pass. Then the last four are shown, and how many more are in
@@ -362,6 +363,10 @@ moves: End leaves the middle unseen, and so does dragging the bar.
 - It starts from nothing if the size of the window, the zoom, the width of the text or the theme change,
   and also when the dialog is put off and opened again.
 - The rows are measured when that changes, and not in each frame. A frame only touches what is on screen.
+- The rows are cut from the text itself, and not from the glyphs of egui: an accent is a glyph that says the
+  letter below it, and a text from right to left has more glyphs than characters. If the rows are not
+  exactly the whole text, nothing is shown, the dialog says that it cannot show all of the SQL, and it cannot
+  be approved.
 - It proves that the lines were in front of the user, not that somebody read them.
 
 **The same change twice.** An agent that got no answer, or that insists, can get a change approved twice
@@ -443,6 +448,9 @@ name, and the names of tables in warnings and errors are drawn like this. «Copi
 
 - Direction marks, zero-width and control characters, unusual spaces, tags, variation selectors and
   whatever the font cannot draw appear as `⟦U+202E⟧`, in red, and count in a warning.
+- The second accent in a row over a letter, and those after it, are marked: piled up they would cover other
+  lines. Each row is also clipped, with 4 px more for the Vietnamese capitals. Vietnamese with its accents
+  apart, or any other language that needs two, shows marks, but it can be approved and runs as it is.
 - In code, whatever is neither ASCII nor a Latin letter is marked too, also signs and the names between
   double quotes: a Cyrillic `а` in a table name looks like the Latin one, and `；` like `;`. So are the
   Latin letters that pass for another one, such as `ı`, `ſ`, `Ɩ` or `ǉ`. `ñ` and accents are not marked.

@@ -7,6 +7,9 @@ use std::ops::Range;
 use super::sql_lexer::{tokens, TokenKind};
 use crate::domain::EngineKind;
 
+mod combining;
+pub use combining::is_combining;
+
 /// Why a character is shown as its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
@@ -17,6 +20,8 @@ pub enum Mark {
     /// It may pass for another one: in SQL code, whatever is not an ordinary Latin letter. In the
     /// rest, a letter drawn like a Latin one in the same word as Latin letters.
     Foreign,
+    /// An accent over another accent. Piled up they would reach the lines above and below.
+    Piled,
 }
 
 /// A piece to paint: a run of ordinary text, or the code of one marked character.
@@ -34,11 +39,12 @@ pub struct MarkCounts {
     pub hidden: usize,
     pub undrawable: usize,
     pub foreign: usize,
+    pub piled: usize,
 }
 
 impl MarkCounts {
     pub fn total(&self) -> usize {
-        self.hidden + self.undrawable + self.foreign
+        self.hidden + self.undrawable + self.foreign + self.piled
     }
 
     fn add(&mut self, mark: Mark) {
@@ -46,6 +52,7 @@ impl MarkCounts {
             Mark::Hidden => self.hidden += 1,
             Mark::Undrawable => self.undrawable += 1,
             Mark::Foreign => self.foreign += 1,
+            Mark::Piled => self.piled += 1,
         }
     }
 }
@@ -110,10 +117,14 @@ fn mark(
 ) -> VisibleText<'_> {
     let mut out = VisibleText::default();
     let mut plain = 0;
+    let mut after_accent = false;
     for (at, c) in text.char_indices() {
         let end = at + c.len_utf8();
         // Asked always, because it follows the text.
         let foreign = is_foreign(at, c);
+        let is_accent = is_combining(c);
+        let is_piled = is_accent && after_accent;
+        after_accent = is_accent;
         let layout = match c {
             '\t' | '\n' => true,
             // Alone it is drawn as nothing, and some engines end a comment there.
@@ -128,6 +139,8 @@ fn mark(
             Mark::Undrawable
         } else if foreign {
             Mark::Foreign
+        } else if is_piled {
+            Mark::Piled
         } else {
             continue;
         };

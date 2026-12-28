@@ -132,9 +132,14 @@ fn question(dialog: &mut WriteDialog, ui: &mut Ui, p: &Palette, moment: Moment) 
             let close = theme::button_row(ui, |ui| safe_button(ui, p, "Cerrar", moment));
             close.then_some(Choice::Close)
         } else {
-            *goes_to_unseen |= what_is_left(ui, p, reading);
+            *goes_to_unseen |= what_is_left(ui, p, reading, rows.is_broken);
             ui.add_space(8.0);
-            buttons(ui, p, fits && reading.is_complete(), moment)
+            buttons(
+                ui,
+                p,
+                fits && !rows.is_broken && reading.is_complete(),
+                moment,
+            )
         }
     });
     ui.data_mut(|d| d.insert_temp(footer, below.response.rect.height() + 5.0));
@@ -228,9 +233,14 @@ fn said_by_agent(ui: &mut Ui, p: &Palette, shown: &ShownProposal) {
 
 /// What is missing to be able to approve. Always as tall, so that nothing moves under the pointer.
 /// Returns whether the user wants to see it.
-fn what_is_left(ui: &mut Ui, p: &Palette, reading: &Reading) -> bool {
+fn what_is_left(ui: &mut Ui, p: &Palette, reading: &Reading, is_broken: bool) -> bool {
     ui.horizontal(|ui| {
         ui.set_min_height(26.0);
+        if is_broken {
+            let text = "DB Craft no puede mostrar entero este SQL, así que no se puede aprobar.";
+            ui.label(RichText::new(text).color(p.danger));
+            return false;
+        }
         if reading.is_complete() {
             let text = "Todas las líneas han estado en pantalla.";
             ui.label(RichText::new(text).color(p.text_secondary));
