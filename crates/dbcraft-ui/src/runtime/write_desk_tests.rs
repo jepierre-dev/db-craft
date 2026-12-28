@@ -10,6 +10,9 @@ use dbcraft_storage::{MemorySecretStore, ProposalContent, ProposalStatus, SentPr
 
 use super::*;
 
+#[path = "write_lookups_tests.rs"]
+mod lookups;
+
 const PROMPT: Duration = Duration::from_secs(15);
 /// It never ends by itself.
 const ENDLESS: &str = "INSERT INTO t WITH RECURSIVE c(x) AS
@@ -36,6 +39,10 @@ impl Drop for Folder {
 
 impl Scene {
     fn new() -> Self {
+        Self::with(Arc::new(MemorySecretStore::new()))
+    }
+
+    fn with(secrets: Arc<dyn dbcraft_storage::SecretStore>) -> Self {
         let folder = std::env::temp_dir().join(format!("dbcraft-desk-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
         let folder = Folder(folder);
@@ -44,7 +51,6 @@ impl Scene {
         conn.execute_batch("CREATE TABLE t (a INTEGER UNIQUE); INSERT INTO t VALUES (1), (2), (3)")
             .unwrap();
         drop(conn);
-        let secrets = Arc::new(MemorySecretStore::new());
         let store = AppStore::open_at_path(&folder.0.join("local.sqlite"), secrets).unwrap();
         let mut config = ConnectionConfig::sqlite_file("ventas", target.to_str().unwrap());
         config.color_tag = Some("dev".to_string());
