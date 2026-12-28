@@ -2,7 +2,7 @@ use dbcraft_core::{build_diff_sql, ExecutionOutcome};
 use egui::{FontId, Key, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
-use crate::theme::{self, sql_highlight};
+use crate::theme::{self, exact_text, sql_highlight};
 
 /// Shows the exact SQL of the draft before writing anything to the database.
 pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
@@ -79,7 +79,7 @@ pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
                     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
                         let job =
                             sql_highlight::highlight_sql(text.as_str(), font.clone(), &p, wrap);
-                        ui.fonts_mut(|f| f.layout_job(job))
+                        exact_text::layout(ui, job)
                     };
                     ui.add(
                         TextEdit::multiline(&mut sql.as_str())

@@ -27,6 +27,8 @@ mod diagrams;
 mod discard;
 pub(crate) mod editing;
 #[cfg(test)]
+mod editor_cursor_tests;
+#[cfg(test)]
 mod endless_read_tests;
 mod events;
 mod files;

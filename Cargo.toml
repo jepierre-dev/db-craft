@@ -46,6 +46,8 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+# Same version that egui already brings in: it cuts the text where egui does.
+unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 webpki-roots = "1"
 # Only to load the Wayland libraries while running, as eframe did by default: without this feature

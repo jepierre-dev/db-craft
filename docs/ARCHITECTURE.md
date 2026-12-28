@@ -95,6 +95,10 @@ Detalles que no deben romperse:
 - Los tipos de las expresiones: no descarta una columna porque no encaje.
 - Dónde acaba una sentencia sin `;`: dos seguidas se leen como una.
 
+## Cajas de texto
+
+`egui` sitúa el cursor contando glifos. En árabe, en hebreo y en letras que la fuente dibuja en dos piezas (`ḍ`, `⊬`) hay más glifos que caracteres, y desde ahí el cursor cae en otro sitio, hasta en otra sentencia. Por eso todo `TextEdit` lleva un `layouter` de `theme::exact_text`, que deja un glifo por carácter. Si aun así no cuadran, `Ctrl+Enter` y el plan no ejecutan nada y dicen por qué.
+
 ## Resultados grandes
 
 ### Lectura por páginas

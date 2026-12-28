@@ -3,7 +3,7 @@ use egui::{RichText, TextEdit};
 use super::fields::{label, text_field};
 use super::{in_view, FIELD_WIDTH, LABEL_WIDTH};
 use crate::state::{SshField, SshFix, SshForm, SshMethod};
-use crate::theme::{self, Palette};
+use crate::theme::{self, exact_text, Palette};
 
 const METHODS: [(SshMethod, &str); 3] = [
     (SshMethod::Password, "Contraseña"),
@@ -152,7 +152,9 @@ fn key_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) {
     label(ui, p, "Archivo");
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
+            let mut exact = exact_text::line();
             let edit = TextEdit::singleline(&mut form.key_path)
+                .layouter(&mut exact)
                 .desired_width(FIELD_WIDTH - 74.0)
                 .margin(theme::FIELD_MARGIN);
             let edit = ui.add(edit);
@@ -178,6 +180,7 @@ fn secret_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette, name: &str, 
     ui.horizontal(|ui| {
         let edit = ui.add(
             TextEdit::singleline(&mut form.secret)
+                .layouter(&mut exact_text::password(!form.show_secret))
                 .password(!form.show_secret)
                 .hint_text(theme::placeholder(hint, p))
                 .desired_width(FIELD_WIDTH - 74.0)

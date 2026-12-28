@@ -7,7 +7,7 @@ use crate::runtime::CopyFormat;
 use crate::state::completion::Typed;
 use crate::state::text_edit::byte_offset;
 use crate::state::{CompletedField, CompletionState, QueryTab};
-use crate::theme::{self, Palette};
+use crate::theme::{self, exact_text, Palette};
 use crate::views::completion_field::{self, Written};
 use crate::views::count;
 
@@ -253,6 +253,7 @@ fn filter_box(
         }
     }
     let output = TextEdit::singleline(&mut tab.view.filter_draft)
+        .layouter(&mut exact_text::line_in(FontId::monospace(13.0)))
         .id(id)
         .font(FontId::monospace(13.0))
         .hint_text(theme::placeholder("condición, y pulsa Enter", p))

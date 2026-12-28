@@ -1,7 +1,7 @@
 use dbcraft_core::domain::schema::{MigrationPlan, MigrationStep, Risk, StepPhase};
 use egui::{FontId, Margin, RichText, TextEdit, Ui};
 
-use crate::theme::{self, sql_highlight, Palette};
+use crate::theme::{self, exact_text, sql_highlight, Palette};
 
 /// What will be run, in order, with its risk and its reason.
 pub fn render(ui: &mut Ui, p: &Palette, plan: &MigrationPlan) {
@@ -55,7 +55,7 @@ fn step(ui: &mut Ui, p: &Palette, number: usize, step: &MigrationStep) {
             let font = FontId::monospace(12.0);
             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
                 let job = sql_highlight::highlight_sql(text.as_str(), font.clone(), p, wrap);
-                ui.fonts_mut(|f| f.layout_job(job))
+                exact_text::layout(ui, job)
             };
             ui.add(
                 TextEdit::multiline(&mut step.sql.as_str())

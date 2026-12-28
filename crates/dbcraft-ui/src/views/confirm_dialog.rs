@@ -3,7 +3,7 @@ use egui::{FontId, Key, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
 use crate::state::ScriptCopy;
-use crate::theme::{self, sql_highlight};
+use crate::theme::{self, exact_text, sql_highlight};
 use crate::views::question;
 
 /// Asks before something that cannot be undone. Escape always means "no".
@@ -64,7 +64,7 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                                             wrap,
                                         )
                                     };
-                                    ui.fonts_mut(|f| f.layout_job(job))
+                                    exact_text::layout(ui, job)
                                 };
                             ui.add(
                                 TextEdit::multiline(&mut sql.as_str())

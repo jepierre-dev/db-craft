@@ -10,6 +10,11 @@ use crate::state::{
     BottomTab, Confirmation, ConfirmedAction, ConnectionRef, Level, Run, RunScope, Script,
 };
 
+/// Another statement could be run instead of the one that is pointed at.
+const UNSURE_CURSOR: &str = "No se ejecutó: este texto tiene caracteres con los que no se puede \
+    saber en qué sentencia está el cursor. Deja en la consola solo lo que quieras ejecutar y usa \
+    Ejecutar todo (Ctrl+Mayús+Enter).";
+
 impl DbCraftApp {
     pub(crate) fn run_active_tab(&mut self, scope: RunScope) {
         if !self.require_connection() {
@@ -18,6 +23,10 @@ impl DbCraftApp {
         let Some(tab) = self.active_tab() else {
             return;
         };
+        if scope == RunScope::Current && !tab.cursor_is_sure {
+            self.messages.notify(Level::Warning, UNSURE_CURSOR);
+            return;
+        }
         let (id, statements) = (tab.id, tab.statements_to_run(scope, self.active_engine()));
         if statements.is_empty() {
             self.messages
@@ -35,6 +44,10 @@ impl DbCraftApp {
         let Some(tab) = self.active_tab() else {
             return;
         };
+        if !tab.cursor_is_sure {
+            self.messages.notify(Level::Warning, UNSURE_CURSOR);
+            return;
+        }
         let id = tab.id;
         if let Some(sql) = tab
             .statements_to_run(RunScope::Current, self.active_engine())

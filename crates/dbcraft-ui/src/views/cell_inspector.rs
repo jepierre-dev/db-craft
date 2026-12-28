@@ -2,7 +2,7 @@ use dbcraft_core::{DbValue, ResultSet};
 use egui::{FontId, Key, Margin, Modifiers, RichText, TextEdit};
 
 use crate::state::{CellPos, QueryTab};
-use crate::theme::{self, Icon, Palette};
+use crate::theme::{self, exact_text, Icon, Palette};
 use crate::views::results_grid::copyable;
 
 pub fn editor_id() -> egui::Id {
@@ -120,6 +120,7 @@ pub fn render_cell_inspector(
                     if editable && !tab.edit_is_null && has_text_form {
                         ui.add(
                             TextEdit::multiline(&mut tab.edit_buffer)
+                                .layouter(&mut exact_text::lines_in(font.clone()))
                                 .id(editor_id)
                                 .font(font)
                                 .margin(theme::TEXT_MARGIN)
@@ -136,6 +137,7 @@ pub fn render_cell_inspector(
                         let text = value.display_compact();
                         ui.add(
                             TextEdit::multiline(&mut text.as_str())
+                                .layouter(&mut exact_text::lines_in(font.clone()))
                                 .font(font)
                                 .frame(theme::bare_text())
                                 .desired_width(ui.available_width()),

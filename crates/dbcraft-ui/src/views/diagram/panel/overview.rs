@@ -7,7 +7,7 @@ use super::field::{take_ending_key, Changes, TextField};
 use super::table::problem_text;
 use super::{disclosure, mark, muted, section};
 use crate::state::{Draft, Editing, Field, LeftOut};
-use crate::theme::{self, Icon, Palette};
+use crate::theme::{self, exact_text, Icon, Palette};
 
 /// The design as a whole: what has been changed, what is wrong, and the types.
 pub fn render(
@@ -148,6 +148,7 @@ fn values(
     let mut text = own.map_or_else(|| current.clone(), |d| d.text.clone());
     let response = ui.add(
         TextEdit::multiline(&mut text)
+            .layouter(&mut exact_text::lines())
             .id(egui::Id::unique(("design_field", &field)))
             .margin(Margin::symmetric(5, 3))
             .desired_rows(enum_type.values.len().clamp(3, 10))

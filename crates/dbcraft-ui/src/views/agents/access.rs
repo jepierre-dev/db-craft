@@ -9,7 +9,7 @@ use crate::state::agents::{
     access_help, write_refusal_help, AccessFilter, AccessView, AgentConnection,
 };
 use crate::theme::icons::draw_inline_icon;
-use crate::theme::{self, Icon, Palette};
+use crate::theme::{self, exact_text, Icon, Palette};
 use crate::views::engine_tag;
 
 /// With fewer connections, looking at them is faster than searching.
@@ -94,6 +94,7 @@ fn filter_bar(filter: &mut AccessFilter, ui: &mut egui::Ui, p: &Palette) {
             }
             ui.add(
                 egui::TextEdit::singleline(&mut filter.text)
+                    .layouter(&mut exact_text::line())
                     // Fixed: the button that appears before it would shift an automatic id.
                     .id(egui::Id::unique("agents_filter"))
                     .hint_text(theme::placeholder("Filtrar conexiones...", p))

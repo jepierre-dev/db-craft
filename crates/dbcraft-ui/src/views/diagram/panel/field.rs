@@ -3,7 +3,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{FontId, Id, Key, Margin, Modifiers, TextEdit, Ui};
 
 use crate::state::{Draft, Editing, Field};
-use crate::theme::{self, Palette};
+use crate::theme::{self, exact_text, Palette};
 
 /// What the panel leaves for the diagram to do once it is drawn.
 #[derive(Default)]
@@ -44,6 +44,7 @@ impl TextField<'_> {
         let response = ui.add_enabled(
             self.enabled,
             TextEdit::singleline(&mut text)
+                .layouter(&mut exact_text::line_in(font.clone()))
                 .id(id)
                 .font(font.clone())
                 .hint_text(theme::placeholder(self.hint, p))
