@@ -53,7 +53,10 @@ impl AppStore {
         self.deliver_proposal_of(now_ms(), server, content)
     }
 
-    pub(super) fn deliver_proposal_of(
+    /// As if it had been sent at another time. Whoever opens it does not believe that it lasts
+    /// longer than any other.
+    #[doc(hidden)]
+    pub fn deliver_proposal_of(
         &self,
         created_ms: i64,
         server: Uuid,

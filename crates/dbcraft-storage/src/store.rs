@@ -10,6 +10,7 @@ mod tunnel_target;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use dbcraft_core::services::MigrationGuard;
@@ -91,6 +92,12 @@ impl AppStore {
     /// Another connection to a database that the application already has open.
     pub fn open_as_guest(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, StorageError> {
         Self::open_as(path, secrets, Role::Guest)
+    }
+
+    /// How long to wait for another program that is writing, instead of the 5 s of SQLite. It is the
+    /// sum of the sleeps that it asks for, so on a slow computer it takes longer.
+    pub fn set_patience(&self, patience: Duration) -> Result<(), StorageError> {
+        Ok(self.conn.busy_timeout(patience)?)
     }
 
     fn open_as(

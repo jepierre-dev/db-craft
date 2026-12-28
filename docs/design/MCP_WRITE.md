@@ -153,7 +153,7 @@ change was saved could propose it again.
 | `running` | Approved, and not finished yet. Use `check_write` |
 | `done` | Approved and saved, with the rows affected by each statement |
 | `rejected` | The user said no. Do not insist or rephrase it |
-| `expired`, `void`, `withdrawn` | Not run. `void` says that something changed, never what. It is everything that stops it before it is claimed: connection, permission, another change still running, DB Craft closed, or a local database that is busy or cannot be read |
+| `expired`, `void`, `withdrawn` | Not run. `void` says that something changed, never what, except for a local database that is busy or cannot be used: then it says so, and that the change has to be proposed again. It is everything that stops it before it is claimed: connection, permission, another change still running, DB Craft closed, or that database |
 | `failed` | Approved and claimed, and nothing was saved: an error at statement N, too many rows, a time limit, no connection, «Detener», DB Craft closing, or a connection or permission that changed while it ran. The message of the engine, with the passwords of the connection masked, **may contain values of rows**, as in `Key (email)=(…) already exists` |
 | `unknown` | It may be saved or not. Do not repeat it: ask the user to look |
 | `not_allowed` | No write permission, too many proposals, or DB Craft is closed |
@@ -195,10 +195,19 @@ there on it is `failed`, with nothing saved, or `unknown`. The user is told whic
 database is said to be busy, and not that the agent took its proposal back.
 
 Another program may hold the local database for longer than the 5 s that SQLite waits. Those are the
-sleeps it asks for, so on a slow computer they take longer. That is why the user is told how it ended
-before anything is written: first the dialog, then the history, then the agent. An ending that could not be
-written is tried again at every look, until DB Craft closes. Only then does the history go on saying that
-nobody knows.
+sleeps it asks for, so on a slow computer they take longer. Two rules follow, because the thread of the
+approver is also the one that stops what is running:
+
+- The user is told how it ended before anything is written: first the dialog, then the history, then the agent.
+- That thread never waits for the local database while something runs. The history, the answers and taking
+  away the permission go to lists. Each look tries them for 50 ms, and what is left is for the next one, until
+  DB Craft closes. Only then does the history go on saying that nobody knows. The user is told that the
+  database is busy when it has been so for 5 s. A permission that the user took away is gone at once for the
+  proposals that wait, even if it is not written yet.
+
+Only an approval waits the 5 s, to claim the proposal and to write its entry: nothing else runs then, so there
+is nothing to stop. If it does not get through, neither the user nor the agent is told to try again, because
+the proposal is void: the agent has to propose it again.
 
 The approver remembers the ids it has already seen, so a restored or copied row is not shown twice. An
 instant remains between the last check and the `COMMIT`; it cannot be removed, only documented. Nor can

@@ -184,6 +184,7 @@ fn report(id: Uuid, status: ProposalStatus) -> Reply {
                  list_connections antes de proponerla de nuevo."
                     .to_string(),
             ),
+            ProposalAnswer::NotStarted { reason } => ("void", reason),
             ProposalAnswer::Failed { statement, message } => {
                 data = Some(json!({ "engine_message": clip(&message, MAX_ENGINE_MESSAGE) }));
                 let place = match statement {
@@ -314,6 +315,14 @@ mod tests {
                 "void",
                 true,
                 "No se ejecutó",
+            ),
+            (
+                answered(ProposalAnswer::NotStarted {
+                    reason: "Estaba ocupada".to_string(),
+                }),
+                "void",
+                true,
+                "Estaba ocupada",
             ),
             (
                 answered(ProposalAnswer::Unknown),

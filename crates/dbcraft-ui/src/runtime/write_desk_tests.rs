@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dbcraft_core::{ConnectionConfig, WriteError};
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
-use dbcraft_storage::{MemorySecretStore, ProposalContent, ProposalStatus, SentProposal};
+use dbcraft_storage::{
+    MemorySecretStore, ProposalContent, ProposalStatus, SentProposal, PROPOSAL_LIFETIME,
+};
 
 use super::*;
 
@@ -530,6 +532,19 @@ fn an_agent_cannot_empty_the_record_of_what_was_approved() {
     assert!(written());
 }
 
+/// The clock would measure how slow the computer is. This says when somebody else has waited that
+/// many times, as slowly as the desk would, for a local database that is busy.
+fn waits_for(scene: &Scene, times: usize) -> Arc<AtomicBool> {
+    let waited = Arc::new(AtomicBool::new(false));
+    let (waits, conn) = (Arc::clone(&waited), scene.local());
+    std::thread::spawn(move || {
+        if (0..times).all(|_| conn.execute_batch("BEGIN IMMEDIATE").is_err()) {
+            waits.store(true, Ordering::SeqCst);
+        }
+    });
+    waited
+}
+
 /// Another program is writing in the local database, and holds it.
 #[test]
 fn a_busy_local_database_is_told_as_what_it_is() {
@@ -539,24 +554,21 @@ fn a_busy_local_database_is_told_as_what_it_is() {
     let id = proposal.id();
     let other = scene.local();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    // The clock would measure how slow the computer is. This waits twice for the same thing, as
-    // slowly as the desk does.
-    let waited_twice = Arc::new(AtomicBool::new(false));
-    let (waits, conn) = (Arc::clone(&waited_twice), scene.local());
-    let waiting = std::thread::spawn(move || {
-        if (0..2).all(|_| conn.execute_batch("BEGIN IMMEDIATE").is_err()) {
-            waits.store(true, Ordering::SeqCst);
-        }
-    });
+    let waited = waits_for(&scene, 2);
     scene.approve(proposal);
     let why = why_not(scene.ended(id));
     // Before writing down anything else, which would have to wait as well.
-    let is_late = waited_twice.load(Ordering::SeqCst);
+    let is_late = waited.load(Ordering::SeqCst);
     other.execute_batch("ROLLBACK").unwrap();
-    waiting.join().unwrap();
-    assert!(why.contains("está ocupada por otro programa"), "{why}");
     assert!(!is_late, "the user waited for more than the answer");
-    assert_eq!(scene.answer(&mut sent), ProposalAnswer::Void);
+    let ProposalAnswer::NotStarted { reason } = scene.answer(&mut sent) else {
+        panic!("the agent has to know why");
+    };
+    for text in [why, reason] {
+        assert!(text.contains("está ocupada por otro programa"), "{text}");
+        assert!(text.starts_with("No se cambió nada"), "{text}");
+        assert!(text.contains("volver a proponer"), "{text}");
+    }
     assert_eq!(scene.values(), [1, 2, 3]);
     scene.assert_recorded(&[AgentOutcome::Void]);
 }
@@ -589,6 +601,118 @@ fn a_busy_local_database_does_not_leave_the_ending_unknown() {
     scene.assert_recorded(&[AgentOutcome::Failed]);
     let answer = scene.answer(&mut sent);
     assert!(matches!(answer, ProposalAnswer::Failed { .. }));
+}
+
+/// There is a lot to write down, and none of it is in the way of who wants to stop.
+#[test]
+fn a_busy_local_database_does_not_delay_the_user() {
+    let scene = Scene::new();
+    let mut running = scene.propose(ENDLESS, 9);
+    let proposal = scene.received();
+    let id = proposal.id();
+    scene.approve(proposal);
+    scene.wait_until_it_runs(id);
+    scene.assert_recorded(&[AgentOutcome::Unknown]);
+    let mut refused = scene.propose("DELETE FROM t WHERE a = 1", 1);
+    let refused_id = scene.received().id();
+    let mut left = scene.propose("DELETE FROM t WHERE a = 2", 1);
+    let left_id = scene.received().id();
+
+    let other = scene.local();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let waited = waits_for(&scene, 1);
+    scene.reject(refused_id, true);
+    // The permission is gone from now on, even if it is not written yet.
+    assert_eq!(scene.withdrawn(left_id), CHANGED);
+    scene.decide(WriteDecision::Stop(id));
+    let end = scene.ended(id);
+    let is_late = waited.load(Ordering::SeqCst);
+    other.execute_batch("ROLLBACK").unwrap();
+    assert!(!is_late, "it waited for the local database");
+    assert!(matches!(end, WriteEnd::Ran(Err(WriteError::Withdrawn(_)))));
+
+    // And in the end nothing is missing.
+    let answer = scene.answer(&mut running);
+    assert!(matches!(answer, ProposalAnswer::Failed { .. }));
+    assert_eq!(scene.answer(&mut refused), ProposalAnswer::Rejected);
+    assert_eq!(scene.answer(&mut left), ProposalAnswer::Void);
+    scene.assert_recorded(&[
+        AgentOutcome::Failed,
+        AgentOutcome::Rejected,
+        AgentOutcome::Void,
+    ]);
+    let grant = scene.store.agent_grant(scene.config.id).unwrap();
+    assert_eq!(grant.level, AgentAccess::Read);
+    assert_eq!(scene.values(), [1, 2, 3]);
+}
+
+#[test]
+fn what_cannot_be_written_down_does_not_run() {
+    let scene = Scene::new();
+    let mut sent = scene.propose("DELETE FROM t", 9);
+    let proposal = scene.received();
+    let id = proposal.id();
+    let refuses = "CREATE TRIGGER full BEFORE INSERT ON agent_activity WHEN NEW.approved
+                   BEGIN SELECT RAISE(ABORT, 'full'); END";
+    scene.local().execute_batch(refuses).unwrap();
+    scene.approve(proposal);
+    let why = why_not(scene.ended(id));
+    let ProposalAnswer::Failed { message, .. } = scene.answer(&mut sent) else {
+        panic!("it was already claimed");
+    };
+    for text in [why, message] {
+        assert!(text.starts_with("No se cambió nada"), "{text}");
+        assert!(text.contains("volver a proponer"), "{text}");
+    }
+    assert_eq!(scene.values(), [1, 2, 3]);
+    scene.assert_recorded(&[AgentOutcome::Failed]);
+}
+
+/// The click comes in time, but another program holds the local database until it is too late. The
+/// agent sees it before, and writes it down.
+#[test]
+fn a_proposal_that_expires_while_it_is_claimed_does_not_run() {
+    let scene = Scene::new();
+    let content = ProposalContent {
+        connection_id: scene.config.id,
+        sql: "DELETE FROM t".to_string(),
+        max_rows: Some(9),
+        client: None,
+        reason: None,
+    };
+    // The last seconds of its life.
+    let over = chrono::Utc::now() + Duration::from_secs(8);
+    let created = (over - PROPOSAL_LIFETIME).timestamp_millis();
+    let sent = until("a window", || {
+        let sent = scene
+            .store
+            .deliver_proposal_of(created, scene.server, &content);
+        sent.unwrap()
+    });
+    let proposal = scene.received();
+    let left = || (over - chrono::Utc::now()).to_std().unwrap_or_default();
+    let enough = Duration::from_millis(700);
+    std::thread::sleep(left().saturating_sub(enough));
+    let other = scene.local();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let rest = left() + Duration::from_millis(50);
+    scene.approve(proposal);
+    std::thread::sleep(rest);
+    let sql = "UPDATE agent_proposals SET state = 'expired' WHERE id = ?1";
+    assert_eq!(other.execute(sql, [sent.id().to_string()]).unwrap(), 1);
+    other.execute_batch("COMMIT").unwrap();
+    let end = match scene.event() {
+        DeskEvent::Ended { end, .. } => end,
+        // Or it was so slow that it expired before the click.
+        DeskEvent::Withdrawn { id, why } => {
+            assert_eq!(why, EXPIRED);
+            scene.ended(id)
+        }
+        _ => panic!("it had to end"),
+    };
+    assert_eq!(why_not(end), EXPIRED);
+    assert_eq!(scene.values(), [1, 2, 3]);
+    scene.assert_recorded(&[AgentOutcome::Expired]);
 }
 
 /// Not being able to read the permissions is not that somebody has taken them away.

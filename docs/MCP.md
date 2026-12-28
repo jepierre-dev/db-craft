@@ -107,7 +107,7 @@ Lo que recibe el agente:
 | `done` | Guardada, con las filas de cada sentencia. |
 | `rejected` | Dijiste que no. [El mismo cambio](#el-mismo-cambio-dos-veces) no se vuelve a preguntar hasta que cierres la aplicación. |
 | `expired` | Pasaron 10 minutos sin respuesta. |
-| `void` | Dejó de valer antes de empezar: cambió la conexión o el permiso, se cerró DB Craft, otro cambio se estaba ejecutando, o la base local estaba ocupada o no se pudo leer. No se ejecutó. |
+| `void` | Dejó de valer antes de empezar: cambió la conexión o el permiso, se cerró DB Craft, otro cambio se estaba ejecutando, o la base local estaba ocupada o no se pudo usar. No se ejecutó. Si fue por la base local, lo dice, y hay que volver a proponer el cambio. |
 | `withdrawn` | El agente la canceló o se cerró. |
 | `failed` | La aprobaste, pero no se guardó nada: dio un error, pasó del máximo de filas o del tiempo, no se pudo conectar, la detuviste, se cerró DB Craft, o cambiaron la conexión o el permiso mientras se ejecutaba. |
 | `unknown` | No se sabe si quedó guardada: se perdió la respuesta final. Compruébalo antes de repetirla. |

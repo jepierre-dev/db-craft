@@ -106,6 +106,11 @@ impl AppStore {
 }
 
 impl Approver {
+    /// Like the one of the store. It has a connection of its own.
+    pub fn set_patience(&self, patience: Duration) -> Result<(), StorageError> {
+        self.store.set_patience(patience)
+    }
+
     /// Publishes the key and closes what earlier approvers left, which nobody can open.
     fn take_over(&self) -> Result<(), StorageError> {
         let conn = &self.store.conn;

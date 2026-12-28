@@ -84,6 +84,10 @@ pub enum ProposalAnswer {
     Expired,
     /// The connection or the permission changed, or the application closed.
     Void,
+    /// It was void before starting for something that has nothing to do with the proposal.
+    NotStarted {
+        reason: String,
+    },
     /// Everything was undone. `statement` counts from zero.
     Failed {
         statement: Option<usize>,
@@ -137,7 +141,7 @@ impl ProposalAnswer {
         match self {
             Self::Rejected | Self::NotAllowed { .. } => (State::Pending, State::Rejected),
             Self::Expired => (State::Pending, State::Expired),
-            Self::Void => (State::Pending, State::Void),
+            Self::Void | Self::NotStarted { .. } => (State::Pending, State::Void),
             Self::Done { .. } => (State::Running, State::Done),
             Self::Failed { .. } => (State::Running, State::Failed),
             Self::Unknown => (State::Running, State::Unknown),
@@ -153,7 +157,7 @@ impl ProposalAnswer {
             Self::Rejected => AgentOutcome::Rejected,
             Self::NotAllowed { .. } => AgentOutcome::Denied,
             Self::Expired => AgentOutcome::Expired,
-            Self::Void => AgentOutcome::Void,
+            Self::Void | Self::NotStarted { .. } => AgentOutcome::Void,
             Self::Failed { .. } => AgentOutcome::Failed,
             Self::Unknown => AgentOutcome::Unknown,
         }

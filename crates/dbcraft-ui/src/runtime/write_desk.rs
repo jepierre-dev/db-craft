@@ -6,7 +6,10 @@
 //! button took out of the memory of the window.
 //!
 //! This thread is the one that stops what is running, so nothing here may wait for a server or for
-//! the vault: that is for `write_lookups` and `write_run`.
+//! the vault: that is for `write_lookups` and `write_run`. Nor for another program that is writing in
+//! the local database: whatever has to be written down goes first to a list, and is tried for an
+//! instant at each look. Only an approval waits, because then there is nothing to stop. The user is
+//! always told before any of that.
 
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -27,8 +30,8 @@ use crate::runtime::vault_turn::VaultTurn;
 use crate::runtime::write_limits::{ProposalLimits, Waiting};
 use crate::runtime::write_lookups::Lookups;
 use crate::runtime::write_run::{
-    local_trouble, run, sentence, still_allowed, Guard, Order, RunEnd, APP_IS_CLOSING,
-    STOPPED_BY_USER,
+    local_trouble, not_started, propose_again, run, sentence, still_allowed, Guard, Order, RunEnd,
+    APP_IS_CLOSING, STOPPED_BY_USER,
 };
 use crate::state::agents::ANSWERED_CHANGE;
 use crate::state::write_review::{WriteDecision, WriteEnd, WriteProposal, EXPIRED};
@@ -38,6 +41,10 @@ const POLL: Duration = Duration::from_secs(1);
 const IDLE: Duration = Duration::from_secs(5);
 /// For what was running to be undone when the application closes.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
+/// For the local database, while another program is writing in it.
+const HURRY: Duration = Duration::from_millis(50);
+/// The same for what cannot be left for later. Whatever is tried again is not told before this.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// Proposals that are over, but the user may still be answering.
 const MAX_REMEMBERED: usize = 16;
 
@@ -126,7 +133,9 @@ impl WriteDesk {
                         untold: Vec::new(),
                         limits: ProposalLimits::default(),
                         is_failing: false,
+                        busy_since: None,
                         unwritten: Vec::new(),
+                        lowering: Vec::new(),
                     }
                     .attend(&messages),
                     Err(err) => emit(DeskEvent::Failed(err.to_string())),
@@ -169,8 +178,7 @@ impl Drop for WriteDesk {
 /// Why something approved does not run.
 struct Refused {
     for_user: String,
-    /// What is left to tell the agent and to write down. The user hears first: it may have to
-    /// wait for the same thing that went wrong.
+    /// What is left to tell the agent and to write down.
     unasked: Option<Box<(Asked, ProposalAnswer)>>,
 }
 
@@ -193,12 +201,18 @@ struct Running {
     guard: Arc<Guard>,
 }
 
-/// How an entry of the record ends.
-struct Ending {
-    entry: i64,
+/// Something for the record of what agents do.
+struct Unwritten {
+    line: Line,
     outcome: AgentOutcome,
     rows: Option<u64>,
     elapsed: u64,
+}
+
+enum Line {
+    New(AgentCall),
+    /// It was already there, without saying how it ended.
+    Open(i64),
 }
 
 struct Desk<E> {
@@ -218,17 +232,22 @@ struct Desk<E> {
     /// Of the ones in `waiting` that are not shown yet.
     lookups: Lookups,
     vault: VaultTurn,
-    /// Answers that could not be written yet.
+    /// Answers that are not written yet.
     untold: Vec<(Uuid, ProposalAnswer)>,
     limits: ProposalLimits,
     is_failing: bool,
-    /// Endings that could not be written yet. Without them the record would go on saying that
-    /// nobody knows whether something was saved.
-    unwritten: Vec<Ending>,
+    /// Since when the local database has been busy, if it is.
+    busy_since: Option<Instant>,
+    /// For the record, in order. Without the endings it would go on saying that nobody knows whether
+    /// something was saved.
+    unwritten: Vec<Unwritten>,
+    /// Connections where the user has just taken away the permission to write.
+    lowering: Vec<(Uuid, Instant)>,
 }
 
 impl<E: Fn(DeskEvent)> Desk<E> {
     fn attend(mut self, messages: &Receiver<Message>) {
+        self.set_patience(HURRY);
         loop {
             let looked = self.look();
             self.report(looked);
@@ -251,14 +270,33 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         self.close(messages);
     }
 
-    /// Said once, however many times in a row it fails.
+    fn set_patience(&self, patience: Duration) {
+        // It only keeps a number.
+        let _ = self.store.set_patience(patience);
+        if let Some(approver) = &self.approver {
+            let _ = approver.set_patience(patience);
+        }
+    }
+
+    /// Said once, however many times in a row it fails. That it is busy, only if it goes on.
     fn report(&mut self, result: Result<(), StorageError>) {
-        let was_failing = std::mem::replace(&mut self.is_failing, result.is_err());
-        if let (Err(err), false) = (result, was_failing) {
-            let text = match err.is_busy() {
-                true => local_trouble(&err).to_string(),
-                false => err.to_string(),
-            };
+        let Err(err) = result else {
+            self.is_failing = false;
+            self.busy_since = None;
+            return;
+        };
+        let mut text = err.to_string();
+        if err.is_busy() {
+            let since = *self.busy_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < PATIENCE {
+                return;
+            }
+            text = format!(
+                "{} DB Craft lo sigue intentando.",
+                sentence(local_trouble(&err))
+            );
+        }
+        if !std::mem::replace(&mut self.is_failing, true) {
             (self.emit)(DeskEvent::Failed(text));
         }
     }
@@ -269,26 +307,48 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     }
 
     fn look(&mut self) -> Result<(), StorageError> {
-        for (id, answer) in std::mem::take(&mut self.untold) {
-            self.tell(id, answer);
+        // What the user has just decided, which the rest has to see.
+        let before = self.write_down();
+        let looked = self.look_around();
+        // What came out of it, unless it is clear that it has to wait.
+        let after = before.and_then(|()| self.write_down());
+        looked.and(after)
+    }
+
+    /// If the permission is still there. What the user took away is gone, written or not.
+    fn still_allowed(
+        &self,
+        target: &WriteTarget,
+    ) -> Result<Option<ConnectionConfig>, StorageError> {
+        match self.is_lowering(target.connection_id) {
+            true => Ok(None),
+            false => still_allowed(&self.store, target),
         }
-        // Already reported the first time, and the permissions still have to be looked at.
-        let _ = self.write_endings();
+    }
+
+    fn is_lowering(&self, connection: Uuid) -> bool {
+        self.lowering.iter().any(|(id, _)| *id == connection)
+    }
+
+    fn look_around(&mut self) -> Result<(), StorageError> {
         // First of all, so that nothing goes on waiting under a permission that is gone.
         for asked in std::mem::take(&mut self.waiting) {
             // If it cannot be read now, the approval will look at it again.
-            match still_allowed(&self.store, &asked.target) {
+            match self.still_allowed(&asked.target) {
                 Ok(None) => self.give_up(asked, &ProposalAnswer::Void, CHANGED),
                 Ok(Some(_)) | Err(_) => self.waiting.push(asked),
             }
         }
         // If it cannot be read nobody has taken it away, and the proposals would be lost.
         if self.running.is_none() && !self.is_allowed_somewhere()? {
-            self.approver = None;
+            // Without it nobody could write the answers that are left.
+            if self.untold.is_empty() {
+                self.approver = None;
+            }
             return Ok(());
         }
         if self.approver.is_none() {
-            self.approver = self.store.become_approver()?;
+            self.become_approver()?;
         }
         let Some(approver) = &mut self.approver else {
             return Ok(());
@@ -309,11 +369,19 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             for asked in std::mem::take(&mut self.waiting) {
                 self.lost(asked, AgentOutcome::Void, GONE);
             }
-            self.approver = self.store.become_approver()?;
-            return Ok(());
+            return self.become_approver();
         }
         for received in polled.new {
             self.receive(received);
+        }
+        Ok(())
+    }
+
+    /// It opens the local database again, which waits for others, so not while something runs.
+    fn become_approver(&mut self) -> Result<(), StorageError> {
+        if self.running.is_none() {
+            self.approver = self.store.become_approver()?;
+            self.set_patience(HURRY);
         }
         Ok(())
     }
@@ -349,7 +417,10 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     ) -> Result<(ConnectionConfig, WriteProposal), String> {
         let content = &received.content;
         let connections = self.store.connections_for_agents();
-        let connections = connections.map_err(|err| local_trouble(&err).to_string())?;
+        let connections = connections.map_err(|err| propose_again(&err))?;
+        if self.is_lowering(content.connection_id) {
+            return Err(CHANGED.to_string());
+        }
         let allowed = connections
             .iter()
             .find(|(c, access)| c.id == content.connection_id && *access == AgentAccess::Write);
@@ -396,7 +467,11 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         match decision {
             WriteDecision::Approve(proposal) => {
                 let id = proposal.id();
-                if let Err(refused) = self.approve(proposal) {
+                // Nothing else runs meanwhile, or it is refused before writing.
+                self.set_patience(PATIENCE);
+                let approved = self.approve(proposal);
+                self.set_patience(HURRY);
+                if let Err(refused) = approved {
                     let end = WriteEnd::NotRun(refused.for_user);
                     (self.emit)(DeskEvent::Ended { id, end });
                     if let Some(unasked) = refused.unasked {
@@ -431,7 +506,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             Ok(ready) => ready,
             Err((for_user, answer)) => {
                 return Err(Refused {
-                    for_user: for_user.to_string(),
+                    for_user,
                     unasked: Some(Box::new((asked, answer))),
                 })
             }
@@ -441,16 +516,14 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         let entry = match self.store.begin_agent_write(&call) {
             Ok(entry) => entry,
             Err(err) => {
-                let text =
-                    "DB Craft no pudo anotar el cambio en su registro, así que no lo ejecutó.";
+                // Without the entry nobody would know that it ran.
                 let answer = ProposalAnswer::Failed {
                     statement: None,
-                    message: text.to_string(),
+                    message: propose_again(&err),
                 };
-                self.tell(id, answer);
                 return Err(Refused {
-                    for_user: format!("{text} {}", local_trouble(&err)),
-                    unasked: None,
+                    for_user: not_started(&err),
+                    unasked: Some(Box::new((asked, answer))),
                 });
             }
         };
@@ -481,32 +554,37 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         &mut self,
         asked: &Asked,
         proposal: Box<WriteProposal>,
-    ) -> Result<(Arc<Guard>, Order), (&'static str, ProposalAnswer)> {
-        let void = |why| (why, ProposalAnswer::Void);
+    ) -> Result<(Arc<Guard>, Order), (String, ProposalAnswer)> {
+        let void = |why: &str| (why.to_string(), ProposalAnswer::Void);
+        let expired = || (EXPIRED.to_string(), ProposalAnswer::Expired);
+        let trouble = |err: StorageError| {
+            let reason = propose_again(&err);
+            (not_started(&err), ProposalAnswer::NotStarted { reason })
+        };
         if self.running.is_some() {
             return Err(void("Otro cambio se está ejecutando todavía."));
         }
         if proposal.is_expired() || asked.received.is_expired() {
-            return Err((EXPIRED, ProposalAnswer::Expired));
+            return Err(expired());
         }
         // What was on screen, not what was noted when it arrived.
-        match still_allowed(&self.store, proposal.target()) {
+        match self.still_allowed(proposal.target()) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(void(CHANGED)),
-            Err(err) => return Err(void(local_trouble(&err))),
+            Err(err) => return Err(trouble(err)),
         }
         let id = proposal.id();
         let order = Order::new(proposal);
         // Before claiming it: from then on, the agent is told that it ran or that it failed.
         let store = self.source.open();
-        let store = store.map_err(|err| void(local_trouble(&err)))?;
+        let store = store.map_err(trouble)?;
         let guard = Arc::new(Guard::new(store, &order));
         match self.approver.as_mut().map(|approver| approver.claim(id)) {
             Some(Ok(true)) => Ok((guard, order)),
             // It could not be written, which is not the agent taking it back.
-            Some(Err(err)) => Err(void(local_trouble(&err))),
+            Some(Err(err)) => Err(trouble(err)),
             // Waiting to write it may have taken the time that was left.
-            _ if asked.received.is_expired() => Err((EXPIRED, ProposalAnswer::Expired)),
+            _ if asked.received.is_expired() => Err(expired()),
             Some(Ok(false)) | None => Err(void(GONE)),
         }
     }
@@ -523,33 +601,69 @@ impl<E: Fn(DeskEvent)> Desk<E> {
                 .reduce(u64::saturating_add),
             _ => None,
         };
-        let ending = Ending {
-            entry: running.entry,
+        let ending = Unwritten {
+            line: Line::Open(running.entry),
             outcome: answer.outcome(),
             rows,
             elapsed: millis(running.since),
         };
-        // The user first: the rest may have to wait for another program.
         let id = running.id;
         (self.emit)(DeskEvent::Ended { id, end });
         self.unwritten.push(ending);
-        let written = self.write_endings();
-        self.report(written);
         self.tell(id, answer);
     }
 
-    /// In order. What cannot be written now is tried again at the next look.
-    fn write_endings(&mut self) -> Result<(), StorageError> {
-        while let Some(ending) = self.unwritten.first() {
-            let Ending {
-                entry,
-                outcome,
-                rows,
-                elapsed,
-            } = *ending;
+    /// Everything that is pending. What cannot be written now is tried again at the next look, so
+    /// that a busy database takes three instants and not one for each thing.
+    fn write_down(&mut self) -> Result<(), StorageError> {
+        let lowered = self.lower();
+        let written = self.write_lines();
+        let answered = self.write_answers();
+        lowered.and(written).and(answered)
+    }
+
+    fn write_lines(&mut self) -> Result<(), StorageError> {
+        while let Some(next) = self.unwritten.first_mut() {
+            let entry = match &next.line {
+                Line::Open(entry) => *entry,
+                Line::New(call) => self.store.begin_agent_call(call)?,
+            };
+            next.line = Line::Open(entry);
             self.store
-                .finish_agent_call(entry, outcome, rows, elapsed)?;
+                .finish_agent_call(entry, next.outcome, next.rows, next.elapsed)?;
             self.unwritten.remove(0);
+        }
+        Ok(())
+    }
+
+    fn write_answers(&mut self) -> Result<(), StorageError> {
+        let Some(approver) = &mut self.approver else {
+            // Another window has the job, and has closed what was left.
+            self.untold.clear();
+            return Ok(());
+        };
+        while let Some((id, answer)) = self.untold.first() {
+            approver.settle(*id, answer)?;
+            self.untold.remove(0);
+        }
+        Ok(())
+    }
+
+    fn lower(&mut self) -> Result<(), StorageError> {
+        while let Some((connection, since)) = self.lowering.first() {
+            // Only downwards: another window may have left less than reading.
+            let lowered = self
+                .store
+                .lower_agent_access(*connection, AgentAccess::Read);
+            if let Err(err) = lowered {
+                if err.is_busy() && since.elapsed() < PATIENCE {
+                    return Err(err);
+                }
+                (self.emit)(DeskEvent::Failed(format!(
+                    "No se pudo quitar la escritura a los agentes. Quítala en «Agentes de IA». {err}"
+                )));
+            }
+            self.lowering.remove(0);
         }
         Ok(())
     }
@@ -580,12 +694,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         self.limits
             .reject(connection, asked.fingerprint, Instant::now());
         if withdraw_permission {
-            // Only downwards: another window may have left less than reading.
-            if let Err(err) = self.store.lower_agent_access(connection, AgentAccess::Read) {
-                (self.emit)(DeskEvent::Failed(format!(
-                    "No se pudo quitar la escritura a los agentes. Quítala en «Agentes de IA». {err}"
-                )));
-            }
+            self.lowering.push((connection, Instant::now()));
         }
     }
 
@@ -615,26 +724,16 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     }
 
     fn tell(&mut self, id: Uuid, answer: ProposalAnswer) {
-        let Some(approver) = &mut self.approver else {
-            return;
-        };
-        if approver.settle(id, &answer).is_err() {
-            self.untold.push((id, answer));
-        }
+        self.untold.push((id, answer));
     }
 
     fn note(&mut self, call: &AgentCall, outcome: AgentOutcome, since: Instant) {
-        let entry = self.store.begin_agent_call(call);
-        let noted = entry.and_then(|entry| {
-            self.unwritten.push(Ending {
-                entry,
-                outcome,
-                rows: None,
-                elapsed: millis(since),
-            });
-            self.write_endings()
+        self.unwritten.push(Unwritten {
+            line: Line::New(call.clone()),
+            outcome,
+            rows: None,
+            elapsed: millis(since),
         });
-        self.report(noted);
     }
 
     fn close(mut self, messages: &Receiver<Message>) {
@@ -654,6 +753,9 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         for asked in std::mem::take(&mut self.waiting) {
             self.close_unasked(&asked, &ProposalAnswer::Void);
         }
+        // There will be no other look.
+        self.set_patience(PATIENCE);
+        let _ = self.write_down();
     }
 }
 

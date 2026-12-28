@@ -123,7 +123,10 @@ fn the_user_and_the_application_can_say_no() {
     let reason = "hay demasiadas".to_string();
     for no in [
         ProposalAnswer::Rejected,
-        ProposalAnswer::NotAllowed { reason },
+        ProposalAnswer::NotAllowed {
+            reason: reason.clone(),
+        },
+        ProposalAnswer::NotStarted { reason },
         ProposalAnswer::Void,
     ] {
         let mut sent = desk.send();
