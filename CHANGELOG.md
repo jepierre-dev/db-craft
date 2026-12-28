@@ -23,7 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On Linux, a message with a field that the app does not know could cut it off from the accessibility service, so a screen reader stopped reading it (RUSTSEC-2026-0724). Another program of the same session would have to send it. It gave no access to your data. The parts that read XML with known flaws (RUSTSEC-2026-0194 and 0195) are gone too: they were only used while compiling. All earlier versions are affected.
 
 ### Changed
-- The interface is drawn with egui 0.38, instead of 0.31. Letters are sharper. Everything else is meant to look and work as before: signs such as `!=` and `->` are still shown letter by letter, and nothing fades at the edges of a list.
+- The interface is drawn with egui 0.38, instead of 0.31. Letters are sharper, and a little thinner in the light theme. Writing in long scripts is faster. The program takes 2.8 MB more, almost all of it to draw letters. Everything else is meant to look and work as before: signs such as `!=` and `->` are still shown letter by letter, and nothing fades at the edges of a list.
 - On Windows, the window has a shadow, which tells it apart from what is behind.
 - Dragging the inside of a list with the mouse no longer moves it, only on touch screens. The wheel, the scroll bars and the keyboard work as before.
 
