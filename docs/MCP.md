@@ -152,9 +152,9 @@ A veces se cuentan de más. En SQLite, una fila de una tabla de texto completo o
 sus tablas internas. En PostgreSQL, mover una fila a otra partición cuenta dos.
 
 **Antes de preguntar**, DB Craft mira la estructura y nombra las otras tablas que perderían filas o cambiarían
-por sus claves foráneas. No prevé lo que hagan los triggers. En SQLite sigue `ON DELETE`, y no nombra las
-tablas vacías. En PostgreSQL sigue `ON DELETE` y `ON UPDATE`, sin mirar si tienen filas; para eso se conecta y
-solo lee, y con un túnel SSH solo usa uno que ya esté abierto.
+por sus claves foráneas, con `ON DELETE` y con `ON UPDATE`. No prevé lo que hagan los triggers. En SQLite no
+nombra las tablas vacías. En PostgreSQL las nombra sin mirar si tienen filas; para eso se conecta y solo lee,
+y con un túnel SSH solo usa uno que ya esté abierto.
 
 La pregunta aparece cuando termina de mirar, así que puede tardar unos segundos, y más si hay varias
 propuestas, porque las mira de una en una. Mientras tanto puedes responder a las demás y detener lo que se

@@ -91,6 +91,12 @@ pub(crate) fn replaceable(conn: &mut Connection, sql: &str) -> Result<Vec<Replac
     Ok(out)
 }
 
+/// The tables where a statement inserts or changes rows, also through foreign keys.
+pub(crate) fn written_in(conn: &mut Connection, sql: &str) -> Result<Vec<String>, Error> {
+    let tables = writes(conn, sql)?.tables.into_iter();
+    Ok(tables.map(|(_, table, _)| table).collect())
+}
+
 /// Prepares it, without running it, to hear where it writes.
 fn writes(conn: &mut Connection, sql: &str) -> Result<Writes, Error> {
     let writes = Arc::new(Mutex::new(Writes::default()));

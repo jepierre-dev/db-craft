@@ -53,8 +53,7 @@ impl AppStore {
         self.deliver_proposal_of(now_ms(), server, content)
     }
 
-    /// As if it had been sent at another time. Whoever opens it does not believe that it lasts
-    /// longer than any other.
+    /// As if it had been sent at that time. For tests: it can only be older, never live longer.
     #[doc(hidden)]
     pub fn deliver_proposal_of(
         &self,
