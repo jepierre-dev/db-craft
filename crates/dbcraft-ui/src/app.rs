@@ -72,6 +72,8 @@ mod window;
 #[cfg(test)]
 mod write_accents_tests;
 #[cfg(test)]
+mod write_cut_tests;
+#[cfg(test)]
 mod write_dialog_tests;
 #[cfg(test)]
 mod write_reading_tests;

@@ -194,6 +194,8 @@ Se marcan en rojo, con su código, en el SQL, en el nombre de la conexión y en 
 
 - Lo que no se ve: caracteres de control, de dirección del texto y de ancho cero, y los espacios que no
   son el normal.
+- En los nombres entre comillas y en los textos de una sola línea del SQL, cada tabulador, cada salto de
+  línea y cada espacio que va detrás de otro. Con uno más o uno menos serían otro nombre u otro valor.
 - Lo que la fuente no puede dibujar.
 - Los acentos y otros signos escritos aparte de su letra, como hace macOS en los nombres de archivo. A veces
   no se dibujan, y no se notaría. Se ven como códigos en todas partes. Las letras de un solo carácter, como
@@ -207,7 +209,19 @@ Se marcan en rojo, con su código, en el SQL, en el nombre de la conexión y en 
 
 No se marcan una palabra escrita entera con letras parecidas de otro alfabeto dentro de un texto, `ı` y
 similares dentro de un texto, ni las parecidas de alfabetos que no sean el griego o el cirílico. Tampoco
-lo que se confunde sin ser raro: `l` y `1`, `O` y `0`, o un espacio al final de un nombre entre comillas.
+lo que se confunde sin ser raro: `l` y `1`, `O` y `0`. En un texto de varias líneas, los espacios y los
+tabuladores se ven tal como están, sin marca.
+
+### El signo `¬` a la derecha del SQL
+
+Una línea larga del SQL ocupa varias filas, y un espacio al final de una fila no se ve. Por eso, cuando la
+línea sigue en la fila de abajo y **no** hay ningún espacio donde se corta, sale `¬` en un recuadro ámbar en
+el margen derecho. Si la línea sigue abajo y no hay signo, ahí hay un espacio. Así se distinguen
+`'ana@ejemplo.com,eva@ejemplo.com'` y `'ana@ejemplo.com, eva@ejemplo.com'` aunque se corten en la coma.
+
+El signo no es parte del SQL: ni se ejecuta ni sale con «Copiar SQL». Cuando hay alguno, una frase encima del
+SQL dice lo que significa, y también tiene que haber estado en pantalla para poder aprobar. El signo solo
+sale en el SQL, no en los nombres, el motivo ni los avisos.
 
 ### De qué protege la aprobación
 

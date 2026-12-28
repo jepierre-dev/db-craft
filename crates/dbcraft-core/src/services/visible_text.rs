@@ -194,28 +194,8 @@ impl Blanks {
         let Some((_, Some(inside))) = &self.last else {
             return false;
         };
-        let is_at_an_end = at == inside.start || at + 1 == inside.end;
-        inside.contains(&at)
-            && (c != ' '
-                || is_at_an_end
-                || sql[..at].ends_with(is_blank)
-                || is_in_a_long_piece(sql, at))
+        inside.contains(&at) && (c != ' ' || sql[..at].ends_with(is_blank))
     }
-}
-
-/// Whether the row could be cut behind the sign before this space, with the space and without it:
-/// it needs a sign, and that both sides together do not fit in a row.
-fn is_in_a_long_piece(sql: &str, at: usize) -> bool {
-    /// Fewer than the narrowest row of the dialog has in the smallest window with a zoom of 1.5.
-    const ROW: usize = 60;
-    let (before, after) = (&sql[..at], &sql[at + 1..]);
-    if !before.ends_with(|c: char| c.is_ascii_punctuation()) {
-        return false;
-    }
-    let before = before.chars().rev().take(ROW);
-    let before = before.take_while(|c| !is_blank(*c)).count();
-    let after = after.chars().take(ROW);
-    before + after.take_while(|c| !is_blank(*c)).count() >= ROW
 }
 
 /// What a name or a string has between its quotes, whichever they are.

@@ -130,6 +130,8 @@ pub struct CodeRow {
 pub struct CodeRows {
     pub rows: Vec<CodeRow>,
     pub height: f32,
+    /// Whether any of them joins the next one.
+    pub has_joins: bool,
     /// There is no way to show all of it, so there are no rows and it cannot be approved.
     pub is_broken: bool,
 }
@@ -161,6 +163,14 @@ impl CodeRows {
             at = row.text.end;
         }
         at == text.len() && !self.rows.is_empty()
+    }
+
+    /// Whether the line goes on in the next row and there is no blank where it is cut. A blank there
+    /// is not seen, so this has to be said.
+    pub fn joins_next(&self, i: usize, text: &str) -> bool {
+        let goes_on = self.rows.get(i + 1).is_some_and(|next| !next.starts_line);
+        let row = text.get(self.rows[i].text.clone());
+        goes_on && row.is_some_and(|row| !row.ends_with([' ', '\t']))
     }
 
     /// The ones that touch that strip.
