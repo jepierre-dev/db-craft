@@ -21,6 +21,8 @@ enum PaletteAction {
     SampleDiagram,
     ToggleTheme,
     Updates,
+    About,
+    Support,
 }
 
 struct Entry {
@@ -147,6 +149,8 @@ pub fn render_command_palette(app: &mut DbCraftApp, ctx: &egui::Context) {
         Some(PaletteAction::SampleDiagram) => app.request_diagram(ctx, None),
         Some(PaletteAction::ToggleTheme) => app.toggle_theme(ctx),
         Some(PaletteAction::Updates) => app.open_updates(),
+        Some(PaletteAction::About) => app.open_about(),
+        Some(PaletteAction::Support) => app.open_support(),
         None => {}
     }
 }
@@ -235,6 +239,8 @@ fn matching_entries(app: &DbCraftApp, p: &Palette) -> Vec<Entry> {
             true,
         ),
         ("Buscar actualizaciones", "", PaletteAction::Updates, true),
+        ("Acerca de DB Craft", "", PaletteAction::About, true),
+        ("Apoyar el proyecto", "", PaletteAction::Support, true),
     ]
     .into_iter()
     .filter(|(title, _, _, available)| *available && matches(title))

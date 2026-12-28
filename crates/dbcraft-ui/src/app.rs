@@ -1,3 +1,6 @@
+mod about;
+#[cfg(test)]
+mod about_tests;
 mod agents;
 #[cfg(test)]
 mod agents_tests;
@@ -84,6 +87,7 @@ use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
 use crate::runtime::vault::Vault;
 use crate::runtime::vault_chain::Chain;
 use crate::runtime::{BackendWorker, Epoch};
+use crate::state::about::{AboutState, Browser};
 use crate::state::agents::AgentsState;
 use crate::state::updates::UpdatesState;
 use crate::state::{
@@ -171,6 +175,10 @@ pub struct DbCraftApp {
     // New versions of the app: the dialog, and what works behind it
     pub(crate) updates: UpdatesState,
     updating: Option<Updates>,
+
+    // «Acerca de DB Craft», and how its links are opened
+    pub(crate) about: AboutState,
+    browser: Browser,
 
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
@@ -344,6 +352,9 @@ impl DbCraftApp {
             updates,
             // Only `main` looks for new versions.
             updating: None,
+            about: AboutState::default(),
+            // Only `main` opens the browser, so that no test can do it.
+            browser: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
             conn_form: ConnectionForm::default(),
             confirmation: None,
             answered: 0,
@@ -414,6 +425,7 @@ impl DbCraftApp {
             || self.ssh_prompt.is_some()
             || self.agents.detail.is_some()
             || self.updates.open
+            || self.about.open
             || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
@@ -482,6 +494,7 @@ impl eframe::App for DbCraftApp {
             views::diagram::render_refresh_dialog(self, ctx);
             views::discard_dialog::render_discard_dialog(self, ctx);
             views::updates::render_updates_dialog(self, ctx);
+            views::about::render_about_dialog(self, ctx);
         }
         if self.confirmation.is_none() {
             views::ssh_dialog::render_ssh_dialog(self, ctx);

@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - "Buscar actualizaciones", in `Ctrl+K` and at the bottom of the left bar. When there is a new version, it shows what it brings and opens its download page.
 - The app also looks for a new version once a day. It says so before the first time, and it can be turned off. It only asks GitHub for the list of releases, so GitHub sees your IP address.
 - `dbcraft --version`.
+- "Acerca de DB Craft", in `Ctrl+K` and by clicking the name of the app in the title bar: version, licenses, and links to the repository and to report a problem. It also has an optional link to support the project. It unlocks nothing, the app never reminds you of it, and it only opens your browser when you press it.
 
 ## [0.3.2] - 2026-12-24
 

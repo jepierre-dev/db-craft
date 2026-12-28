@@ -83,6 +83,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             let app = DbCraftApp::new(cc, registry, store, pool);
             let app = app.with_updates(updater);
+            let app = app.with_browser(Arc::new(webbrowser::open));
             Ok(Box::new(app.with_agent_apps(std::sync::Arc::new(|| {
                 AgentApps {
                     paths: ClientPaths::from_system(),

@@ -1,3 +1,4 @@
+pub mod about;
 pub mod agents;
 pub mod cell_inspector;
 pub mod command_palette;

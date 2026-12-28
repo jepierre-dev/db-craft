@@ -94,10 +94,10 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 ### UI (`crates/dbcraft-ui/src/`)
 - `main.rs` — *Composition root* (registra drivers en `DriverRegistry` y arranca `eframe`).
 - `app.rs` — Coordinador delgado (`eframe::App`) que procesa eventos y delega el render a `views/`.
-- `app/` — Acciones del coordinador por tema (`completion.rs`, `connections.rs`, `consoles.rs`, `diagrams.rs`, `events.rs`, `files.rs`, `parameters.rs`, `queries.rs`, `results.rs`, `ssh.rs`, `tabs.rs`, `shortcuts.rs`, `updates.rs`, `window.rs`).
-- `state/` — Estado puro de UI (`tab.rs`, `connection_form.rs`, `completion.rs`, `schema_watch.rs`, etc.).
+- `app/` — Acciones del coordinador por tema (`about.rs`, `completion.rs`, `connections.rs`, `consoles.rs`, `diagrams.rs`, `events.rs`, `files.rs`, `parameters.rs`, `queries.rs`, `results.rs`, `ssh.rs`, `tabs.rs`, `shortcuts.rs`, `updates.rs`, `window.rs`).
+- `state/` — Estado puro de UI (`about.rs`, `tab.rs`, `connection_form.rs`, `completion.rs`, `schema_watch.rs`, etc.).
 - `runtime/` — Puente asíncrono (`commands.rs`, `completion.rs`, `consoles.rs`, `events.rs`, `host_keys.rs`, `results.rs`, `sessions.rs`, `sql_files.rs`, `updates.rs`, `worker.rs`).
-- `views/` — Componentes visuales enfocados (`toolbar.rs`, `explorer/`, `workspace.rs`, `console_toolbar.rs`, `sql_editor.rs`, `results.rs`, `results_grid.rs`, `cell_inspector.rs`, `history.rs`, `messages.rs`, `ssh_dialog.rs`, `updates.rs`, `connection_modal/`, etc.).
+- `views/` — Componentes visuales enfocados (`about.rs`, `toolbar.rs`, `explorer/`, `workspace.rs`, `console_toolbar.rs`, `sql_editor.rs`, `results.rs`, `results_grid.rs`, `cell_inspector.rs`, `history.rs`, `messages.rs`, `ssh_dialog.rs`, `updates.rs`, `connection_modal/`, etc.).
 
 ## 4. Convenciones de Código y Pruebas
 
