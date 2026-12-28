@@ -1,4 +1,5 @@
 mod brand;
+pub mod exact_text;
 pub mod fonts;
 pub mod icons;
 mod named;

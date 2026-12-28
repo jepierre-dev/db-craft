@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::app::DbCraftApp;
 use crate::state::DiagramView;
-use crate::theme::{self, icons, Icon, Palette};
+use crate::theme::{self, exact_text, icons, Icon, Palette};
 
 enum ExplorerAction {
     Connect(ConnectionConfig),
@@ -158,6 +158,7 @@ fn filter_box(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                     }
                     let input = ui.add(
                         TextEdit::singleline(&mut app.explorer_filter)
+                            .layouter(&mut exact_text::line())
                             // Fixed: the button that appears before it would shift an automatic id
                             // and take the focus after the first letter.
                             .id(egui::Id::unique("explorer_filter"))

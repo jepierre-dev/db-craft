@@ -4,7 +4,7 @@ use egui::{FontId, Key, RichText, ScrollArea, TextEdit};
 use super::activity::{detail, outcome_color, title};
 use super::wrapped;
 use crate::app::DbCraftApp;
-use crate::theme::{self, sql_highlight};
+use crate::theme::{self, exact_text, sql_highlight};
 use crate::views::count;
 
 /// One call of an agent with its whole statement, to read it and copy it.
@@ -40,7 +40,7 @@ pub fn render_call_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                                             wrap: f32| {
                             let font = FontId::monospace(12.5);
                             let job = sql_highlight::highlight_sql(text.as_str(), font, &p, wrap);
-                            ui.fonts_mut(|f| f.layout_job(job))
+                            exact_text::layout(ui, job)
                         };
                         ui.add(
                             TextEdit::multiline(&mut sql.as_str())

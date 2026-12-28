@@ -3,7 +3,7 @@ use egui::{FontId, Id, Key, Margin, Modifiers, RichText, TextEdit, Ui};
 
 use super::{input, Request};
 use crate::state::DiagramState;
-use crate::theme::{self, icons, Icon, Palette};
+use crate::theme::{self, exact_text, icons, Icon, Palette};
 use crate::views::count;
 
 const MAX_RESULTS: usize = 8;
@@ -118,6 +118,7 @@ fn search(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, canvas: Point) {
     let field = ui.add_enabled(
         diagram.scene.is_some(),
         TextEdit::singleline(&mut diagram.search)
+            .layouter(&mut exact_text::line())
             .id(id)
             .hint_text(theme::placeholder("Buscar tabla (Ctrl+F)", p))
             .margin(Margin::symmetric(7, 4))

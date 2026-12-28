@@ -2,7 +2,7 @@ use egui::{Align, Layout, Rect, RichText, TextEdit, Ui, UiBuilder};
 
 use super::Request;
 use crate::state::{DiagramState, DiagramView, MANY_TABLES};
-use crate::theme::{self, Icon, Palette};
+use crate::theme::{self, exact_text, Icon, Palette};
 use crate::views::count;
 
 const WIDTH: f32 = 420.0;
@@ -88,6 +88,7 @@ fn offer_a_part(
 
     ui.add(
         TextEdit::singleline(&mut diagram.search)
+            .layouter(&mut exact_text::line())
             .id(egui::Id::unique("diagram_large_search"))
             .hint_text(theme::placeholder("Buscar tabla", p))
             .margin(egui::Margin::symmetric(7, 4))

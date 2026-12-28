@@ -2,14 +2,16 @@ use chrono::{DateTime, Local, Utc};
 use egui::{CornerRadius, FontId, Pos2, RichText, Sense, TextEdit, Vec2};
 
 use crate::app::DbCraftApp;
-use crate::theme;
+use crate::theme::{self, exact_text};
 
 const ROW_HEIGHT: f32 = 44.0;
 
 pub fn render_history_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
     let p = app.palette();
     ui.horizontal(|ui| {
+        let mut exact = exact_text::line();
         let search = TextEdit::singleline(&mut app.history_filter)
+            .layouter(&mut exact)
             .hint_text(theme::placeholder("Buscar en el historial...", &p))
             .margin(theme::FIELD_MARGIN)
             .desired_width(288.0);

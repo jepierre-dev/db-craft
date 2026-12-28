@@ -5,7 +5,7 @@ use super::ssh_fields::focus_if_wrong;
 use super::FIELD_WIDTH;
 use crate::app::DbCraftApp;
 use crate::state::{ConnectionForm, FormField, SshFix};
-use crate::theme::{self, Palette};
+use crate::theme::{self, exact_text, Palette};
 
 const GROUP_PRESETS: [&str; 4] = ["Local", "Desarrollo", "Staging", "Producción"];
 const COLOR_SWATCHES: [(&str, Option<&str>); 5] = [
@@ -113,6 +113,7 @@ pub(super) fn text_field(
 ) -> egui::Response {
     ui.add(
         TextEdit::singleline(value)
+            .layouter(&mut exact_text::line())
             .desired_width(FIELD_WIDTH + 8.0)
             .margin(theme::FIELD_MARGIN)
             .hint_text(theme::placeholder(hint, p)),
@@ -182,6 +183,7 @@ fn file_field(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette, extensi
         ui.horizontal(|ui| {
             ui.add(
                 TextEdit::singleline(&mut form.database)
+                    .layouter(&mut exact_text::line())
                     .desired_width(FIELD_WIDTH - 74.0)
                     .margin(theme::FIELD_MARGIN),
             );
@@ -248,6 +250,7 @@ fn network_fields(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
         };
         ui.add(
             TextEdit::singleline(&mut form.password)
+                .layouter(&mut exact_text::password(!form.show_password))
                 .password(!form.show_password)
                 .hint_text(theme::placeholder(hint, p))
                 .desired_width(FIELD_WIDTH - 74.0)

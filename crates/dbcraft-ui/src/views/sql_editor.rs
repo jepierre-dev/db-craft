@@ -9,7 +9,7 @@ use crate::app::DbCraftApp;
 use crate::state::completion::Typed;
 use crate::state::text_edit::{byte_offset, char_range, line_and_column};
 use crate::state::{CompletedField, RunScope};
-use crate::theme::{self, sql_highlight, Palette};
+use crate::theme::{self, exact_text, sql_highlight, Palette};
 use crate::views::completion_field::{self, Written};
 use crate::views::editor_input::{self, EditorAction};
 use crate::views::find_bar;
@@ -79,7 +79,7 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                                 } else {
                                     sql_highlight::highlight_sql(text.as_str(), font, p, wrap_width)
                                 };
-                                ui.fonts_mut(|f| f.layout_job(job))
+                                exact_text::layout(ui, job)
                             };
                         let width = ui.available_width();
                         let output = TextEdit::multiline(&mut tab.sql)
@@ -105,6 +105,7 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                                 ..byte_offset(&tab.sql, to.index.0);
                             tab.cursor = byte_offset(&tab.sql, range.primary.index.0);
                         }
+                        tab.cursor_is_sure = exact_text::is_exact(&output.galley);
                         (tab.cursor_line, tab.cursor_col) = line_and_column(&tab.sql, tab.cursor);
 
                         if completes {
@@ -151,7 +152,7 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                             &output.galley,
                             output.galley_pos,
                             tab.cursor_line,
-                            (!large)
+                            (!large && tab.cursor_is_sure)
                                 .then(|| tab.current_statement(engine))
                                 .flatten()
                                 .filter(|r| r.len() < tab.sql.trim().len())

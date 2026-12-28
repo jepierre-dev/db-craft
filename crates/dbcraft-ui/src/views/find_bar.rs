@@ -4,7 +4,7 @@ use egui::{Color32, Galley, Key, Margin, Modifiers, Pos2, Rect, RichText, TextEd
 
 use crate::app::DbCraftApp;
 use crate::state::find::Match;
-use crate::theme::{self, Icon, Palette};
+use crate::theme::{self, exact_text, Icon, Palette};
 
 pub const ROW_HEIGHT: f32 = 32.0;
 const FIELD_WIDTH: f32 = 220.0;
@@ -58,7 +58,9 @@ pub fn render_find_bar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
     app.find.refresh(id, revision, &tab.sql);
 
     row(ui, p, |ui| {
+        let mut exact = exact_text::line();
         let query = TextEdit::singleline(&mut app.find.query)
+            .layouter(&mut exact)
             .id(query_id())
             .hint_text(theme::placeholder("Buscar", p))
             .margin(theme::FIELD_MARGIN)
@@ -104,6 +106,7 @@ pub fn render_find_bar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         row(ui, p, |ui| {
             ui.add(
                 TextEdit::singleline(&mut app.find.replacement)
+                    .layouter(&mut exact_text::line())
                     .id(replacement_id())
                     .hint_text(theme::placeholder("Reemplazar por", p))
                     .margin(theme::FIELD_MARGIN)
