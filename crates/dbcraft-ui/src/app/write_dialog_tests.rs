@@ -586,6 +586,27 @@ fn what_cannot_be_undone_is_said_in_postgres() {
     }
 }
 
+/// The longest words of a change that did not run, in a small window.
+#[test]
+fn why_it_did_not_start_is_seen_whole() {
+    let why = "No se cambió nada: la base de datos local de DB Craft está ocupada por otro \
+               programa. Esta propuesta ya no vale: el agente tiene que volver a proponer el \
+               cambio.";
+    let mut h = finished(Sample::default(), WriteEnd::NotRun(why.into()));
+    h.screen = vec2(640.0, 480.0);
+    for _ in 0..4 {
+        h.frame(Vec::new(), NONE);
+    }
+    let output = h.frame(Vec::new(), NONE);
+    let is_whole = output.shapes.iter().any(|clipped| match &clipped.shape {
+        Shape::Text(t) if t.galley.text() == why => {
+            t.galley.rows.len() > 1 && clipped.clip_rect.contains_rect(t.visual_bounding_rect())
+        }
+        _ => false,
+    });
+    assert!(is_whole);
+}
+
 #[test]
 fn the_panel_says_how_many_are_waiting() {
     let mut h = Harness::in_memory();
