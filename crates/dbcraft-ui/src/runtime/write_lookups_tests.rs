@@ -131,13 +131,16 @@ fn nothing_is_shown_before_looking_nor_after_being_withdrawn() {
     assert!(events.recv_timeout(POLL).is_err(), "it was not looked at");
     gone.withdraw(&scene.store).unwrap();
     scene.assert_recorded(&[AgentOutcome::Void]);
-    // As if it had ended at the same time.
+
+    // The next one does not take a result that comes late, and in the end nobody knows, which is
+    // said.
+    let sent = far.propose("DELETE FROM dos");
+    until("the next one", || {
+        (far.connections.load(Ordering::Relaxed) == 2).then_some(())
+    });
     let desk = scene.desk.as_ref().unwrap();
     let late = Message::Looked(gone.id(), Foresight::default());
     desk.tx.send(late).unwrap();
-
-    // The next one does not take its result, and in the end nobody knows, which is said.
-    let sent = far.propose("DELETE FROM dos");
     let proposal = scene.received();
     assert_eq!(proposal.id(), sent.id());
     assert_eq!(*proposal.foresight(), INCOMPLETE);
