@@ -33,7 +33,7 @@ pub fn render(
         egui::pos2(rect.center().x + width * 0.5, rect.bottom()),
     );
     let layout = Layout::top_down(Align::Center);
-    ui.allocate_new_ui(UiBuilder::new().max_rect(area).layout(layout), |ui| {
+    ui.scope_builder(UiBuilder::new().max_rect(area).layout(layout), |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         let muted = |text: &str| RichText::new(text).color(p.text_muted).size(13.0);
         if diagram.reading.is_some() {
@@ -88,7 +88,7 @@ fn offer_a_part(
 
     ui.add(
         TextEdit::singleline(&mut diagram.search)
-            .id(egui::Id::new("diagram_large_search"))
+            .id(egui::Id::unique("diagram_large_search"))
             .hint_text(theme::placeholder("Buscar tabla", p))
             .margin(egui::Margin::symmetric(7, 4))
             .desired_width(f32::INFINITY),

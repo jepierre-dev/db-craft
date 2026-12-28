@@ -95,8 +95,9 @@ fn filter_bar(filter: &mut AccessFilter, ui: &mut egui::Ui, p: &Palette) {
             ui.add(
                 egui::TextEdit::singleline(&mut filter.text)
                     // Fixed: the button that appears before it would shift an automatic id.
-                    .id(egui::Id::new("agents_filter"))
+                    .id(egui::Id::unique("agents_filter"))
                     .hint_text(theme::placeholder("Filtrar conexiones...", p))
+                    .margin(theme::FIELD_MARGIN)
                     .desired_width(f32::INFINITY),
             );
         });
@@ -153,7 +154,7 @@ fn connection_row(
                 }
                 let response = ui.selectable_label(selected, label);
                 response.widget_info(|| {
-                    let kind = egui::WidgetType::RadioButton;
+                    let kind = egui::Role::RadioButton;
                     egui::WidgetInfo::selected(kind, true, selected, &name)
                 });
                 let help = refusal.map_or(access_help(level), write_refusal_help);

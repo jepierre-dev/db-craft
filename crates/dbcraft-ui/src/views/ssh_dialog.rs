@@ -24,7 +24,7 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let settled = now - *prompt.shown_at.get_or_insert(now) >= SETTLE_SECONDS;
     let mut choice = None;
 
-    let modal = egui::Modal::new(egui::Id::new("ssh_dialog"))
+    let modal = egui::Modal::new(egui::Id::unique("ssh_dialog"))
         .frame(theme::modal_frame(&p, mode))
         .show(ctx, |ui| {
             ui.set_width(480.0);
@@ -168,6 +168,7 @@ fn passphrase(
     let field = ui.add(
         TextEdit::singleline(text)
             .password(true)
+            .margin(theme::FIELD_MARGIN)
             .desired_width(f32::INFINITY),
     );
     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

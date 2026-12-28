@@ -53,12 +53,13 @@ fn step(ui: &mut Ui, p: &Palette, number: usize, step: &MigrationStep) {
                 });
             });
             let font = FontId::monospace(12.0);
-            let mut layouter = |ui: &Ui, text: &str, wrap: f32| {
-                let job = sql_highlight::highlight_sql(text, font.clone(), p, wrap);
-                ui.fonts(|f| f.layout_job(job))
+            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                let job = sql_highlight::highlight_sql(text.as_str(), font.clone(), p, wrap);
+                ui.fonts_mut(|f| f.layout_job(job))
             };
             ui.add(
                 TextEdit::multiline(&mut step.sql.as_str())
+                    .margin(theme::TEXT_MARGIN)
                     .desired_width(ui.available_width())
                     .desired_rows(1)
                     .layouter(&mut layouter),

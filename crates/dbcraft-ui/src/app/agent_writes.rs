@@ -1,3 +1,5 @@
+use egui::{UserAttentionType, ViewportCommand};
+
 use crate::app::DbCraftApp;
 use crate::runtime::write_desk::{DeskEvent, WriteDesk};
 use crate::state::write_review::Stage;
@@ -30,6 +32,16 @@ impl DbCraftApp {
                 DeskEvent::Ended { id, end } => self.agent_writes.finish(id, end),
                 DeskEvent::Failed(err) => self.write_desk_failed(&err),
             }
+        }
+    }
+
+    /// With the window minimized nothing is drawn, and that is when it matters most.
+    pub(super) fn call_for_attention(&mut self, ctx: &egui::Context) {
+        self.agent_writes.forget_expired();
+        // `focused` is the one of the last frame drawn.
+        if self.agent_writes.take_call_for_attention() && !ctx.input(|i| i.raw.focused) {
+            let command = ViewportCommand::RequestUserAttention(UserAttentionType::Informational);
+            ctx.send_viewport_cmd(command);
         }
     }
 

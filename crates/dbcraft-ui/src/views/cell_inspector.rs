@@ -6,7 +6,7 @@ use crate::theme::{self, Icon, Palette};
 use crate::views::results_grid::copyable;
 
 pub fn editor_id() -> egui::Id {
-    egui::Id::new("cell_inspector_editor")
+    egui::Id::unique("cell_inspector_editor")
 }
 
 /// Space to leave under the grid for the inspector.
@@ -122,6 +122,7 @@ pub fn render_cell_inspector(
                             TextEdit::multiline(&mut tab.edit_buffer)
                                 .id(editor_id)
                                 .font(font)
+                                .margin(theme::TEXT_MARGIN)
                                 .desired_width(ui.available_width()),
                         );
                     } else if (editable && tab.edit_is_null) || value.is_null() {
@@ -136,7 +137,7 @@ pub fn render_cell_inspector(
                         ui.add(
                             TextEdit::multiline(&mut text.as_str())
                                 .font(font)
-                                .frame(false)
+                                .frame(theme::bare_text())
                                 .desired_width(ui.available_width()),
                         );
                     }

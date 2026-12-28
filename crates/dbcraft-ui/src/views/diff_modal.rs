@@ -36,7 +36,7 @@ pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
     );
 
     let (mut close, mut apply, mut discard) = (false, false, false);
-    let modal = egui::Modal::new(egui::Id::new("diff_modal"))
+    let modal = egui::Modal::new(egui::Id::unique("diff_modal"))
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
             ui.set_width(640.0);
@@ -74,14 +74,16 @@ pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
             let font = FontId::monospace(12.5);
             egui::ScrollArea::vertical()
                 .id_salt("diff_sql_scroll")
-                .max_height((ctx.screen_rect().height() - 260.0).clamp(120.0, 320.0))
+                .max_height((ctx.content_rect().height() - 260.0).clamp(120.0, 320.0))
                 .show(ui, |ui| {
-                    let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
-                        let job = sql_highlight::highlight_sql(text, font.clone(), &p, wrap);
-                        ui.fonts(|f| f.layout_job(job))
+                    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                        let job =
+                            sql_highlight::highlight_sql(text.as_str(), font.clone(), &p, wrap);
+                        ui.fonts_mut(|f| f.layout_job(job))
                     };
                     ui.add(
                         TextEdit::multiline(&mut sql.as_str())
+                            .margin(theme::TEXT_MARGIN)
                             .desired_width(ui.available_width())
                             .layouter(&mut layouter),
                     );

@@ -148,7 +148,7 @@ fn values(
     let mut text = own.map_or_else(|| current.clone(), |d| d.text.clone());
     let response = ui.add(
         TextEdit::multiline(&mut text)
-            .id(egui::Id::new(("design_field", &field)))
+            .id(egui::Id::unique(("design_field", &field)))
             .margin(Margin::symmetric(5, 3))
             .desired_rows(enum_type.values.len().clamp(3, 10))
             .desired_width(f32::INFINITY),

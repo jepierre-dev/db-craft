@@ -9,11 +9,11 @@ use crate::views::{
 };
 
 /// Central area: consoles on top, results and tool panels below.
-pub fn render_workspace_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
+pub fn render_workspace_panel(app: &mut DbCraftApp, root: &mut egui::Ui) {
     let p = app.palette();
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(p.bg_canvas))
-        .show(ctx, |ui| {
+        .show(root, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
 
             console_tabs(app, ui, &p);

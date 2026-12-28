@@ -270,8 +270,8 @@ fn making_room_for_a_table_that_grows_is_told_and_does_not_change_what_the_user_
         assert!(warning.contains(&database().keys[1].name), "{warning}");
 
         // Not even by drawing it.
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        crate::test_frames::draw(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let p = crate::theme::Palette::dark();
                 crate::views::diagram::render_diagram_view(&mut app, ui, &p);
             });

@@ -9,6 +9,8 @@ mod full_speed;
 mod live_names_tests;
 mod runtime;
 mod state;
+#[cfg(test)]
+mod test_frames;
 mod theme;
 mod views;
 

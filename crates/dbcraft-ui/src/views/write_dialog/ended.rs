@@ -83,7 +83,7 @@ pub fn ended(
 }
 
 fn connection(ui: &mut Ui, p: &Palette, change: &ChangeSummary) {
-    let name = ui.fonts(|f| shown_line(&change.connection, |c| f.has_glyph(&font(), c)));
+    let name = ui.fonts_mut(|f| shown_line(&change.connection, |c| f.has_glyph(&font(), c)));
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Conexión").color(p.text_secondary));
         wrapped(ui, p, &name);
@@ -92,7 +92,7 @@ fn connection(ui: &mut Ui, p: &Palette, change: &ChangeSummary) {
 }
 
 fn rows(ui: &mut Ui, p: &Palette, change: &ChangeSummary, report: &WriteReport) {
-    let height = ui.ctx().screen_rect().height() * 0.45;
+    let height = ui.ctx().content_rect().height() * 0.45;
     ScrollArea::vertical()
         .id_salt("affected")
         .max_height(height)
@@ -147,7 +147,7 @@ fn failed(ui: &mut Ui, p: &Palette, change: &ChangeSummary, error: &WriteError) 
 
 /// What the engine says. It may repeat names and values written by the agent.
 fn message(ui: &mut Ui, p: &Palette, text: &str) {
-    let shown = ui.fonts(|f| shown_message(text, |c| f.has_glyph(&font(), c)));
+    let shown = ui.fonts_mut(|f| shown_message(text, |c| f.has_glyph(&font(), c)));
     egui::Frame::new()
         .fill(p.bg_input)
         .corner_radius(egui::CornerRadius::same(6))

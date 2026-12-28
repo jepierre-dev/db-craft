@@ -34,6 +34,8 @@ mod held_input;
 #[cfg(test)]
 mod held_input_tests;
 #[cfg(test)]
+mod hidden_window_tests;
+#[cfg(test)]
 mod parameter_keys_tests;
 mod parameters;
 #[cfg(test)]
@@ -442,29 +444,46 @@ impl DbCraftApp {
 
 impl eframe::App for DbCraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        self.filter_held_input(ctx, input);
+        // While hidden nobody uses it: it is kept, and comes back whole once there is a frame.
+        // Seen twice, a new press would pass for one that is held.
+        if input.viewport().visible().unwrap_or(true) {
+            self.filter_held_input(ctx, input);
+        }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    /// Shows for an instant where nothing is drawn yet.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
+    /// What does not depend on being seen. It is also called while the window is minimized or
+    /// covered, when `ui` is not.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events(ctx);
         self.process_console_events();
         self.process_agent_events();
         self.process_write_events();
+        self.call_for_attention(ctx);
         self.close_when_saved();
         self.guard_window_close(ctx);
+        self.autosave_consoles();
+    }
+
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &root.ctx().clone();
         window::handle_resize_borders(ctx);
         views::diagram::handle_shortcuts(self, ctx);
         self.handle_shortcuts(ctx);
 
-        views::toolbar::render_top_bar(self, ctx);
-        views::status_bar::render_status_bar(self, ctx);
-        views::tool_stripe::render_tool_stripe(self, ctx);
+        views::toolbar::render_top_bar(self, root);
+        views::status_bar::render_status_bar(self, root);
+        views::tool_stripe::render_tool_stripe(self, root);
         if self.agents.open {
-            views::agents::render_agents_panel(self, ctx);
+            views::agents::render_agents_panel(self, root);
         } else if self.explorer_open {
-            views::explorer::render_explorer_panel(self, ctx);
+            views::explorer::render_explorer_panel(self, root);
         }
-        views::workspace::render_workspace_panel(self, ctx);
+        views::workspace::render_workspace_panel(self, root);
         self.run_completion(ctx);
         // A question hides whatever dialog was open, which would also hear its keys.
         if self.confirmation.is_none() && self.ssh_prompt.is_none() {
@@ -486,6 +505,7 @@ impl eframe::App for DbCraftApp {
         views::confirm_dialog::render_confirm_dialog(self, ctx);
         let notice = views::write_notice::render_write_notice(self, ctx);
         views::toasts::render_toasts(self, ctx, notice);
+        // What was written in this frame. There may not be another one.
         self.autosave_consoles();
     }
 

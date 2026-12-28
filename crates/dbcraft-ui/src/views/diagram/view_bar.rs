@@ -154,7 +154,7 @@ fn view_menu(diagram: &DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request
             let current = same_place(&diagram.view, &view);
             if ui.selectable_label(current, text).clicked() {
                 chosen = Some(view);
-                ui.close_menu();
+                ui.close();
             }
         };
         let all = format!("Todas las tablas ({})", source.keys.len());
@@ -262,8 +262,7 @@ fn left_out(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
     let label = theme::elided(ui, &text, FontId::proportional(12.0), p.warning, room);
     let (rect, response) = ui.allocate_exact_size(label.size(), egui::Sense::hover());
     ui.painter().galley(rect.min, label, p.warning);
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str()));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.as_str()));
     response.on_hover_ui(|ui| {
         ui.set_max_width(420.0);
         if left_out.total > 0 {

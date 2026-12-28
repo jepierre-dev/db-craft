@@ -56,7 +56,7 @@ fn lay_out(
         }
         job.append(text, 0.0, format);
     }
-    ui.fonts(|f| f.layout_job(job))
+    ui.fonts_mut(|f| f.layout_job(job))
 }
 
 /// A warning: amber, wrapped, with the sign in front and any misleading character marked in red,
@@ -75,7 +75,7 @@ pub fn warning_line(ui: &Ui, p: &Palette, shown: &ShownText) -> Arc<Galley> {
         }
         job.append(text, 0.0, format);
     }
-    ui.fonts(|f| f.layout_job(job))
+    ui.fonts_mut(|f| f.layout_job(job))
 }
 
 /// A marked character is always red; the rest of a warning stays amber.
@@ -100,7 +100,7 @@ pub fn single_line(
     width: f32,
     shown: impl FnOnce(&mut dyn FnMut(char) -> bool) -> ShownText,
 ) {
-    let shown = ui.fonts(|f| shown(&mut |c| f.has_glyph(&font(), c)));
+    let shown = ui.fonts_mut(|f| shown(&mut |c| f.has_glyph(&font(), c)));
     let galley = layout(ui, p, &shown, TextWrapping::truncate_at_width(width));
     ui.add(Label::new(galley).selectable(false));
 }
@@ -128,8 +128,8 @@ mod tests {
     fn the_font_draws_the_marks_and_the_ordinary_signs() {
         let ctx = egui::Context::default();
         crate::theme::fonts::install_fonts(&ctx);
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            ctx.fonts(|f| {
+        crate::test_frames::draw(&ctx, egui::RawInput::default(), |_| {
+            ctx.fonts_mut(|f| {
                 let mut drawable: Vec<char> = (' '..='~').collect();
                 drawable.extend("⟦⟧ñÑáéíóúü¿¡«»€".chars());
                 for c in drawable {

@@ -19,7 +19,7 @@ pub fn render_discard_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let p = app.palette();
     let mut choice = None;
 
-    let id = egui::Id::new("discard_dialog");
+    let id = egui::Id::unique("discard_dialog");
     let is_new = question::is_new(ctx, id);
     let modal = egui::Modal::new(id)
         .frame(theme::modal_frame(&p, app.theme_mode))
