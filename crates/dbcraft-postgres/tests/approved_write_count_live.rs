@@ -229,7 +229,7 @@ async fn what_cannot_be_counted_does_not_run() {
         ),
         (
             "UPDATE dbc_test_write.big SET a = 'w'; INSERT INTO dbc_test_write.p VALUES (4, 'w')",
-            "vació una tabla",
+            "pudo vaciar, quitar o cerrar",
         ),
     ] {
         let (_, error) = undone(write(sql, Some(1000)).await);

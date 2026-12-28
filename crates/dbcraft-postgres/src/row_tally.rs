@@ -120,7 +120,7 @@ const ELSEWHERE: &str = "cambia una tabla que está en otro servidor, y las fila
 const CATALOGUE: &str = "cambia las tablas internas de PostgreSQL, quizá a través de una vista o \
                          de una regla";
 const EMPTIED: &str =
-    "un trigger o una función vació una tabla, o la quitó o la cerró, y no se puede \
+    "un trigger o una función pudo vaciar, quitar o cerrar una tabla, y no se puede \
                        saber cuántas filas tenía";
 
 fn blocked(reason: &str) -> DbError {
