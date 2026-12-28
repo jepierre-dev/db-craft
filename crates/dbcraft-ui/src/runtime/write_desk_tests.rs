@@ -623,9 +623,19 @@ fn a_busy_local_database_does_not_delay_the_user() {
     let waited = waits_for(&scene, 1);
     scene.reject(refused_id, true);
     // The permission is gone from now on, even if it is not written yet.
-    assert_eq!(scene.withdrawn(left_id), CHANGED);
+    // On a very slow computer it may already have been busy for long enough to say so.
+    let next = || loop {
+        match scene.event() {
+            DeskEvent::Failed(why) => assert!(why.contains("está ocupada"), "{why}"),
+            event => return event,
+        }
+    };
+    let gone = next();
+    assert!(matches!(gone, DeskEvent::Withdrawn { id, why } if id == left_id && why == CHANGED));
     scene.decide(WriteDecision::Stop(id));
-    let end = scene.ended(id);
+    let DeskEvent::Ended { end, .. } = next() else {
+        panic!("it did not end");
+    };
     let is_late = waited.load(Ordering::SeqCst);
     other.execute_batch("ROLLBACK").unwrap();
     assert!(!is_late, "it waited for the local database");

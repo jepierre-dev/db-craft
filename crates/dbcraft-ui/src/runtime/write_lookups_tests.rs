@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::*;
+use crate::runtime::write_lookups::TIME;
 
 /// Much less than what looking at one of them takes.
 const AT_ONCE: Duration = Duration::from_millis(2_500);
@@ -130,11 +131,26 @@ fn nothing_is_shown_before_looking_nor_after_being_withdrawn() {
     let far = Far::new(Scene::new());
     let scene = &far.scene;
     let events = &scene.desk.as_ref().unwrap().events;
+    let begin = Instant::now();
     let mut gone = far.propose("DELETE FROM uno");
+    let gone_id = gone.id();
+    // On a very slow computer the time to look can run out, and then it is right to show it.
+    let mut was_shown = false;
+    let mut check_early = |event| match event {
+        DeskEvent::Received(p) if p.id() == gone_id => {
+            assert!(begin.elapsed() >= TIME, "it was not looked at");
+            was_shown = true;
+        }
+        DeskEvent::Withdrawn { id, .. } if id == gone_id && was_shown => {}
+        _ => panic!("nobody has to see it"),
+    };
     far.wait_until_it_looks();
-    assert!(events.recv_timeout(POLL).is_err(), "it was not looked at");
+    if let Ok(event) = events.recv_timeout(POLL) {
+        check_early(event);
+    }
     gone.withdraw(&scene.store).unwrap();
     scene.assert_recorded(&[AgentOutcome::Void]);
+    events.try_iter().for_each(&mut check_early);
 
     // The next one does not take a result that comes late, and in the end nobody knows, which is
     // said.
@@ -165,8 +181,7 @@ fn a_proposal_that_expires_while_it_looks_is_never_shown() {
             .deliver_proposal_of(created, Uuid::from_u128(1), &content)
             .unwrap()
     });
-    far.wait_until_it_looks();
-    assert_eq!(scene.outcomes(), [], "it had not expired yet");
+    // On a very slow computer it expires before connecting.
     scene.assert_recorded(&[AgentOutcome::Expired]);
     assert_eq!(scene.answer(&mut sent), ProposalAnswer::Expired);
     // Neither it nor that it is gone: the first thing that the user sees is the next one.

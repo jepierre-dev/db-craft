@@ -17,7 +17,7 @@ use crate::runtime::write_run::unlock;
 use crate::state::write_review::WriteProposal;
 
 /// For each one, with the vault and the connection.
-const TIME: Duration = Duration::from_secs(4);
+pub(super) const TIME: Duration = Duration::from_secs(4);
 
 type Tell = Arc<dyn Fn(Uuid, Foresight) + Send + Sync>;
 

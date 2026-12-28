@@ -458,6 +458,10 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         let Some(asked) = self.waiting.iter_mut().find(|a| a.received.id == id) else {
             return;
         };
+        if asked.received.is_expired() {
+            // The next look closes it.
+            return;
+        }
         asked.is_shown = true;
         proposal.set_foresight(foresight);
         (self.emit)(DeskEvent::Received(proposal));

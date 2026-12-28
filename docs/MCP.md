@@ -158,7 +158,9 @@ y con un túnel SSH solo usa uno que ya esté abierto.
 
 La pregunta aparece cuando termina de mirar, así que puede tardar unos segundos, y más si hay varias
 propuestas, porque las mira de una en una. Mientras tanto puedes responder a las demás y detener lo que se
-esté ejecutando.
+esté ejecutando. Cada propuesta se mira una sola vez, al llegar. Si otro cambio que apruebes después crea
+claves foráneas, la pregunta no nombra las tablas nuevas que alcanzan, pero sus filas sí cuentan para el
+máximo y el resultado lo dice.
 
 Si algo no se puede mirar, lo dice. Pasa si tarda más de unos segundos, si no conecta, si hay más de 200
 tablas, con las vistas y las tablas con reglas, con una tabla que no existe, y cuando una sentencia anterior
@@ -268,11 +270,12 @@ de confianza y su contraseña, o la frase de la clave, está en el llavero.
 | Propuestas tras 3 rechazos seguidos en una conexión | — | Ninguna en 10 min |
 | Ejecutar un cambio aprobado | — | 60 s, 30 s por sentencia, 5 s por un bloqueo |
 
-Si el llavero pregunta algo al usuario, las demás operaciones siguen, y cancelar o retirar el permiso
-deja de esperarlo. Al leer, una pregunta sin contestar no se repite por muchas veces que lo intente el
-agente. Con las propuestas, DB Craft lee el llavero de una en una. Si la lectura tarda más de un segundo o
-falla, en 10 minutos no vuelve a leerlo para mirar otra propuesta de esa conexión: la pregunta lleva «No se
-pudo comprobar qué otras tablas cambian.». Al aprobar un cambio sí lo lee, porque lo has pedido tú.
+Si el llavero pregunta algo al usuario, las demás operaciones siguen, salvo aprobar otro cambio en PostgreSQL,
+que espera a que contestes, como mucho un minuto. Cancelar o retirar el permiso deja de esperarlo. Al leer,
+una pregunta sin contestar no se repite por muchas veces que lo intente el agente. Con las propuestas, DB
+Craft lee el llavero de una en una. Si la lectura tarda más de un segundo o falla, en 10 minutos no vuelve a
+leerlo para mirar otra propuesta de esa conexión: la pregunta lleva «No se pudo comprobar qué otras tablas
+cambian.». Al aprobar un cambio sí lo lee, porque lo has pedido tú.
 
 Una conexión SQLite cuya ruta no está completa se rechaza: el cliente inicia el servidor en cualquier
 carpeta, y ahí podría haber otro archivo con ese nombre. Basta con abrir la conexión y guardarla en
