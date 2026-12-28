@@ -241,3 +241,117 @@ async fn what_cannot_be_counted_does_not_run() {
     let sql = "INSERT INTO dbc_test_write.big SELECT id, a FROM dbc_test_write.far WHERE id < 3";
     assert_eq!(write(sql, Some(2)).await.unwrap().affected, [Some(2)]);
 }
+
+/// A trigger of `p` that does something with `big`.
+fn trigger_that(does: &str, options: &str, when: &str) -> [String; 2] {
+    [
+        format!(
+            "CREATE FUNCTION dbc_test_write.f() RETURNS trigger LANGUAGE plpgsql {options} AS
+             $$BEGIN {does}; RETURN NULL; END$$"
+        ),
+        format!("CREATE {when} EXECUTE FUNCTION dbc_test_write.f()"),
+    ]
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn a_table_that_a_trigger_empties_is_never_a_small_number() {
+    const NOW: &str = "TRIGGER t AFTER UPDATE ON dbc_test_write.p FOR EACH STATEMENT";
+    const LATER: &str = "CONSTRAINT TRIGGER t AFTER UPDATE ON dbc_test_write.p DEFERRABLE
+                         INITIALLY DEFERRED FOR EACH ROW";
+    const EMPTY: &str = "TRUNCATE dbc_test_write.big";
+    let both = format!("DELETE FROM dbc_test_write.big; {EMPTY}");
+    let update = "UPDATE dbc_test_write.p SET a = 'w' WHERE id = 1";
+    let earlier = |sql: &str| format!("{sql}; {update}");
+    for (does, options, when, sql) in [
+        (EMPTY, "", NOW, update.to_string()),
+        (EMPTY, "", LATER, update.to_string()),
+        (&both, "", NOW, update.to_string()),
+        ("DROP TABLE dbc_test_write.big", "", NOW, update.to_string()),
+        (
+            "DELETE FROM dbc_test_write.big",
+            "SET track_counts = off",
+            NOW,
+            update.to_string(),
+        ),
+        (
+            "DELETE FROM dbc_test_write.big",
+            "SET track_counts = off",
+            LATER,
+            update.to_string(),
+        ),
+        // The change itself had already locked it.
+        (
+            EMPTY,
+            "",
+            NOW,
+            earlier("ALTER TABLE dbc_test_write.big ADD COLUMN z int"),
+        ),
+        // Or even had written it again, so that it is emptied where it is.
+        (
+            EMPTY,
+            "",
+            NOW,
+            earlier("ALTER TABLE dbc_test_write.big ALTER COLUMN id TYPE bigint"),
+        ),
+    ] {
+        let _turn = Turn::take();
+        let more = trigger_that(does, options, when);
+        let mut other = tables(&[&more[0], &more[1]]).await;
+        let (_, error) = undone(write(&sql, Some(1000)).await);
+        assert!(
+            matches!(error, DbError::Blocked(_)),
+            "{does}, {sql}: {error:?}"
+        );
+        assert_eq!(other.text(COUNT).await, "100", "{does}, {sql}");
+        assert_eq!(other.rows().await, "1x 2y 3z", "{does}, {sql}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn a_change_that_locks_tables_for_itself_is_still_counted() {
+    let _turn = Turn::take();
+    // Neither a temporary table nor a new one had anything to lose.
+    let more = trigger_that(
+        "CREATE TEMP TABLE IF NOT EXISTS x (a int) ON COMMIT DROP; TRUNCATE x;
+         CREATE TABLE dbc_test_write.made AS SELECT 1 AS a",
+        "",
+        "TRIGGER t AFTER UPDATE ON dbc_test_write.p FOR EACH STATEMENT",
+    );
+    tables(&[&more[0], &more[1]]).await;
+    let sql = "UPDATE dbc_test_write.big SET a = 'x';
+        ALTER TABLE dbc_test_write.big ADD COLUMN z int;
+        UPDATE dbc_test_write.big SET z = 1;
+        TRUNCATE dbc_test_write.big;
+        INSERT INTO dbc_test_write.big VALUES (1, 'n');
+        COMMENT ON TABLE dbc_test_write.p IS 'uno';
+        UPDATE dbc_test_write.p SET a = 'w' WHERE id = 1";
+    let report = write(sql, Some(1000)).await.unwrap();
+    let own = [Some(100), None, Some(100), None, Some(1), None];
+    assert_eq!(report.affected[..6], own);
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn the_catalogue_is_not_written_after_something_that_had_locked_it() {
+    let _turn = Turn::take();
+    let mut other = tables(&["CREATE SCHEMA dbc_test_uno"]).await;
+    let owner = "SELECT string_agg(nspname, ' ') FROM pg_namespace WHERE nspname LIKE 'dbc_test_%o'
+                 AND nspowner = current_user::regrole";
+    let schemas = "CREATE VIEW dbc_test_write.v AS SELECT * FROM pg_namespace;
+        ALTER SCHEMA dbc_test_uno RENAME TO dbc_test_dos_o;
+        UPDATE dbc_test_write.v SET nspowner = (SELECT oid FROM pg_roles WHERE rolname =
+            'pg_monitor') WHERE nspname = 'dbc_test_dos_o'";
+    let comments = "CREATE VIEW dbc_test_write.v AS SELECT * FROM pg_description;
+        COMMENT ON TABLE dbc_test_write.p IS 'dbc uno';
+        UPDATE dbc_test_write.v SET description = 'dbc dos' WHERE description = 'dbc uno'";
+    for sql in [schemas, comments] {
+        let (at, error) = undone(write(sql, Some(100)).await);
+        assert_eq!(at, Some(2), "{sql}");
+        assert!(error.to_string().contains("tablas internas"), "{error}");
+    }
+    let left = other.text(owner).await;
+    other.run("DROP SCHEMA dbc_test_uno").await;
+    assert_eq!(left, "dbc_test_uno");
+}
