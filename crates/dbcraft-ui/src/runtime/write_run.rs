@@ -292,9 +292,10 @@ pub async fn run(
             let has_others = report.elsewhere.iter().any(|rows| *rows > 0);
             ProposalAnswer::Done {
                 affected: report.affected.clone(),
-                elsewhere: has_others
-                    .then(|| report.elsewhere.clone())
-                    .unwrap_or_default(),
+                elsewhere: match has_others {
+                    true => report.elsewhere.clone(),
+                    false => Vec::new(),
+                },
                 unchecked: order.unchecked,
             }
         }

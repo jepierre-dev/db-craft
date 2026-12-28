@@ -163,13 +163,12 @@ pub fn shown_message(text: &str, mut can_draw: impl FnMut(char) -> bool) -> Show
     let mut out = ShownText::default();
     let mut left = text;
     while !left.is_empty() {
-        let breaks = left.match_indices('\n').map(|(at, _)| at);
+        let mut breaks = left.match_indices('\n').map(|(at, _)| at);
         let end = breaks
-            .filter(|at| {
+            .find(|at| {
                 let next = &left[at + 1..];
                 PARTS_OF_A_MESSAGE.iter().any(|part| next.starts_with(part))
             })
-            .next()
             .unwrap_or(left.len());
         let line = shown_whole_line(&left[..end], &mut can_draw);
         for (piece, style) in line.part(0..line.text.len()) {

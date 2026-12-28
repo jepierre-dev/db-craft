@@ -318,9 +318,8 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         };
         let (connection, now) = (content.connection_id, Instant::now());
         let fingerprint = proposal.fingerprint();
-        match self.limits.refusal(connection, fingerprint, &waiting, now) {
-            Some(reason) => return Err(reason),
-            None => {}
+        if let Some(reason) = self.limits.refusal(connection, fingerprint, &waiting, now) {
+            return Err(reason);
         }
         // Last, because it may have to connect.
         let foresight = self.foresee(config, &proposal);
