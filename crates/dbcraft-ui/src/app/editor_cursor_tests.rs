@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use dbcraft_core::{ConnectionConfig, DbValue, ObjectKind, ObjectPath};
+use egui::os::OperatingSystem;
 use egui::{Event, Galley, Key, Modifiers, PointerButton, Pos2, Rect, Shape};
 
 use super::held_input_tests::place;
@@ -161,8 +162,28 @@ fn the_keys_go_where_they_say() {
         assert_eq!(e.cursor(), range.end);
         e.h.key(NONE, Key::Home);
         assert_eq!(e.cursor(), range.start);
-        e.h.key(Modifiers::COMMAND | Modifiers::CTRL, Key::End);
-        assert_eq!(e.cursor(), e.sql.len());
+        // The ends of the whole text, with the keys of each system. In a Mac, egui does nothing
+        // with Ctrl and these ones.
+        let ctrl = Modifiers::COMMAND | Modifiers::CTRL;
+        let cmd = Modifiers::COMMAND | Modifiers::MAC_CMD;
+        for (os, held, start, end) in [
+            (OperatingSystem::Windows, ctrl, Key::Home, Key::End),
+            (OperatingSystem::Nix, ctrl, Key::Home, Key::End),
+            (OperatingSystem::Mac, cmd, Key::ArrowUp, Key::ArrowDown),
+        ] {
+            e.h.ctx.set_os(os);
+            e.go_down(line);
+            e.h.key(held, end);
+            assert_eq!(e.cursor(), e.sql.len(), "{os:?}");
+            e.h.key(held, start);
+            assert_eq!(e.cursor(), 0, "{os:?}");
+        }
+        // And those of the line, where a keyboard may have no Home or End.
+        for (key, place) in [(Key::ArrowRight, range.end), (Key::ArrowLeft, range.start)] {
+            e.go_down(line);
+            e.h.key(cmd, key);
+            assert_eq!(e.cursor(), place, "{key:?}");
+        }
     });
 }
 
