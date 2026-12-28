@@ -11,9 +11,8 @@ use dbcraft_core::{
 use rusqlite::{Connection, Error, OpenFlags};
 
 use crate::approved_write::{authorize, harden, Hook, NO_AUTHORIZER};
-use crate::side_effects::{
-    has_rows, is_empty, of_deleting, replaces_by_itself, target, writes_rows, Verb,
-};
+use crate::replaced_rows::replaces_by_itself;
+use crate::side_effects::{has_rows, is_empty, of_deleting, target, writes_rows, Verb};
 
 /// The user is waiting for the question.
 const TIME: Duration = Duration::from_secs(2);

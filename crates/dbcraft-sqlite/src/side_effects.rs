@@ -1,7 +1,7 @@
 //! What a statement does beyond the table that it names, asked to SQLite itself.
 
 use dbcraft_core::{tokenize_for, EngineKind, SideEffect, TokenKind};
-use rusqlite::{Connection, Error, OptionalExtension};
+use rusqlite::{Connection, Error};
 
 /// The table that a change names, and what it can do with its rows.
 #[derive(Debug, PartialEq, Eq)]
@@ -108,23 +108,6 @@ fn unquoted(text: &str) -> Option<String> {
     })
 }
 
-/// Whether the table itself says `ON CONFLICT REPLACE`.
-pub(crate) fn replaces_by_itself(conn: &Connection, table: &str) -> Result<bool, Error> {
-    let sql = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE";
-    let found: Option<Option<String>> = conn.query_row(sql, [table], |r| r.get(0)).optional()?;
-    let sql = found.flatten().unwrap_or_default();
-    let tokens = tokenize_for(&sql, EngineKind::Sqlite);
-    Ok(tokens
-        .windows(2)
-        .any(|t| t[0].is_word(&sql, "CONFLICT") && t[1].is_word(&sql, "REPLACE")))
-}
-
-pub(crate) fn count(conn: &Connection, table: &str) -> Result<u64, Error> {
-    let sql = format!("SELECT count(*) FROM {}", quoted(table));
-    let rows: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
-    Ok(u64::try_from(rows).unwrap_or(0))
-}
-
 pub(crate) fn has_rows(conn: &Connection, table: &str) -> Result<bool, Error> {
     let sql = format!("SELECT EXISTS (SELECT 1 FROM {})", quoted(table));
     conn.query_row(&sql, [], |row| row.get(0))
@@ -193,6 +176,8 @@ pub(crate) fn is_empty(effect: &SideEffect) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::replaced_rows::replaces_by_itself;
+
     use super::*;
 
     #[test]

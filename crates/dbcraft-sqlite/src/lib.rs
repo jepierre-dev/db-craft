@@ -10,6 +10,7 @@ mod guarded;
 mod introspection;
 mod migrator;
 mod reader;
+mod replaced_rows;
 mod row_tally;
 mod schema_reader;
 mod session;

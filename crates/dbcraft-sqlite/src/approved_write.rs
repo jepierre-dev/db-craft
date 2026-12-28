@@ -234,7 +234,10 @@ impl Run {
                     ),
                 ));
             }
-            let tally = Tally::before(&mut self.conn, i, sql);
+            let tally = match kind {
+                WriteKind::Rows => Tally::before(&mut self.conn, sql),
+                _ => Tally::before_structure(&mut self.conn, i, sql),
+            };
             let tally = tally.map_err(|e| self.failed(Some(i), &e))?;
             self.run(sql).map_err(|e| self.failed(Some(i), &e))?;
             if self.conn.is_autocommit() {
