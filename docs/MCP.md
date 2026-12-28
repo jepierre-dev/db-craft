@@ -132,18 +132,33 @@ la base.
 ### Qué cuenta para el máximo de filas
 
 Todas las filas que cambian con las sentencias `INSERT`, `UPDATE`, `DELETE` y `MERGE`, sumadas: las que
-nombra el SQL y las que cambien en cascada, por triggers o por reglas. Si entre todas pasan del máximo, se
-deshace todo. `TRUNCATE` y `DROP` no dicen cuántas filas se pierden y ningún máximo las limita: la pregunta
-lo avisa.
+nombra el SQL, las que cambien en cascada, por triggers o por reglas, y las que quite un `REPLACE`. Si entre
+todas pasan del máximo, se deshace todo. Al terminar, DB Craft os dice a ti y al agente cuántas no eran las
+que dice la sentencia. `TRUNCATE` y `DROP` no dicen cuántas filas se pierden y ningún máximo las limita: la
+pregunta lo avisa.
 
-- **PostgreSQL.** No se ejecuta lo que cambia una tabla de otro servidor (`FOREIGN TABLE`) o las tablas
-  internas, ni nada que cambie filas si el servidor tiene `track_counts` desactivado, porque no se podrían
-  contar. Si es un trigger quien escribe en otro servidor, solo se sabe después: aquí se deshace todo, pero
-  allí puede quedar hecho.
-- **SQLite.** Antes de preguntar, DB Craft mira la estructura y nombra las otras tablas que perderían filas o
-  se quedarían sin su referencia. Un `DROP TABLE` que cambiaría filas de otras tablas no se ejecuta. Eso no lo
-  hace con PostgreSQL: ahí solo avisa de `CASCADE`. Si no puede mirar la estructura a tiempo, pregunta sin
-  esos nombres, y el límite sigue valiendo.
+Lo que no se puede contar no se ejecuta, o se deshace:
+
+- **PostgreSQL.** Lo que cambia una tabla de otro servidor (`FOREIGN TABLE`) o las tablas internas; que un
+  trigger vacíe, quite o cierre entera una tabla (`TRUNCATE`, `DROP`, `ALTER`); y cualquier cambio de filas
+  si el servidor, o la función de un trigger, tiene `track_counts` desactivado. Si es un trigger quien
+  escribe en otro servidor, solo se sabe después: aquí se deshace todo, pero allí puede quedar hecho.
+- **SQLite.** Un `DROP TABLE` que cambiaría filas de otras tablas, y un `REPLACE` cuya tabla no se reconoce.
+
+**La excepción.** En PostgreSQL, una función que apague `track_counts` por dentro mientras cambia filas y lo
+vuelva a encender. Solo puede hacerlo un superusuario, o quien él autorice. Esas filas no se cuentan.
+
+A veces se cuentan de más. En SQLite, una fila de una tabla de texto completo o `rtree` suma también las de
+sus tablas internas. En PostgreSQL, mover una fila a otra partición cuenta dos.
+
+**Antes de preguntar**, DB Craft mira la estructura y nombra las otras tablas que perderían filas o cambiarían
+por sus claves foráneas. No prevé lo que hagan los triggers. En SQLite sigue `ON DELETE`, y no nombra las
+tablas vacías. En PostgreSQL sigue `ON DELETE` y `ON UPDATE`, sin mirar si tienen filas; para eso se conecta y
+solo lee, y con un túnel SSH solo usa uno que ya esté abierto.
+
+Si no puede terminar de mirarlo (tarda más de unos segundos, no conecta, pasa por una vista o hay más de 200
+tablas), la pregunta lleva «No se pudo comprobar qué otras tablas cambian.», y el agente lo lee en el
+resultado. El máximo sigue valiendo.
 
 **Si se corta un túnel SSH** a mitad de un cambio, PostgreSQL lo deshace, pero puede tardar en
 enterarse: hasta que termina la sentencia, como mucho 30 segundos, las filas siguen bloqueadas y otra
@@ -196,7 +211,7 @@ herramienta aprueba.
   usuario.
 - **De lo que no se ve en el SQL.** Un trigger, una regla, una función o una vista pueden cambiar otras
   tablas o hacer algo fuera de la base, y la pregunta no lo enseña. Las filas que cambien así
-  [cuentan para el máximo](#qué-cuenta-para-el-máximo-de-filas), pero no sabrás cuáles son.
+  [cuentan para el máximo](#qué-cuenta-para-el-máximo-de-filas), pero solo sabrás cuántas, no cuáles.
 - **De nombres que llevan a otro sitio.** Sin esquema, `pedido` es la primera tabla con ese nombre en el
   `search_path` del usuario.
 - **De aprobar sin leer.** DB Craft comprueba que cada línea ha estado en pantalla, no que la hayas

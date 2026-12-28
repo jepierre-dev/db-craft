@@ -215,9 +215,9 @@ One transaction, `READ COMMITTED READ WRITE`, for all the statements. Any error 
 - `CREATE TABLE … AS WITH x AS (DELETE …)` and the like: they change rows that nobody would count.
 - In PostgreSQL, the functions of `services/postgres_functions.rs`, in core. `review_write` looks for
   them, so the server answers `blocked` without gaining any way to write, and the approver checks it
-  again. The writer must call `forbidden_in_write` too. It is the list for reading plus `setval`, which
-  a write must not undo without record; `nextval` stays allowed, because a write may legitimately draw
-  from a sequence. A name before a parenthesis counts as a call, so `INSERT INTO dblink_log (…)` is
+  again. The writer must call `forbidden_in_write` too. It is the list for reading plus `setval`, whose
+  effect stays when the change is undone; `nextval` stays allowed, because many ordinary writes take a
+  number from a sequence. A name before a parenthesis counts as a call, so `INSERT INTO dblink_log (…)` is
   refused as well, and so is the attribute notation `(x).f` and `s.f`, which Postgres resolves to
   `f(x)`.
 - Parameters without a value.
@@ -232,9 +232,8 @@ One transaction, `READ COMMITTED READ WRITE`, for all the statements. Any error 
   are checked with `SET CONSTRAINTS ALL IMMEDIATE` before asking for the permit, while there are still
   limits and it can be cancelled.
 - PostgreSQL only tells the rows of the last part of a statement: `WITH x AS (DELETE …) SELECT count(*)`
-  says one. If there is a `WITH`, they are counted with the difference in `pg_stat_xact_user_tables`,
-  which also includes those of triggers, so they can only be too many. With `track_counts` off, such a
-  statement is refused.
+  says one. So every statement that writes rows is counted with the difference in
+  `pg_stat_xact_user_tables`, whatever its form. With `track_counts` off, every change of rows is refused.
 - SQLite: `prepare` of `rusqlite` 0.41 also refuses more than one. An authorizer denies transactions,
   savepoints, `ATTACH`, `PRAGMA` and extensions, and `is_autocommit` is checked after each statement.
 - The lexer of DB Craft differs from the engines in two places found while writing this. PostgreSQL
@@ -363,25 +362,49 @@ without approval. An `EXPLAIN` is only a guess. So `max_rows` is mandatory when 
 user sees it, and DB Craft enforces it: more rows than that, added over all the statements, undo
 everything. `TRUNCATE` and `DROP` give no number, and the dialog says so.
 
-The count is every row the statement touches, not only the ones named in it. A cascade, a trigger or a
-rule that changes a second table is counted too, and counts against `max_rows`: in SQLite with
-`total_changes()`, which includes `ON DELETE CASCADE`, `INSERT OR REPLACE`, `UPDATE OR REPLACE`, the
-rebuild that a strict `ALTER TABLE` does, and the writes of triggers; in PostgreSQL with the difference
-in `pg_stat_xact_user_tables`, which includes cascades, triggers and rules. That difference does **not**
-see writes to foreign tables or to the catalogue, so a statement that goes to them, also through a view or
-a rule, is refused before it runs. A trigger that writes in a foreign table is only known afterwards, and
-then everything here is undone, but not what it did in the other server. When a count cannot be trusted the
-change is undone rather than saved on a wrong number. Values taken from a sequence do not come back.
+The count is every row the statement touches, not only the ones named in it. `WriteReport::elsewhere` says
+how many were not, and both the user and the agent read it.
 
-**Children that would lose rows.** Before asking, SQLite runs the statements on an empty in-memory copy
-of the schema to see which other tables a cascade would reach, and the dialog names them: «Borra también
-filas de: pedido, factura». A `DROP TABLE` that would cascade to a table that is not already empty is
-refused outright, not just warned, because the rows it deletes are invisible and uncountable. PostgreSQL
-has no such dry run; it relies on the `… CASCADE` warning and on counting every cascaded row while
-running, so going over `max_rows` undoes it all.
+- **SQLite.** `total_changes()` has the rows of cascades and triggers, but not the ones that `REPLACE`
+  takes out of the way. SQLite passes that mode on to the triggers, and they can have their own. While it
+  prepares the statement, the authorizer hears in which tables it and its triggers write (`replaced_rows.rs`).
+  The ones where something may be replaced are counted before and after, against what `update_hook`
+  announced. Nothing is announced of a table without `rowid`, so there the count can only be too high.
+- **PostgreSQL.** The difference in `pg_stat_xact_user_tables` has cascades, triggers and rules, but not
+  foreign tables, the catalogue nor `TRUNCATE`. The locks say the rest (`row_tally.rs`, `emptied.rs`): a
+  statement whose targets are foreign or in the catalogue, also through a view or a rule, is refused before
+  it runs. If a statement of rows leaves a new `AccessExclusiveLock` on a table that already existed, or one
+  that was locked changes its file or gets smaller, a trigger emptied it, and everything is undone.
+  `COMMENT` and `ALTER SCHEMA … RENAME` leave a table of the catalogue locked, so from then on its own rows
+  are counted too.
+- **What is left.** A trigger that writes in a foreign table is only known afterwards, and what it did in
+  the other server stays. A function that turns `track_counts` off inside, for which it needs a superuser,
+  hides its rows; a trigger whose function has it in its definition is refused.
 
-**Misleading text.** Everything that comes from the agent (SQL, reason and client) and the connection
-name is drawn like this. «Copiar SQL» copies the original.
+When a count cannot be trusted, the change is undone rather than saved with a wrong number. The numbers
+already taken from a sequence never come back, and the result of an undone change says so. This is also why
+`setval` is not admitted: it could not be undone.
+
+**Children that would lose rows.** Before asking, the dialog names the tables reached by foreign keys.
+
+- SQLite runs the statements on an empty copy of the schema in memory, because each one can change what the
+  next one finds. The tables are copied one by one: one that this engine cannot make, because it uses a
+  function or a collation of another program, is left out. A `DROP TABLE` that would change rows of other
+  tables is refused without asking: it is almost always the agent making a table again, and nobody expects
+  that to delete the rows of others.
+- PostgreSQL follows `pg_constraint` from each table with a `DELETE`, or whose key an `UPDATE` may change,
+  through `CASCADE`, `SET NULL` and `SET DEFAULT`. The tables are read in the text (`written_tables.rs`), and
+  nothing is prepared, because that would already lock them. It needs a connection, so the approver asks the
+  vault for the password; it never logs in to an SSH server for this, and only uses an open tunnel. It has
+  4 seconds, during which the approver does nothing else, and names up to 200 tables.
+
+If the rehearsal fails or is cut, `Foresight::incomplete` is set, and the change is still asked: the count
+while running does not depend on it. The dialog has a line that must be seen, «No se pudo comprobar qué
+otras tablas cambian.», and the agent reads the same in the answer (`ProposalAnswer::Done::unchecked`). That
+is also what happens with a view, with a table that has rules, and with a key made earlier in the same change.
+
+**Misleading text.** Everything that comes from the agent (SQL, reason and client), the connection
+name, and the names of tables in warnings and errors are drawn like this. «Copiar SQL» copies the original.
 
 - Direction marks, zero-width and control characters, unusual spaces, tags, variation selectors and
   whatever the font cannot draw appear as `⟦U+202E⟧`, in red, and count in a warning.
