@@ -27,6 +27,9 @@ const CANCEL_AGAIN: Duration = Duration::from_secs(1);
 const LAST_RESORT: Duration = Duration::from_secs(150);
 
 const CHANGED: &str = "la conexión o su permiso cambió desde que se propuso";
+const BROKEN_KEY: &str = "Una fila quedaría apuntando a otra que no existe: o hay filas de otras \
+                          tablas que dependen de las que borras o cambias, o falta la fila a la \
+                          que apunta una nueva. Mira las claves foráneas con describe_schema";
 pub const STOPPED_BY_USER: &str = "lo detuvo el usuario";
 pub const APP_IS_CLOSING: &str = "DB Craft se cerró";
 
@@ -305,7 +308,7 @@ pub async fn run(
 
 /// Its secrets always belong to the connection that the user saw. In a thread of its own: the
 /// vault may wait for the user, and one of the runtime would keep the application from closing.
-async fn unlock(source: StoreSource, target: WriteTarget) -> Result<ConnectionConfig, NotRun> {
+pub async fn unlock(source: StoreSource, target: WriteTarget) -> Result<ConnectionConfig, NotRun> {
     let (sender, answer) = oneshot::channel();
     let read = move || {
         let unlock = || {
@@ -356,9 +359,14 @@ fn for_agent(error: &DbError, config: &ConnectionConfig) -> String {
         | DbError::Undone => {
             let secrets = [&config.password, &config.ssh_secret];
             let secrets = secrets.into_iter().flatten().filter(|s| !s.is_empty());
-            secrets.fold(error.to_string(), |text, secret| {
+            let text = secrets.fold(error.to_string(), |text, secret| {
                 text.replace(secret.as_str(), "***")
-            })
+            });
+            // SQLite says neither the table nor the key.
+            match text.contains("FOREIGN KEY constraint failed") {
+                true => format!("{text}. {BROKEN_KEY}"),
+                false => text,
+            }
         }
         _ => "No se pudo completar la operación en la base de datos.".to_string(),
     }
@@ -398,6 +406,8 @@ mod tests {
         };
         let text = undone(DbError::Query("valor «clave-1» repetido".to_string()));
         assert!(text.contains("«***» repetido"), "{text}");
+        let text = undone(DbError::Query("FOREIGN KEY constraint failed".to_string()));
+        assert!(text.contains("otras tablas que dependen"), "{text}");
         for error in [
             DbError::Connection("db.interna no responde".to_string()),
             DbError::Internal("db.interna".to_string()),
