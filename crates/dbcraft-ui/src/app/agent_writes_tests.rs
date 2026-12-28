@@ -1,5 +1,6 @@
 //! From the proposal of an agent to the change in the database, through the window.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -92,7 +93,7 @@ impl World {
 #[test]
 fn a_change_goes_from_the_agent_to_the_database_through_the_button() {
     let mut world = World::new();
-    let mut sent = world.propose("DELETE FROM t WHERE a = 1");
+    let sent = RefCell::new(world.propose("DELETE FROM t WHERE a = 1"));
     assert_eq!(world.rows(), 2);
     world.approve();
     let window = world.window.as_mut().unwrap();
@@ -101,10 +102,18 @@ fn a_change_goes_from_the_agent_to_the_database_through_the_button() {
         dialog.is_some_and(|d| matches!(d.stage, Stage::Ended(..)))
     });
     place(window, "Cambios guardados");
+    // The user is told before anything is written down, so it may not be there yet.
+    let answer = RefCell::new(ProposalStatus::Pending);
+    window.wait_for("la respuesta para el agente", |_| {
+        let status = sent.borrow_mut().check(&world.store).unwrap();
+        let is_answered = matches!(status, ProposalStatus::Answered(_));
+        answer.replace(status);
+        is_answered
+    });
     assert_eq!(world.rows(), 1);
     let affected = vec![Some(1)];
     let done = ProposalStatus::Answered(ProposalAnswer::done(affected));
-    assert_eq!(sent.check(&world.store).unwrap(), done);
+    assert_eq!(answer.into_inner(), done);
 }
 
 #[test]

@@ -138,8 +138,9 @@ impl AppStore {
         if level < AgentAccess::Write {
             return self.store_agent_access(connection_id, level);
         }
-        // One transaction, so the connection cannot change between the check and the permission.
-        let tx = self.conn.unchecked_transaction()?;
+        // One transaction, so the connection cannot change between the check and the permission. It
+        // takes the write lock first: SQLite does not wait for others in one that has already read.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let config = self.connection_for_agents(connection_id)?;
         let config = config.ok_or(StorageError::ConnectionChanged)?;
         if let Some(refusal) = config.refuses_agent_writes() {
@@ -777,5 +778,27 @@ mod tests {
             drop((one, other));
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// Allowing to write reads before it writes. SQLite does not wait for others when a
+    /// transaction that has read wants to write: it fails at once.
+    #[test]
+    fn allowing_to_write_waits_for_another_program() {
+        let dir = std::env::temp_dir().join(format!("dbcraft-access-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.sqlite");
+        let vault = std::sync::Arc::new(crate::secrets::MemorySecretStore::new());
+        let mut store = AppStore::open_at_path(&path, vault).unwrap();
+        let mut cfg = ConnectionConfig::sqlite_file("ventas", "ventas.db");
+        cfg.color_tag = Some("dev".to_string());
+        store.save_connection(&cfg).unwrap();
+
+        crate::busy_tests::write_until_waited_for(&path, &mut store.conn);
+        store.set_agent_access(cfg.id, AgentAccess::Write).unwrap();
+        assert!(crate::busy_tests::has_ended());
+        let level = store.agent_grant(cfg.id).unwrap().level;
+        assert_eq!(level, AgentAccess::Write);
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

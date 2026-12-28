@@ -1,5 +1,7 @@
 mod agent_access;
 mod agent_activity;
+#[cfg(test)]
+mod busy_tests;
 mod connection_secrets;
 mod console_cipher;
 pub mod consoles;
