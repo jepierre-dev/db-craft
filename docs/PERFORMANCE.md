@@ -9,12 +9,12 @@ Version 0.4.0, built on 2026-12-28 and measured with `scripts/measure.ps1`, on W
 | Metric | Median | Range | Samples |
 |---|---|---|---|
 | Binary size, without `dbcraft-mcp` | 23.7 MB | | 1 |
-| Startup to first frame | 155 ms | 139–180 ms | 15 launches |
-| Private memory, idle | 66 MB | 65–66 MB | 3 launches |
+| Startup to first frame | 182 ms | 153–207 ms | 15 launches |
+| Private memory, idle | 66 MB | 66–66 MB | 3 launches |
 | Working set, idle | 100 MB | 100–100 MB | 3 launches |
-| CPU, idle | 0.0% of one core | 0.0–1.6% | 30 seconds |
+| CPU, idle | 0.0% of one core | 0.0–1.6% | 25 seconds |
 
-A second run right after gave 165 ms, 65 MB, 100 MB and 0.0%: differences of 10 ms in startup are noise. Here 1 MB is 1,048,576 bytes.
+Startup changes from one run of the script to the next: two more gave 170 and 185 ms, and a build of the same day, a few changes earlier, 155 and 165 ms. Here 1 MB is 1,048,576 bytes.
 
 | Earlier versions | Binary | Startup | Private memory | Working set | CPU |
 |---|---|---|---|---|---|
