@@ -59,6 +59,33 @@ fn lay_out(
     ui.fonts(|f| f.layout_job(job))
 }
 
+/// A warning: amber, wrapped, with the sign in front and any misleading character marked in red,
+/// so a table name an agent chose cannot hide one inside a notice.
+pub fn warning_line(ui: &Ui, p: &Palette, shown: &ShownText) -> Arc<Galley> {
+    let wrap = TextWrapping::wrap_at_width(ui.available_width());
+    let mut job = LayoutJob {
+        wrap,
+        ..LayoutJob::default()
+    };
+    job.append("⚠ ", 0.0, TextFormat::simple(font(), p.warning));
+    for (text, style) in shown.part(0..shown.text.len()) {
+        let mut format = TextFormat::simple(font(), color_or_warning(style, p));
+        if style == Style::Mark {
+            format.background = p.danger_bg;
+        }
+        job.append(text, 0.0, format);
+    }
+    ui.fonts(|f| f.layout_job(job))
+}
+
+/// A marked character is always red; the rest of a warning stays amber.
+fn color_or_warning(style: Style, p: &Palette) -> Color32 {
+    match style {
+        Style::Mark => p.danger,
+        _ => p.warning,
+    }
+}
+
 /// Whole, in as many lines as it needs.
 pub fn wrapped(ui: &mut Ui, p: &Palette, shown: &ShownText) {
     let wrap = TextWrapping::wrap_at_width(ui.available_width());

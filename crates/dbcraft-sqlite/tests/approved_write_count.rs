@@ -249,3 +249,49 @@ async fn what_depends_on_it_is_known_before_asking() {
     }
     assert_eq!(shop.rows(), ALL);
 }
+
+/// Tables as they are left by a program that registers its own functions and collations.
+const ODD: &str = "
+    CREATE TABLE rara (id INTEGER PRIMARY KEY, a TEXT CHECK (length(a) > 0));
+    CREATE TABLE otra (id INTEGER PRIMARY KEY, a TEXT COLLATE NOCASE UNIQUE);
+    PRAGMA writable_schema = ON;
+    UPDATE sqlite_master SET sql = replace(sql, 'length', 'mi_funcion') WHERE name = 'rara';
+    UPDATE sqlite_master SET sql = replace(sql, 'NOCASE', 'MIORDEN') WHERE name = 'otra';
+    PRAGMA writable_schema = RESET";
+
+#[tokio::test]
+async fn an_odd_table_does_not_hide_what_the_others_lose() {
+    let shop = Shop::new(ODD);
+    let foreseen = shop.foresee("DELETE FROM cliente WHERE id = 1").await;
+    assert_eq!(foreseen.effects.len(), 1);
+    assert_eq!(foreseen.effects[0].deletes_in, ["pedido", "linea"]);
+    assert!(foreseen.incomplete);
+    let foreseen = shop.foresee("DROP TABLE cliente").await;
+    assert!(foreseen.refusal.is_some() && foreseen.incomplete);
+}
+
+#[tokio::test]
+async fn a_rehearsal_that_ends_halfway_says_so() {
+    let slow = "CREATE TABLE lento AS WITH RECURSIVE n(i) AS \
+                (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) AS m FROM n";
+    let shop = Shop::new("CREATE VIRTUAL TABLE texto USING fts5(a)");
+    for (sql, is_incomplete) in [
+        (
+            format!("{slow}; ALTER TABLE cliente RENAME TO viejo; DELETE FROM viejo"),
+            true,
+        ),
+        // Full-text tables are not copied.
+        (
+            "ALTER TABLE texto RENAME TO t; DELETE FROM suelta".to_string(),
+            true,
+        ),
+        // A row that does not fit changes nothing of what comes next.
+        (
+            "INSERT INTO nota VALUES (9); DELETE FROM suelta".to_string(),
+            false,
+        ),
+        ("INSERT INTO texto VALUES ('uno')".to_string(), false),
+    ] {
+        assert_eq!(shop.foresee(&sql).await.incomplete, is_incomplete, "{sql}");
+    }
+}

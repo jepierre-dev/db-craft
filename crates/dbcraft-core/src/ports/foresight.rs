@@ -18,6 +18,9 @@ pub struct Foresight {
     pub effects: Vec<SideEffect>,
     /// Why it will not be run, in Spanish, so that the user is not even asked.
     pub refusal: Option<String>,
+    /// The rehearsal could not be finished, so `effects` may be short. The user and the agent are
+    /// told, and the number of rows is never presented as complete.
+    pub incomplete: bool,
 }
 
 impl SideEffect {
@@ -47,13 +50,14 @@ impl SideEffect {
         )
     }
 
-    /// For an agent that deletes a whole table, mostly to make it again with other columns.
+    /// For an agent that deletes a whole table, mostly to make it again with other columns. Like
+    /// every reason, without its last full stop.
     pub fn refusal_to_drop(&self) -> String {
         format!(
             "{}. Volver a crear la tabla no las devuelve. Para cambiar columnas usa ALTER TABLE \
              con ADD, RENAME o DROP COLUMN. Si hay que rehacerla entera, pide al usuario que use el \
              editor de tablas de DB Craft, que conserva las demás. Si esas filas sobran de verdad, \
-             proponlo antes con un DELETE o un UPDATE aparte.",
+             proponlo antes con un DELETE o un UPDATE aparte",
             self.description()
         )
     }

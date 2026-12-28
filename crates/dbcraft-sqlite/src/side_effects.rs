@@ -48,6 +48,10 @@ fn verb_at(sql: &str) -> Option<(usize, Verb)> {
     })
 }
 
+pub(crate) fn writes_rows(sql: &str) -> bool {
+    verb_at(sql).is_some_and(|(_, verb)| verb != Verb::DropTable)
+}
+
 /// A statement that replaces rows, whose table could not be read: its silent deletions cannot be
 /// counted, so it must not be run with a number that looks complete.
 pub(crate) fn replaces_unknown_table(sql: &str) -> bool {

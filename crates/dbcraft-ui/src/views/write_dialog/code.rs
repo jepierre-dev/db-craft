@@ -1,14 +1,12 @@
 //! The warnings and the SQL, painted so that it is known which of their lines are whole on screen.
 
-use std::sync::Arc;
-
 use egui::text::TextWrapping;
 use egui::{
-    pos2, vec2, Align, Align2, CornerRadius, Galley, Label, Margin, Rect, RichText, Sense, Stroke,
-    Ui, WidgetInfo, WidgetText, WidgetType,
+    pos2, vec2, Align, Align2, CornerRadius, Label, Margin, Rect, Sense, Stroke, Ui, WidgetInfo,
+    WidgetType,
 };
 
-use super::text::{font, layout, part};
+use super::text::{font, layout, part, warning_line};
 use crate::state::write_reading::{CodeRow, CodeRows, Page, Reading};
 use crate::state::write_shown::ShownText;
 use crate::theme::Palette;
@@ -68,7 +66,7 @@ fn covers(ui: &Ui) -> Vec<Rect> {
 pub fn render(
     ui: &mut Ui,
     p: &Palette,
-    warnings: &[String],
+    warnings: &[ShownText],
     header: impl FnOnce(&mut Ui),
     sql: &ShownText,
     sql_lines: usize,
@@ -76,8 +74,9 @@ pub fn render(
 ) {
     let mut painted = Painted::new(ui);
     for (line, warning) in warnings.iter().enumerate() {
-        let text = RichText::new(format!("⚠ {warning}")).color(p.warning);
-        let galley = whole(ui, text);
+        // Every name in a warning comes from the database or the agent and was already marked, so
+        // a direction mark or a line break hidden in a table name cannot pass for text.
+        let galley = warning_line(ui, p, warning);
         let label = ui.add(Label::new(galley.clone()));
         for row in &galley.rows {
             let rect = row.rect.translate(label.rect.min.to_vec2());
@@ -130,11 +129,6 @@ pub fn render(
             }
         }
     }
-}
-
-fn whole(ui: &Ui, text: RichText) -> Arc<Galley> {
-    let wrap = Some(egui::TextWrapMode::Wrap);
-    WidgetText::from(text).into_galley(ui, wrap, ui.available_width(), egui::TextStyle::Body)
 }
 
 struct Code {
