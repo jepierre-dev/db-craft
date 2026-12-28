@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use dbcraft_core::{
     split_statements, ApprovedWrite, CommitPermit, ConnectionConfig, DatabaseDriver, DbError,
-    EngineKind, Foresight, WriteError, WriteLimits, WriteReport,
+    EngineKind, Foresight, SideEffect, WriteError, WriteLimits, WriteReport,
 };
 use dbcraft_sqlite::SqliteDriver;
 use rusqlite::Connection;
@@ -313,7 +313,8 @@ async fn a_rehearsal_that_ends_halfway_says_so() {
     let endless = "INSERT INTO nota WITH RECURSIVE n(i) AS \
                    (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n";
     // Enough for the clock to be looked at while reading the keys.
-    let many = (0..400).map(|i| format!("CREATE TABLE z{i} (a REFERENCES suelta (id));"));
+    let many = (0..400)
+        .map(|i| format!("CREATE TABLE z{i} (a REFERENCES suelta (id) ON UPDATE CASCADE);"));
     let many: String = many.collect();
     let shop = Shop::new(&format!("CREATE VIRTUAL TABLE texto USING fts5(a); {many}"));
     for (sql, is_incomplete) in [
@@ -334,9 +335,85 @@ async fn a_rehearsal_that_ends_halfway_says_so() {
             false,
         ),
         ("INSERT INTO texto VALUES ('uno')".to_string(), false),
+        ("UPDATE texto SET a = 'uno'".to_string(), false),
     ] {
         assert_eq!(shop.foresee(&sql).await.incomplete, is_incomplete, "{sql}");
     }
+}
+
+/// The key of a country is in its cities, and the one of a city in its streets.
+const PLACES: &str = "
+    CREATE TABLE pais (id INTEGER PRIMARY KEY, codigo TEXT UNIQUE, nombre TEXT);
+    CREATE TABLE ciudad (pais TEXT UNIQUE REFERENCES pais (codigo)
+        ON UPDATE CASCADE ON DELETE SET NULL);
+    CREATE TABLE calle (ciudad TEXT REFERENCES ciudad (pais) ON UPDATE CASCADE);
+    CREATE TABLE sello (pais INTEGER REFERENCES pais ON UPDATE SET NULL);
+    CREATE TABLE vacio (pais TEXT REFERENCES pais (codigo) ON UPDATE CASCADE);
+    CREATE TABLE fijo (pais TEXT REFERENCES pais (codigo));
+    INSERT INTO pais VALUES (1, 'co', 'Colombia'), (2, 'pe', 'Perú');
+    INSERT INTO ciudad VALUES ('co');
+    INSERT INTO calle VALUES ('co');
+    INSERT INTO sello VALUES (1);";
+
+#[tokio::test]
+async fn changing_a_key_names_the_tables_that_change_with_it() {
+    let shop = Shop::new(PLACES);
+    let by_code = &["calle", "ciudad"][..];
+    for (sql, changes) in [
+        ("UPDATE pais SET codigo = 'x' WHERE id = 1", by_code),
+        (
+            "UPDATE main.PAIS SET (nombre, \"Codigo\") = ('a', 'x')",
+            by_code,
+        ),
+        (
+            "INSERT INTO pais VALUES (1, 'x', '') ON CONFLICT (id) DO UPDATE SET codigo = 'x'",
+            by_code,
+        ),
+        (
+            "ALTER TABLE pais RENAME TO p; UPDATE p SET codigo = 'x'",
+            by_code,
+        ),
+        // The key that is the `rowid`, however it is called.
+        ("UPDATE pais SET id = 9 WHERE id = 1", &["sello"]),
+        ("UPDATE pais SET rowid = 9 WHERE id = 1", &["sello"]),
+        ("UPDATE pais SET nombre = 'x'", &[]),
+        ("UPDATE calle SET ciudad = NULL", &[]),
+    ] {
+        let foreseen = shop.foresee(sql).await;
+        assert!(!foreseen.incomplete, "{sql}");
+        let mut found: Vec<_> = foreseen
+            .effects
+            .iter()
+            .flat_map(|e| &e.changes_in)
+            .collect();
+        found.sort();
+        assert_eq!(found, changes, "{sql}");
+        let others = |e: &SideEffect| e.deletes_in.is_empty() && e.detaches_in.is_empty();
+        assert!(foreseen.effects.iter().all(others), "{sql}");
+    }
+    // The city loses its country, and its streets go after it.
+    let foreseen = shop.foresee("DELETE FROM pais WHERE id = 1").await;
+    assert_eq!(foreseen.effects[0].detaches_in, ["ciudad"]);
+    assert_eq!(foreseen.effects[0].changes_in, ["calle"]);
+
+    // A view is not in the copy, so this one cannot be read there.
+    let view = "CREATE VIEW v AS SELECT 'x' AS a; UPDATE pais SET codigo = (SELECT a FROM v)";
+    assert!(!shop.foresee(view).await.incomplete);
+    shop.other()
+        .execute_batch("CREATE VIEW w AS SELECT 'x' AS a")
+        .unwrap();
+    let sql = "UPDATE pais SET codigo = (SELECT a FROM w)";
+    assert!(shop.foresee(sql).await.incomplete);
+
+    // What was foreseen is what happens.
+    let report = shop
+        .write("UPDATE pais SET codigo = 'x' WHERE id = 1", 9)
+        .await;
+    let report = report.unwrap();
+    assert_eq!(
+        (report.affected, report.elsewhere),
+        (vec![Some(3)], vec![2])
+    );
 }
 
 /// Its triggers say what it does.

@@ -52,15 +52,19 @@ impl Far {
         }
     }
 
-    /// Of another agent.
-    fn propose(&self, sql: &str) -> SentProposal {
-        let content = ProposalContent {
+    fn content(&self, sql: &str) -> ProposalContent {
+        ProposalContent {
             connection_id: self.id,
             sql: sql.to_string(),
             max_rows: Some(9),
             client: None,
             reason: None,
-        };
+        }
+    }
+
+    /// Of another agent.
+    fn propose(&self, sql: &str) -> SentProposal {
+        let content = self.content(sql);
         until("a window", || {
             let store = &self.scene.store;
             store
@@ -144,6 +148,30 @@ fn nothing_is_shown_before_looking_nor_after_being_withdrawn() {
     let proposal = scene.received();
     assert_eq!(proposal.id(), sent.id());
     assert_eq!(*proposal.foresight(), INCOMPLETE);
+}
+
+#[test]
+fn a_proposal_that_expires_while_it_looks_is_never_shown() {
+    let far = Far::new(Scene::new());
+    let scene = &far.scene;
+    // Less than what looking at it takes.
+    let left = Duration::from_millis(2_500);
+    let content = far.content("DELETE FROM uno");
+    let mut sent = until("a window", || {
+        let age = dbcraft_storage::PROPOSAL_LIFETIME - left;
+        let created = (chrono::Utc::now() - age).timestamp_millis();
+        let store = &scene.store;
+        store
+            .deliver_proposal_of(created, Uuid::from_u128(1), &content)
+            .unwrap()
+    });
+    far.wait_until_it_looks();
+    assert_eq!(scene.outcomes(), [], "it had not expired yet");
+    scene.assert_recorded(&[AgentOutcome::Expired]);
+    assert_eq!(scene.answer(&mut sent), ProposalAnswer::Expired);
+    // Neither it nor that it is gone: the first thing that the user sees is the next one.
+    let next = scene.propose("DELETE FROM t", 9);
+    assert_eq!(scene.received().id(), next.id());
 }
 
 /// Once it is told to, it waits for the user, who is not there.

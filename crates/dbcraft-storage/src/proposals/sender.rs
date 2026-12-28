@@ -53,7 +53,9 @@ impl AppStore {
         self.deliver_proposal_of(now_ms(), server, content)
     }
 
-    pub(super) fn deliver_proposal_of(
+    /// As if it had been sent at that time. For tests: it can only be older, never live longer.
+    #[doc(hidden)]
+    pub fn deliver_proposal_of(
         &self,
         created_ms: i64,
         server: Uuid,

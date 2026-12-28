@@ -8,6 +8,7 @@ mod driver;
 mod foresight;
 mod guarded;
 mod introspection;
+mod key_changes;
 mod migrator;
 mod reader;
 mod replaced_rows;

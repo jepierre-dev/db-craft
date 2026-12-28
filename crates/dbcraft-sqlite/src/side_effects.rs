@@ -170,7 +170,13 @@ pub(crate) fn of_deleting(
 }
 
 pub(crate) fn is_empty(effect: &SideEffect) -> bool {
-    effect.deletes_in.is_empty() && effect.detaches_in.is_empty()
+    let SideEffect {
+        deletes_in,
+        detaches_in,
+        changes_in,
+        ..
+    } = effect;
+    deletes_in.is_empty() && detaches_in.is_empty() && changes_in.is_empty()
 }
 
 #[cfg(test)]

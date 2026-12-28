@@ -391,7 +391,8 @@ already taken from a sequence never come back, and the result of an undone chang
   next one finds. The tables are copied one by one: one that this engine cannot make, because it uses a
   function or a collation of another program, is left out. A `DROP TABLE` that would change rows of other
   tables is refused without asking: it is almost always the agent making a table again, and nobody expects
-  that to delete the rows of others.
+  that to delete the rows of others. The tables that change with a key (`ON UPDATE`) are the ones that SQLite
+  says it would write in, when it prepares the statement on that copy (`key_changes.rs`).
 - PostgreSQL follows `pg_constraint` from each table with a `DELETE`, or whose key an `UPDATE` may change,
   through `CASCADE`, `SET NULL` and `SET DEFAULT`. The tables are read in the text (`written_tables.rs`), and
   nothing is prepared, because that would already lock them. It needs a connection, so it asks the vault for

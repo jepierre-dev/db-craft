@@ -13,8 +13,9 @@ use dbcraft_core::{
 use rusqlite::{Connection, Error, OpenFlags};
 
 use crate::approved_write::{authorize, harden, Hook, NO_AUTHORIZER};
+use crate::key_changes::changed_with;
 use crate::replaced_rows::replaces_by_itself;
-use crate::side_effects::{has_rows, is_empty, of_deleting, target, writes_rows, Verb};
+use crate::side_effects::{has_rows, is_empty, of_deleting, target, writes_rows, Target, Verb};
 
 /// The user is waiting for the question.
 const TIME: Duration = Duration::from_secs(2);
@@ -112,14 +113,18 @@ fn look_at(
     let may_delete = matches!(target.verb, Verb::Delete | Verb::DropTable)
         || target.replaces
         || replaces_by_itself(copy, &target.table)?;
-    if !may_delete || is_in(emptied, &target.table) {
+    if is_in(emptied, &target.table) {
         return Ok(());
     }
     copy.authorizer(NO_AUTHORIZER)?;
-    let raw = of_deleting(copy, i, &target.table);
+    let raw = effect_of(copy, i, sql, &target, may_delete, found);
     copy.authorizer(Some(authorize as Hook))?;
     let raw = raw?;
-    let effect = without_emptied(with_rows(file, raw.clone())?, emptied);
+    let mut effect = without_emptied(with_rows(file, raw.clone())?, emptied);
+    // A deletion only changes the key of others through the rows that lose theirs.
+    if target.verb == Verb::Delete && effect.detaches_in.is_empty() {
+        effect.changes_in.clear();
+    }
     // A drop that still reaches rows of other tables is refused before asking.
     if target.verb == Verb::DropTable
         && exists(file, &target.table)?
@@ -138,6 +143,38 @@ fn look_at(
         }
     }
     Ok(())
+}
+
+/// Without looking yet at which tables have rows.
+fn effect_of(
+    copy: &mut Connection,
+    i: usize,
+    sql: &str,
+    target: &Target,
+    may_delete: bool,
+    found: &mut Foresight,
+) -> Result<SideEffect, Error> {
+    let mut effect = match may_delete {
+        true => of_deleting(copy, i, &target.table)?,
+        false => SideEffect {
+            statement: i,
+            table: target.table.clone(),
+            ..SideEffect::default()
+        },
+    };
+    // No key can point to a full-text table. One that could not be copied is already said.
+    if !exists(copy, &target.table)? {
+        return Ok(effect);
+    }
+    match changed_with(copy, sql, target) {
+        Ok(mut changed) => {
+            changed.retain(|t| !is_in(&effect.deletes_in, t) && !is_in(&effect.detaches_in, t));
+            effect.changes_in = changed;
+        }
+        // It names something that is not in the copy, as a view.
+        Err(_) => found.incomplete = true,
+    }
+    Ok(effect)
 }
 
 /// Copies the structure of every ordinary table. Returns whether all of them could be made: one
@@ -178,7 +215,11 @@ fn add(tables: &mut Vec<String>, name: &str) {
 
 /// Drops from the effect the tables that are already empty by an earlier statement.
 fn without_emptied(mut effect: SideEffect, emptied: &[String]) -> SideEffect {
-    for list in [&mut effect.deletes_in, &mut effect.detaches_in] {
+    for list in [
+        &mut effect.deletes_in,
+        &mut effect.detaches_in,
+        &mut effect.changes_in,
+    ] {
         list.retain(|table| !is_in(emptied, table));
     }
     effect
@@ -195,7 +236,11 @@ fn exists(file: &Connection, table: &str) -> Result<bool, Error> {
 fn with_rows(file: &Connection, mut effect: SideEffect) -> Result<SideEffect, Error> {
     let may_have = |table: &str| Ok::<_, Error>(!exists(file, table)? || has_rows(file, table)?);
     let is_vain = !may_have(&effect.table)?;
-    for list in [&mut effect.deletes_in, &mut effect.detaches_in] {
+    for list in [
+        &mut effect.deletes_in,
+        &mut effect.detaches_in,
+        &mut effect.changes_in,
+    ] {
         let mut kept = Vec::new();
         for table in list.drain(..) {
             if !is_vain && may_have(&table)? {
