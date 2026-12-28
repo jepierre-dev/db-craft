@@ -159,8 +159,9 @@ pub enum WriteError {
         error: DbError,
     },
     #[error(
-        "Cambiaría {affected} filas, contando las que cambian en cascada, por triggers o reglas, \
-         y el máximo aprobado es {max}. Se deshizo todo: no se guardó nada"
+        "Cambiaría {affected} filas, contando también las que no dice la sentencia (en cascada, por \
+         triggers o reglas, reemplazadas o en tablas internas del motor), y el máximo aprobado es \
+         {max}. Se deshizo todo: no se guardó nada"
     )]
     TooManyRows { affected: u64, max: u64 },
     /// `CommitPermit` refused.
