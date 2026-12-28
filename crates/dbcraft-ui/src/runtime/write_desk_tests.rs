@@ -167,6 +167,16 @@ impl Scene {
         self.history().into_iter().map(|(o, _)| o).collect()
     }
 
+    /// The agent gets its answer a moment before it is written down, and what is written says
+    /// that nobody knows until it is complete.
+    fn assert_recorded(&self, expected: &[AgentOutcome]) {
+        let deadline = Instant::now() + PROMPT;
+        while self.outcomes() != expected && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(self.outcomes(), expected);
+    }
+
     fn session(&self) -> String {
         let sql = "SELECT session FROM agent_approver";
         self.local().query_row(sql, [], |row| row.get(0)).unwrap()
@@ -269,7 +279,7 @@ fn a_change_that_fails_undoes_everything_and_says_where() {
         WriteEnd::Ran(Err(WriteError::TooManyRows { max: 2, .. }))
     ));
     assert_eq!(scene.values(), [1, 2, 3]);
-    assert_eq!(scene.outcomes(), [AgentOutcome::Failed; 2]);
+    scene.assert_recorded(&[AgentOutcome::Failed; 2]);
 }
 
 #[test]
@@ -320,7 +330,7 @@ fn what_changes_before_the_click_is_not_run() {
     }
     assert_eq!(scene.answer(&mut sent), ProposalAnswer::Void);
     assert_eq!(scene.values(), [1, 2, 3]);
-    assert_eq!(scene.outcomes(), [AgentOutcome::Void; 2]);
+    scene.assert_recorded(&[AgentOutcome::Void; 2]);
 }
 
 #[test]
@@ -335,7 +345,7 @@ fn what_the_agent_takes_back_is_not_run() {
     scene.approve(proposal);
     assert_eq!(why_not(scene.ended(id)), GONE);
     assert_eq!(scene.values(), [1, 2, 3]);
-    assert_eq!(scene.outcomes(), [AgentOutcome::Void]);
+    scene.assert_recorded(&[AgentOutcome::Void]);
 }
 
 /// Each one with a change that would never end by itself.
@@ -393,7 +403,7 @@ fn what_is_running_stops_when_something_changes() {
             _ => panic!("it had to stop: {expected}"),
         }
         assert_eq!(scene.values(), [1, 2, 3], "{expected}");
-        assert_eq!(scene.outcomes(), [AgentOutcome::Failed]);
+        scene.assert_recorded(&[AgentOutcome::Failed]);
     };
     std::thread::scope(|scope| {
         for act in acts {
@@ -419,7 +429,7 @@ fn a_no_is_remembered() {
         AgentOutcome::Denied,
         AgentOutcome::Denied,
     ];
-    assert_eq!(scene.outcomes(), expected);
+    scene.assert_recorded(&expected);
 
     // The permission goes away even if the proposal went first.
     let mut sent = scene.propose("DELETE FROM t WHERE a = 1", 9);
@@ -569,7 +579,7 @@ fn closing_undoes_what_runs_and_the_other_window_takes_over() {
     ));
     assert_eq!(scene.answer(&mut waiting), ProposalAnswer::Void);
     assert_eq!(scene.values(), [1, 2, 3]);
-    assert_eq!(scene.outcomes(), [AgentOutcome::Failed, AgentOutcome::Void]);
+    scene.assert_recorded(&[AgentOutcome::Failed, AgentOutcome::Void]);
 
     scene.desk = Some(other);
     scene.wait_for_another_approver(&last);

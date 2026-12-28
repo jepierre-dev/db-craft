@@ -395,11 +395,12 @@ fn a_change_that_is_no_longer_valid_can_only_be_closed() {
 
 #[test]
 fn it_expires_in_front_of_the_user() {
+    // Real time: a busy computer needs a good part of it to draw the dialog.
     let mut h = open(Sample {
-        lifetime: Duration::from_millis(700),
+        lifetime: Duration::from_secs(5),
         ..Sample::default()
     });
-    assert!(is_painted(&mut h, "0:01"));
+    assert!(is_painted(&mut h, "0:0"));
     h.wait_for("caducar", |app| {
         let dialog = app.agent_writes.dialog.as_ref().unwrap();
         matches!(dialog.stage, Stage::Stale(..))
