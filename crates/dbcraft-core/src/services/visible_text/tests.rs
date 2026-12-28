@@ -101,6 +101,112 @@ fn only_a_return_without_its_line_break_is_marked() {
     assert_eq!(found, counts(2, 0, 0));
 }
 
+/// Where a row is cut nobody would see how many there are, nor which ones.
+#[test]
+fn blanks_that_are_not_seen_are_marked_inside_quotes() {
+    let shown = |text: &str| {
+        let text = text.replace("[s]", "⟦U+0020⟧").replace("[t]", "⟦U+0009⟧");
+        text.replace("[r]", "⟦U+000D⟧").replace("[n]", "⟦U+000A⟧")
+    };
+    let cases = [
+        ("a  b", "a [s]b"),
+        ("a   b c", "a [s][s]b c"),
+        ("a\tb", "a[t]b"),
+        ("a\t b", "a[t][s]b"),
+        ("a \tb", "a [t]b"),
+        (" a", "[s]a"),
+        ("a ", "a[s]"),
+        (" ", "[s]"),
+        ("  ", "[s][s]"),
+        ("año  ñ", "año [s]ñ"),
+    ];
+    let lines = [
+        ("a\nb", "a[n]b"),
+        ("a\r\nb", "a[r][n]b"),
+        ("a \nb", "a [n]b"),
+        ("a\n  b", "a[n][s][s]b"),
+    ];
+    let names = [
+        ("\"", "\"", EngineKind::Postgres),
+        ("\"", "\"", EngineKind::Sqlite),
+        ("`", "`", EngineKind::Sqlite),
+        ("[", "]", EngineKind::Sqlite),
+    ];
+    let strings = [
+        ("'", "'", EngineKind::Postgres),
+        ("'", "'", EngineKind::Sqlite),
+        ("E'", "'", EngineKind::Postgres),
+        ("$$", "$$", EngineKind::Postgres),
+        ("$t$", "$t$", EngineKind::Postgres),
+    ];
+    let check = |(open, close, engine): (&str, &str, EngineKind), text: &str, expected: &str| {
+        let sql = format!("a  =\t{open}{text}{close}  \r\n  , b");
+        let visible = visible_sql(&sql, engine, |_| true);
+        let whole = format!("a  =\t{open}{expected}{close}  \r\n  , b");
+        assert_eq!(painted(&visible), whole, "{engine:?}");
+        let marks = expected.matches('⟦').count();
+        assert_eq!(visible.counts, counts(marks, 0, 0), "{sql:?}");
+    };
+    for quotes in names {
+        for (text, expected) in cases.iter().chain(&lines) {
+            check(quotes, text, &shown(expected));
+        }
+    }
+    for quotes in strings {
+        for (text, expected) in cases {
+            check(quotes, text, &shown(expected));
+        }
+        // Of several lines, it is shown as it is written.
+        for text in ["a\n  b\t\n", " a  b\r\n c "] {
+            check(quotes, text, text);
+        }
+    }
+}
+
+/// A row can also be cut behind a sign, and then one space there is not seen either.
+#[test]
+fn one_space_after_a_sign_is_marked_in_a_long_piece() {
+    for (before, after, is_marked) in [
+        ("a,", "b".repeat(100), true),
+        ("https://", "b".repeat(100), true),
+        (&*format!("{}-", "a".repeat(50)), "b".repeat(20), true),
+        (&*format!("{},", "a".repeat(20)), "b".repeat(20), false),
+        // It would not be cut there without the space.
+        ("a", "b".repeat(100), false),
+    ] {
+        for (open, close) in [("\"", "\""), ("'", "'")] {
+            let (text, found) = sql(&format!("a = {open}{before} {after}{close}"));
+            assert_eq!(text.contains("⟦U+0020⟧"), is_marked, "{text}");
+            assert_eq!(found, counts(usize::from(is_marked), 0, 0));
+        }
+        // Outside the quotes it changes nothing.
+        assert_eq!(sql(&format!("{before} {after}")).1.total(), 0);
+    }
+    let text = "'Calle 5, n.º 12, 3.º - 1.ª; Bogotá (ana@ejemplo.com, eva@ejemplo.com)'";
+    assert_eq!(sql(text).1.total(), 0);
+}
+
+#[test]
+fn the_layout_of_ordinary_sql_has_no_marks() {
+    for engine in [EngineKind::Postgres, EngineKind::Sqlite] {
+        for text in [
+            "UPDATE  t\r\n\tSET a   = 'uno',\r\n\t    bb  = 'dos tres'  -- nota  larga\t\r\n",
+            "INSERT INTO \"Número cuenta\"  (a,    b)\nVALUES ('x',  1),\n       ('yy', 2) ;  ",
+            "/*  a\t\r\n  b */ DELETE FROM t WHERE a = '' AND \"b\" = 'it''s'  ",
+            "a[1]  = 2",
+        ] {
+            let found = visible_sql(text, engine, |_| true).counts;
+            assert_eq!(found.total(), 0, "{text:?}");
+        }
+    }
+    // Without their closing quotes there is nothing to run, but it does not fail either.
+    for text in ["'", "' ", "\" ", "$$ ", "$$", "E'", "[ ", "$a$ $a"] {
+        for engine in [EngineKind::Postgres, EngineKind::Sqlite] {
+            visible_sql(text, engine, |_| true);
+        }
+    }
+}
+
 #[test]
 fn what_is_not_latin_is_marked_only_in_code() {
     // Cyrillic, Greek, a click, phonetic, full-width, mathematical, Kelvin, and a sign.
@@ -111,7 +217,14 @@ fn what_is_not_latin_is_marked_only_in_code() {
             assert_eq!(text, format!("{before}{code}{after}"));
             assert_eq!(found, counts(0, 0, 1), "{code}");
         }
-        for text in ["'?'", "E'\\'?'", "$$ ? $$", "$t$?$t$", "-- ?", "/* ? */ a"] {
+        for text in [
+            "'?'",
+            "E'\\'?'",
+            "$$a ? b$$",
+            "$t$?$t$",
+            "-- ?",
+            "/* ? */ a",
+        ] {
             let text = text.replace('?', &c.to_string());
             assert_eq!(sql(&text), (text.clone(), counts(0, 0, 0)));
         }
@@ -257,7 +370,7 @@ fn control_characters_are_found_to_refuse_them() {
 fn a_long_text_is_read_once_and_nothing_is_lost() {
     let pieces = [
         "a", "\u{a0}", "а", "аa", "$", "$a", "$a-", "$a$", "'", "E'\\", "\"", "/*", "/**/",
-        "-- ñ\n", "ñ;", "\r",
+        "-- ñ\n", "ñ;", "\r", "' ", "\"  ", "'\n ", " ", ", ",
     ];
     for piece in pieces {
         let text = piece.repeat(16_000 / piece.len());
@@ -292,5 +405,15 @@ fn time_grows_with_the_length() {
             start.elapsed()
         });
         println!("{piece:?}: {times:?}");
+    }
+    // One string with all the blanks, one that keeps its layout, and a name.
+    for (open, piece) in [("'", " "), ("'\n", " "), ("\"", "\t"), ("'", ", ")] {
+        let times = [16_000, 160_000, 1_600_000].map(|size| {
+            let text = format!("{open}{}{}", piece.repeat(size), &open[..1]);
+            let start = std::time::Instant::now();
+            std::hint::black_box(visible_sql(&text, EngineKind::Postgres, |_| true));
+            start.elapsed()
+        });
+        println!("{open:?} and {piece:?}: {times:?}");
     }
 }

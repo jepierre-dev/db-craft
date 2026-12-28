@@ -368,6 +368,14 @@ without frames may have been spent behind another window.
   one glyph, and a text from right to left has more glyphs than characters. If the rows are not
   exactly the whole text, nothing is shown, the dialog says that it cannot show all of the SQL, and it cannot
   be approved.
+- Nobody can see how many blanks there are where a row is cut, and in a quoted name or in a string they
+  make another name or another value. So `visible_text.rs` marks in red, inside the quotes, every tab and
+  line break; a space after another blank or next to a quote; and one after a sign when the text around it
+  has no other blank for 60 characters, because the row could be cut behind that sign anyway. The dialog
+  counts them as invisible characters. The layout outside the quotes, and in comments, has no marks.
+- **Limit.** A string of several lines, such as the body of a letter, is shown with its layout and without
+  those marks. In one, a tab looks like spaces, CRLF like LF, and the blanks at the end of a line are not
+  seen. A quoted name has no such exception.
 - It proves that the lines were in front of the user, not that somebody read them.
 
 **The same change twice.** An agent that got no answer, or that insists, can get a change approved twice
