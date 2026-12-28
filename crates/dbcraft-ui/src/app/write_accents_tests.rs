@@ -1,0 +1,195 @@
+//! Text whose glyphs are not its characters, one by one: accents apart from their letter, emoji,
+//! other alphabets. What is approved has to be what was in front, all of it.
+
+use egui::{Modifiers, Shape};
+
+use super::tests::Harness;
+use super::write_dialog_tests::{is_painted, open, receive, review, try_to_approve};
+use super::write_reading_tests::{read_all, sql_on_screen};
+use crate::state::write_review::samples::Sample;
+use crate::test_frames::run_hidden;
+use crate::views::write_dialog::{code_font, OVERHANG};
+
+const NONE: Modifiers = Modifiers::NONE;
+
+fn asks(sql: &str) -> Sample {
+    Sample {
+        sql: sql.to_string().leak(),
+        connection: Some(uuid::Uuid::nil()),
+        ..Sample::default()
+    }
+}
+
+fn is_read(h: &Harness) -> bool {
+    let dialog = h.app.agent_writes.dialog.as_ref().unwrap();
+    dialog.reading.is_complete()
+}
+
+/// It fits on the screen, so its rows one after another are all of it.
+fn assert_all_in_front(sql: &str) {
+    let mut h = open(asks(sql));
+    let dialog = h.app.agent_writes.dialog.as_ref().unwrap();
+    let whole = dialog.shown.as_ref().unwrap().sql.text.replace('\n', "");
+    let output = h.frame(Vec::new(), NONE);
+    let rows = sql_on_screen(&output, h.screen);
+    assert_eq!(rows.concat(), whole, "{rows:#?}");
+    read_all(&mut h);
+    assert_eq!(try_to_approve(&mut h), 1, "{sql:?}");
+}
+
+#[test]
+fn accents_do_not_hide_the_end() {
+    let accents = |n: usize| "x\u{301}".repeat(n);
+    for sql in [
+        format!("UPDATE t SET a = '{}' WHERE id = 1 OR id > 0", accents(14)),
+        format!(
+            "UPDATE t SET a = 1 -- {}\nWHERE id = 7\nOR id > 0",
+            accents(9)
+        ),
+        format!(
+            "UPDATE t SET a = '{}' WHERE id = 1;\nDELETE FROM clientes WHERE id > 0",
+            accents(33)
+        ),
+        // The cut used to fall inside a character.
+        format!(
+            "UPDATE t SET a = '{}'\n, b = 'ññññññ'\nWHERE id = 1",
+            accents(1)
+        ),
+        // Several rows of the same line.
+        format!("UPDATE t SET a = '{}' WHERE id = 1 OR id > 0", accents(400)),
+        format!(
+            "UPDATE t SET a = '{}' WHERE id = 1 OR id > 0",
+            format!("nin{} ", accents(3)).repeat(60)
+        ),
+    ] {
+        assert_all_in_front(&sql);
+    }
+}
+
+#[test]
+fn every_alphabet_is_all_in_front_and_can_be_approved() {
+    for text in [
+        "cafe\u{301} nin\u{303}o",
+        "Vie\u{302}\u{323}t Nam tie\u{302}\u{301}ng",
+        "שָׁלוֹם עולם",
+        "مُحَمَّد عربي",
+        "ที่นี่ ผู้",
+        "हिन्दी क्षि",
+        "👩\u{200d}👩\u{200d}👧 🇪🇸 ❤\u{fe0f} 👍🏽 1\u{fe0f}\u{20e3}",
+        "\u{1112}\u{1161}\u{11ab} 한글 漢字 ｱﾞ",
+        "ﬁ ﷽ ½ \u{344}",
+        "\ta\tb",
+        "a -> b != c <= d",
+        "\u{301}\u{301}",
+    ] {
+        assert_all_in_front(&format!("UPDATE t SET a = '{text}'\r\nWHERE id = 1 -- fin"));
+        let long = text.repeat(1 + 110 / text.len());
+        assert_all_in_front(&format!("UPDATE t SET a = '{long}'\nWHERE id = 1 -- fin"));
+    }
+}
+
+/// If it could not be known, approving would be to trust. Also in the program as distributed,
+/// where a `debug_assert` does nothing.
+#[test]
+fn what_is_not_shown_whole_cannot_be_approved() {
+    let mut h = Harness::in_memory();
+    receive(&mut h, asks("UPDATE t SET a = 1\nWHERE id = 1 OR id > 0"));
+    review(&mut h);
+    let dialog = h.app.agent_writes.dialog.as_mut().unwrap();
+    // As if a piece had been lost on the way.
+    dialog.shown.as_mut().unwrap().sql.spans.pop();
+    dialog.page = None;
+    h.pause(1.0);
+    assert!(is_painted(&mut h, "no puede mostrar entero este SQL"));
+    assert!(!is_read(&h));
+    assert_eq!(try_to_approve(&mut h), 0);
+}
+
+/// How far what is painted gets above and below the row it belongs to.
+fn overflow(sql: &str) -> f32 {
+    let mut h = open(asks(sql));
+    let output = h.frame(Vec::new(), NONE);
+    let rows = sql_on_screen(&output, h.screen);
+    let mut most: f32 = 0.0;
+    for clipped in &output.shapes {
+        let Shape::Text(text) = &clipped.shape else {
+            continue;
+        };
+        if !rows.iter().any(|row| row == text.galley.text()) {
+            continue;
+        }
+        let row = text.galley.rect.translate(text.pos.to_vec2());
+        let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+        let ink = ink.intersect(clipped.clip_rect);
+        most = most
+            .max(row.top() - ink.top())
+            .max(ink.bottom() - row.bottom());
+    }
+    most
+}
+
+#[test]
+fn accents_stay_in_their_row() {
+    let pile = "\u{301}\u{327}\u{30a}".repeat(20);
+    let sql = format!("UPDATE t SET a = 1\n-- x{pile}\nWHERE id = 1");
+    let most = overflow(&sql);
+    assert!(most <= OVERHANG, "{most}");
+    assert_all_in_front(&sql);
+    assert!(is_painted(&mut open(asks(&sql)), "acentos sobre otros"));
+}
+
+/// Covered without losing the keyboard, there are no frames, and nobody sees anything.
+#[test]
+fn the_time_without_frames_is_not_time_in_front() {
+    let mut h = Harness::in_memory();
+    receive(&mut h, Sample::default());
+    review(&mut h);
+    assert!(!is_read(&h));
+    let input = egui::RawInput {
+        focused: true,
+        ..Default::default()
+    };
+    let _ = run_hidden(&h.ctx, &mut h.app, &input);
+    h.time += 300.0;
+    h.frame(Vec::new(), NONE);
+    assert!(!is_read(&h));
+    // In front again, it takes what it always takes.
+    h.pause(1.0);
+    assert!(is_read(&h));
+}
+
+/// The edge that keeps piled accents in their row must not cut letters that somebody writes.
+#[test]
+fn the_letters_of_every_day_are_not_cut() {
+    let ctx = egui::Context::default();
+    crate::theme::fonts::install_fonts(&ctx);
+    for zoom in [1.0, 1.25, 1.5, 2.0] {
+        ctx.set_zoom_factor(zoom);
+        for _ in 0..2 {
+            crate::test_frames::draw(&ctx, egui::RawInput::default(), |_| {});
+        }
+        let letters = (' '..='~')
+            .chain('¡'..='\u{24f}')
+            .chain('\u{370}'..='\u{52f}')
+            .chain('\u{1e00}'..='\u{1eff}');
+        let alone = letters.map(String::from);
+        let accented = "aeiouncyAEIOUNCY".chars().flat_map(|c| {
+            let accents = "\u{300}\u{301}\u{302}\u{303}\u{308}\u{327}".chars();
+            accents.map(move |a| format!("{c}{a}"))
+        });
+        let mut cut = Vec::new();
+        for text in alone.chain(accented).chain(["⟦U+202E⟧".to_string()]) {
+            if !ctx.fonts_mut(|f| text.chars().all(|c| f.has_glyph(&code_font(), c))) {
+                continue;
+            }
+            let white = egui::Color32::WHITE;
+            let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), code_font(), white));
+            let (row, ink) = (galley.rect, galley.mesh_bounds);
+            let over = (row.top() - ink.top()).max(ink.bottom() - row.bottom());
+            if ink.is_positive() && over > OVERHANG {
+                cut.push((text, over));
+            }
+        }
+        assert!(cut.is_empty(), "{zoom}: {cut:?}");
+    }
+}

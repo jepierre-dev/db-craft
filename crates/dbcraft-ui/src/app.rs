@@ -68,6 +68,8 @@ mod vault_changes_tests;
 mod vault_flow_tests;
 mod window;
 #[cfg(test)]
+mod write_accents_tests;
+#[cfg(test)]
 mod write_dialog_tests;
 #[cfg(test)]
 mod write_reading_tests;

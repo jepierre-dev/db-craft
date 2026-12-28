@@ -597,7 +597,7 @@ fn nothing_is_read_from_another_window() {
         in_window(&mut h, 1.0, false, Vec::new());
     }
     assert!(!is_read(&h));
-    for _ in 0..3 {
+    for _ in 0..6 {
         in_window(&mut h, 0.5, true, Vec::new());
     }
     assert!(is_read(&h));

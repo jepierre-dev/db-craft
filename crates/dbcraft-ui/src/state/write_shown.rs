@@ -74,7 +74,8 @@ impl ShownText {
             .take_while(move |(span, _)| span.start < part.end)
             .map(move |(span, style)| {
                 let piece = span.start.max(part.start)..span.end.min(part.end);
-                (&self.text[piece], *style)
+                // Never a panic: whoever paints compares it with the text.
+                (self.text.get(piece).unwrap_or_default(), *style)
             })
             .filter(|(piece, _)| !piece.is_empty())
     }
@@ -237,6 +238,7 @@ fn add(counts: &mut MarkCounts, more: MarkCounts) {
     counts.hidden += more.hidden;
     counts.undrawable += more.undrawable;
     counts.foreign += more.foreign;
+    counts.piled += more.piled;
 }
 
 fn warnings(
@@ -282,6 +284,11 @@ fn warnings(
         counts.foreign,
         "carácter que puede pasar por otro, marcado en rojo.",
         "caracteres que pueden pasar por otros, marcados en rojo.",
+    ));
+    lines.extend(marked(
+        counts.piled,
+        "acento sobre otro, marcado en rojo.",
+        "acentos sobre otros, marcados en rojo.",
     ));
     if redact_sql_secrets(proposal.sql()) != **proposal.sql() {
         let text = "El SQL lleva una contraseña o una clave. El agente y su proveedor ya la \

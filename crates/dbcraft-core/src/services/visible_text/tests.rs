@@ -14,6 +14,7 @@ fn counts(hidden: usize, undrawable: usize, foreign: usize) -> MarkCounts {
         hidden,
         undrawable,
         foreign,
+        piled: 0,
     }
 }
 
@@ -164,10 +165,30 @@ fn a_latin_letter_that_passes_for_another_is_marked_in_code() {
 
 #[test]
 fn an_accent_needs_its_letter() {
-    assert_eq!(sql("ma\u{301}s e\u{302}\u{301}").1.total(), 0);
+    assert_eq!(sql("ma\u{301}s e\u{302}s").1.total(), 0);
     assert_eq!(sql("a =\u{301} 1").1, counts(0, 0, 1));
     // This one crosses the letter out.
     assert_eq!(sql("a\u{338}").1, counts(0, 0, 1));
+}
+
+/// Real languages put two on a letter, and there it is only shown apart.
+#[test]
+fn only_the_first_accent_of_a_letter_is_drawn_over_it() {
+    for (text, expected, piled) in [
+        ("e\u{302}\u{301}a", "e\u{302}⟦U+0301⟧a", 1),
+        ("x\u{301}\u{327}\u{489}y", "x\u{301}⟦U+0327⟧⟦U+0489⟧y", 2),
+        ("ش\u{64e}\u{651}", "ش\u{64e}⟦U+0651⟧", 1),
+        ("n\u{303}o\u{301}", "n\u{303}o\u{301}", 0),
+        ("\u{301}\u{301} \u{301}", "\u{301}⟦U+0301⟧ \u{301}", 1),
+    ] {
+        for around in ["'?'", "-- ?"] {
+            let (shown, found) = sql(&around.replace('?', text));
+            assert_eq!(shown, around.replace('?', expected));
+            assert_eq!((found.piled, found.total()), (piled, piled), "{shown}");
+        }
+    }
+    let line = visible_line("e\u{302}\u{301}", |_| true);
+    assert_eq!(painted(&line), "e\u{302}⟦U+0301⟧");
 }
 
 #[test]

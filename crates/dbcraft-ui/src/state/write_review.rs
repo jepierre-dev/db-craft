@@ -509,8 +509,8 @@ mod tests {
     fn read(writes: &mut AgentWrites) {
         let reading = &mut writes.dialog.as_mut().unwrap().reading;
         reading.start(0..1);
-        for now in [0.0, 1.0] {
-            reading.look(0..1, now);
+        for now in 0..5 {
+            reading.look(0..1, f64::from(now));
         }
     }
 

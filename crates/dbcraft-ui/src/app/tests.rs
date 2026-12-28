@@ -18,6 +18,7 @@ use super::DbCraftApp;
 use crate::app::editing::editor_id;
 use crate::state::large_text::LARGE_TEXT_BYTES;
 use crate::state::text_edit::Edited;
+use crate::state::write_reading::LONGEST_FRAME;
 use crate::state::{ParameterKind, RunScope};
 use crate::test_frames::{draw_app, with_modifiers};
 use crate::theme::sql_highlight::highlight_sql;
@@ -106,7 +107,15 @@ impl Harness {
 
     /// Lets time pass, for what depends on the clock of the interface.
     pub fn pause(&mut self, seconds: f64) {
-        self.time += seconds;
+        // What is read only counts the time of its frames.
+        let mut left = seconds;
+        while left > LONGEST_FRAME && self.app.agent_writes.dialog.is_some() {
+            // The frame adds its own.
+            self.time += LONGEST_FRAME - 1.0 / 60.0;
+            left -= LONGEST_FRAME;
+            self.frame(Vec::new(), Modifiers::NONE);
+        }
+        self.time += left;
         self.frame(Vec::new(), Modifiers::NONE);
     }
 

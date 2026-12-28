@@ -1,5 +1,8 @@
 //! The warnings and the SQL, painted so that it is known which of their lines are whole on screen.
 
+use std::ops::Range;
+
+use dbcraft_core::is_combining;
 use egui::text::TextWrapping;
 use egui::{
     pos2, vec2, Align, Align2, CornerRadius, Label, Margin, Rect, Role, Sense, Stroke, Ui,
@@ -15,6 +18,8 @@ use crate::theme::Palette;
 const GUTTER: f32 = 14.0;
 /// Positions are rounded to pixels.
 const ROUNDING: f32 = 0.5;
+/// How far the letters of a row may go into the next ones: a Vietnamese capital needs all of it.
+pub const OVERHANG: f32 = 4.0;
 
 /// What the dialog remembers between frames.
 pub struct Memory<'a> {
@@ -105,8 +110,12 @@ pub fn render(
         reading.start(of_warnings.chain(of_code));
     }
 
-    let (is_focused, now) = ui.input(|i| (i.focused, i.time));
-    if is_focused {
+    let (is_in_front, now) = ui.input(|i| {
+        // Not every system tells whether the window is covered.
+        let is_visible = i.viewport().visible() != Some(false);
+        (i.focused && is_visible, i.time)
+    });
+    if is_in_front {
         if let Some(left) = reading.look(painted.visible.iter().copied(), now) {
             let left = std::time::Duration::from_secs_f64(left + 0.01);
             ui.ctx().request_repaint_after(left);
@@ -120,7 +129,7 @@ pub fn render(
                 Some((_, rect)) => Some(*rect),
                 None => {
                     let row = rows.rows.get(row - painted.warnings.len());
-                    row.map(|row| row_rect(code.origin, row))
+                    row.map(|row| row_rect(code.origin, row, 0.0))
                 }
             };
             if let Some(rect) = rect {
@@ -137,9 +146,9 @@ struct Code {
     changed: Option<(Page, CodeRows)>,
 }
 
-fn row_rect(origin: egui::Pos2, row: &CodeRow) -> Rect {
+fn row_rect(origin: egui::Pos2, row: &CodeRow, width: f32) -> Rect {
     let min = pos2(origin.x, origin.y + row.top);
-    Rect::from_min_size(min, vec2(row.width, row.bottom - row.top))
+    Rect::from_min_size(min, vec2(width, row.bottom - row.top))
 }
 
 /// The SQL with the number of each line. A long one goes on below, without a number, so nothing
@@ -177,16 +186,25 @@ fn numbered(
         let on_screen = rows.between(view.top() - origin.y, view.bottom() - origin.y);
         for i in on_screen {
             let row = &rows.rows[i];
-            let rect = row_rect(origin, row);
             let galley = part(ui, p, sql, row.text.clone());
-            ui.painter().galley(rect.min, galley, p.text_primary);
+            let rect = row_rect(origin, row, galley.rect.width());
+            // What is painted, and not only what was going to be.
+            let is_all_of_it = galley.rows.len() == 1
+                && galley.rect.height() <= rect.height() + ROUNDING
+                && sql.text.get(row.text.clone()) == Some(galley.text());
+            // An accent does not get to the other rows.
+            let mut clip = ui.clip_rect();
+            clip.min.y = clip.min.y.max(rect.top() - OVERHANG);
+            clip.max.y = clip.max.y.min(rect.bottom() + OVERHANG);
+            let painter = ui.painter().with_clip_rect(clip);
+            painter.galley(rect.min, galley, p.text_primary);
             if row.starts_line {
                 let at = pos2(origin.x - GUTTER, rect.top());
                 let number = (row.line + 1).to_string();
                 let painter = ui.painter();
                 painter.text(at, Align2::RIGHT_TOP, number, font(), p.text_muted);
             }
-            if painted.is_whole(rect) {
+            if is_all_of_it && painted.is_whole(rect) {
                 painted.visible.push(painted.warnings.len() + i);
             }
         }
@@ -196,28 +214,105 @@ fn numbered(
 }
 
 /// Laying out the whole text says where each row starts. It is only done when the page changes.
+///
+/// The cuts are always places of the text itself, so the rows are all of it whatever the font does.
+/// egui gives glyphs and not characters: an accent is a glyph that says the letter it goes on, a
+/// character can have several, and those of a text from right to left go backwards.
 fn rows_of(ui: &Ui, p: &Palette, sql: &ShownText, width: f32) -> CodeRows {
     let galley = layout(ui, p, sql, TextWrapping::wrap_at_width(width));
-    let (mut at, mut line, mut starts_line) = (0, 0, true);
-    let rows = galley.rows.iter().map(|row| {
-        let bytes: usize = row.glyphs.iter().map(|glyph| glyph.chr.len_utf8()).sum();
-        let placed = CodeRow {
-            text: at..at + bytes,
-            top: row.rect().top(),
-            bottom: row.rect().bottom(),
-            width: row.rect().right(),
-            line,
-            starts_line,
-        };
-        at += bytes + usize::from(row.ends_with_newline);
-        line += usize::from(row.ends_with_newline);
-        starts_line = row.ends_with_newline;
-        placed
-    });
-    let rows = CodeRows {
-        rows: rows.collect(),
-        height: galley.rect.height(),
-    };
-    debug_assert_eq!(at, sql.text.len());
-    rows
+    if galley.text() != sql.text || galley.rows.is_empty() {
+        return CodeRows::broken();
+    }
+    let height = galley.rect.height() / galley.rows.len() as f32;
+    let mut laid_out = galley.rows.iter();
+    let (mut out, mut at) = (CodeRows::default(), 0);
+    for (line, text) in sql.text.split('\n').enumerate() {
+        // Where each row of the line ends, if its glyphs are its characters one by one.
+        let (mut ends, mut end) = (Vec::new(), at);
+        let mut chars = text.chars();
+        let mut is_exact = true;
+        for row in laid_out.by_ref() {
+            for glyph in &row.glyphs {
+                is_exact &= chars.next() == Some(glyph.chr);
+                end += glyph.chr.len_utf8();
+            }
+            ends.push(end);
+            if row.ends_with_newline {
+                break;
+            }
+        }
+        let whole = at..at + text.len();
+        if !is_exact || chars.next().is_some() || ends.last() != Some(&whole.end) {
+            ends = measured(ui, p, sql, whole.clone(), width);
+        }
+        for (i, end) in ends.into_iter().enumerate() {
+            let top = out.rows.len() as f32 * height;
+            out.rows.push(CodeRow {
+                text: at..end,
+                top,
+                bottom: top + height,
+                line,
+                starts_line: i == 0,
+            });
+            at = end;
+        }
+        at = whole.end + 1;
+    }
+    out.height = out.rows.len() as f32 * height;
+    match out.are_all_of(&sql.text) {
+        true => out,
+        false => CodeRows::broken(),
+    }
+}
+
+/// The same for a line that egui does not lay out character by character. Each row is guessed from
+/// the width of its characters, and shortened until it really fits.
+fn measured(ui: &Ui, p: &Palette, sql: &ShownText, line: Range<usize>, width: f32) -> Vec<usize> {
+    let mut ends = Vec::new();
+    let mut start = line.start;
+    while start < line.end {
+        let rest = &sql.text[start..line.end];
+        let mut room = width;
+        let fits = ui.fonts_mut(|f| {
+            rest.char_indices().find(|(_, c)| {
+                room -= f.glyph_width(&font(), *c);
+                room < 0.0
+            })
+        });
+        let mut len = fits.map_or(rest.len(), |(at, _)| at);
+        if len < rest.len() {
+            len = good_cut(rest, len);
+        }
+        loop {
+            let galley = part(ui, p, sql, start..start + len);
+            if galley.rect.width() <= width || rest[..len].chars().nth(1).is_none() {
+                break;
+            }
+            len = good_cut(rest, len * 3 / 4);
+        }
+        start += len;
+        ends.push(start);
+    }
+    if ends.is_empty() {
+        ends.push(line.end);
+    }
+    ends
+}
+
+/// The best place to cut a text that is not after that byte: behind a space, or at least not
+/// between a letter and its accent. Never at the start.
+fn good_cut(text: &str, most: usize) -> usize {
+    let mut most = most.min(text.len());
+    while !text.is_char_boundary(most) {
+        most -= 1;
+    }
+    let spaces = text[..most].rmatch_indices(' ').map(|(at, _)| at + 1);
+    let letters = text[..most].char_indices().rev().map(|(at, _)| at);
+    let is_apart = |at: &usize| *at > 0 && !text[*at..].starts_with(is_combining);
+    spaces
+        .chain([most])
+        .chain(letters)
+        .find(is_apart)
+        .or_else(|| text.chars().next().map(char::len_utf8))
+        .unwrap_or(text.len())
 }
