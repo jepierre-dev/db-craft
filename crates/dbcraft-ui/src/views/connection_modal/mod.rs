@@ -31,7 +31,7 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
     let p = app.palette();
     let mut action = None;
 
-    let modal = egui::Modal::new(egui::Id::new("connection_modal"))
+    let modal = egui::Modal::new(egui::Id::unique("connection_modal"))
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
             ui.set_width(FIELD_WIDTH + 140.0);
@@ -46,9 +46,9 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
             ui.add_space(8.0);
 
             // The test result comes and goes: the fields give it room so the buttons stay visible.
-            let result_id = ui.id().with("test_result_height");
+            let result_id = ui.scope_id().with("test_result_height");
             let result_height: f32 = ui.data(|d| d.get_temp(result_id)).unwrap_or_default();
-            let screen = ctx.screen_rect().height();
+            let screen = ctx.content_rect().height();
             let room = (screen - 170.0 - result_height).max(120.0);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, true])

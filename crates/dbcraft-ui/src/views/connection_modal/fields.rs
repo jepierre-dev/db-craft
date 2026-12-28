@@ -113,7 +113,8 @@ pub(super) fn text_field(
 ) -> egui::Response {
     ui.add(
         TextEdit::singleline(value)
-            .desired_width(FIELD_WIDTH)
+            .desired_width(FIELD_WIDTH + 8.0)
+            .margin(theme::FIELD_MARGIN)
             .hint_text(theme::placeholder(hint, p)),
     )
 }
@@ -179,7 +180,11 @@ fn file_field(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette, extensi
     label(ui, p, "Archivo");
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut form.database).desired_width(FIELD_WIDTH - 82.0));
+            ui.add(
+                TextEdit::singleline(&mut form.database)
+                    .desired_width(FIELD_WIDTH - 74.0)
+                    .margin(theme::FIELD_MARGIN),
+            );
             if ui.add(theme::secondary_button(p, "Explorar")).clicked() {
                 let file = rfd::FileDialog::new()
                     .add_filter("SQLite", extensions)
@@ -245,7 +250,8 @@ fn network_fields(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
             TextEdit::singleline(&mut form.password)
                 .password(!form.show_password)
                 .hint_text(theme::placeholder(hint, p))
-                .desired_width(FIELD_WIDTH - 82.0),
+                .desired_width(FIELD_WIDTH - 74.0)
+                .margin(theme::FIELD_MARGIN),
         );
         ui.toggle_value(&mut form.show_password, "Mostrar");
     });

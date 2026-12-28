@@ -69,7 +69,7 @@ pub fn render_result_grid(
     );
     tab.view.grid.viewport = [cells.width().max(0.0), cells.height().max(0.0)];
 
-    let id = Id::new(("result_grid", tab.id));
+    let id = Id::unique(("result_grid", tab.id));
     let rows = rs.rows.len();
     let free = ui.memory(|m| m.focused().is_none());
     if options.keyboard && free && rows > 0 {
@@ -159,7 +159,7 @@ fn describe(rs: &ResultSet, tab: &QueryTab, enabled: bool) -> WidgetInfo {
             value.unwrap_or_else(|| missing(rs, cell.row).to_string())
         );
     }
-    WidgetInfo::labeled(egui::WidgetType::Other, enabled, text)
+    WidgetInfo::labeled(egui::Role::Unknown, enabled, text)
 }
 
 /// Returns true while the user scrolls down.
@@ -188,7 +188,7 @@ fn context_menu(
     ] {
         if ui.button(label).clicked() {
             requests.copy = Some(format);
-            ui.close_menu();
+            ui.close();
         }
     }
     let Some(cell) = tab.selected_cell else {
@@ -197,11 +197,11 @@ fn context_menu(
     ui.separator();
     if ui.button("Seleccionar fila").clicked() {
         select_rows(tab, cell.row, false, rs.columns.len());
-        ui.close_menu();
+        ui.close();
     }
     if ui.button("Seleccionar todo (Ctrl+A)").clicked() {
         select_range(tab, everything(rs));
-        ui.close_menu();
+        ui.close();
     }
     if editable {
         ui.separator();
@@ -213,7 +213,7 @@ fn context_menu(
         let known = original_row(rs, tab, cell.row).is_some();
         if ui.add_enabled(known, egui::Button::new(label)).clicked() {
             toggle_delete(rs, tab, cell.row);
-            ui.close_menu();
+            ui.close();
         }
     }
 }

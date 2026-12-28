@@ -2,8 +2,8 @@
 
 use egui::text::TextWrapping;
 use egui::{
-    pos2, vec2, Align, Align2, CornerRadius, Label, Margin, Rect, Sense, Stroke, Ui, WidgetInfo,
-    WidgetType,
+    pos2, vec2, Align, Align2, CornerRadius, Label, Margin, Rect, Role, Sense, Stroke, Ui,
+    WidgetInfo,
 };
 
 use super::text::{font, layout, part, warning_line};
@@ -38,7 +38,7 @@ struct Painted {
 impl Painted {
     fn new(ui: &Ui) -> Self {
         Self {
-            view: ui.clip_rect().intersect(ui.ctx().screen_rect()),
+            view: ui.clip_rect().intersect(ui.ctx().content_rect()),
             covers: covers(ui),
             warnings: Vec::new(),
             visible: Vec::new(),
@@ -79,7 +79,7 @@ pub fn render(
         let galley = warning_line(ui, p, warning);
         let label = ui.add(Label::new(galley.clone()));
         for row in &galley.rows {
-            let rect = row.rect.translate(label.rect.min.to_vec2());
+            let rect = row.rect().translate(label.rect.min.to_vec2());
             if painted.is_whole(rect) {
                 painted.visible.push(painted.warnings.len());
             }
@@ -159,10 +159,10 @@ fn numbered(
         .inner_margin(Margin::symmetric(10, 8));
     let show = |ui: &mut Ui| {
         let digits = lines.to_string().len();
-        let gutter = digits as f32 * ui.fonts(|f| f.glyph_width(&font(), '0')) + GUTTER;
+        let gutter = digits as f32 * ui.fonts_mut(|f| f.glyph_width(&font(), '0')) + GUTTER;
         let full = ui.available_width();
         let page = Page {
-            screen: ui.ctx().screen_rect().size().into(),
+            screen: ui.ctx().content_rect().size().into(),
             pixels_per_point: ui.ctx().pixels_per_point(),
             width: full - gutter,
             is_dark: ui.visuals().dark_mode,
@@ -171,7 +171,7 @@ fn numbered(
         let rows = changed.as_ref().map_or(&*memory.rows, |(_, rows)| rows);
         let (area, response) = ui.allocate_exact_size(vec2(full, rows.height), Sense::hover());
         // For whoever listens to it, the text is whole.
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &sql.text));
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &sql.text));
         let origin = pos2(area.left() + gutter, area.top());
         let view = painted.view;
         let on_screen = rows.between(view.top() - origin.y, view.bottom() - origin.y);
@@ -203,9 +203,9 @@ fn rows_of(ui: &Ui, p: &Palette, sql: &ShownText, width: f32) -> CodeRows {
         let bytes: usize = row.glyphs.iter().map(|glyph| glyph.chr.len_utf8()).sum();
         let placed = CodeRow {
             text: at..at + bytes,
-            top: row.rect.top(),
-            bottom: row.rect.bottom(),
-            width: row.rect.right(),
+            top: row.rect().top(),
+            bottom: row.rect().bottom(),
+            width: row.rect().right(),
             line,
             starts_line,
         };

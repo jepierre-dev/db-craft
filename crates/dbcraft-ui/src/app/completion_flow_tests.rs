@@ -232,8 +232,11 @@ fn a_character_halfway_neither_opens_nor_accepts() {
     h.type_text("o");
     h.wait_for_list();
     let ime = |event| vec![Event::Ime(event)];
-    h.frame(ime(ImeEvent::Enabled), NONE);
-    h.frame(ime(ImeEvent::Preedit("r".into())), NONE);
+    let preedit = ImeEvent::Preedit {
+        text: "r".into(),
+        active_range_chars: None,
+    };
+    h.frame(ime(preedit), NONE);
     h.no_list();
     h.frame(ime(ImeEvent::Commit("rd".into())), NONE);
     h.wait_for_list();

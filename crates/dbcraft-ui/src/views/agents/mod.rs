@@ -16,20 +16,20 @@ use crate::theme::{self, Icon, Palette};
 const WIDTH: f32 = 340.0;
 const MIN_WIDTH: f32 = 290.0;
 
-pub fn render_agents_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
+pub fn render_agents_panel(app: &mut DbCraftApp, root: &mut egui::Ui) {
     let p = app.palette();
     // On a small window it must leave room for the console.
-    let max_width = (ctx.screen_rect().width() * 0.45).clamp(MIN_WIDTH, 560.0);
-    egui::SidePanel::left("agents_panel")
+    let max_width = (root.content_rect().width() * 0.45).clamp(MIN_WIDTH, 560.0);
+    egui::Panel::left("agents_panel")
         .resizable(true)
-        .default_width(WIDTH)
-        .width_range(MIN_WIDTH..=max_width)
+        .default_size(WIDTH)
+        .size_range(MIN_WIDTH..=max_width)
         .frame(
             egui::Frame::new()
                 .fill(p.bg_panel)
                 .inner_margin(Margin::same(8)),
         )
-        .show(ctx, |ui| {
+        .show(root, |ui| {
             header(app, ui, &p);
             // Whatever the tab, nobody should have to look for this.
             wrapped(

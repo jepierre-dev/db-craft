@@ -11,7 +11,7 @@ use super::tests::Harness;
 use crate::state::write_review::samples::{proposal, Sample};
 use crate::state::write_review::{Stage, WriteDecision, WriteEnd};
 use crate::state::{Confirmation, ConfirmedAction};
-use crate::views::write_notice::render_write_notice;
+use crate::test_frames::draw_app;
 
 const NONE: Modifiers = Modifiers::NONE;
 const APPROVE: &str = "Aprobar y ejecutar";
@@ -125,10 +125,7 @@ fn the_taskbar_is_asked_once_and_only_from_another_window() {
                 focused,
                 ..Default::default()
             };
-            let app = &mut h.app;
-            let output = h.ctx.run(input, |ctx| {
-                render_write_notice(app, ctx);
-            });
+            let output = draw_app(&h.ctx, &mut h.app, input);
             let commands = output.viewport_output.values().flat_map(|v| &v.commands);
             let attention =
                 |c: &&ViewportCommand| matches!(c, ViewportCommand::RequestUserAttention(_));
@@ -292,6 +289,8 @@ fn a_long_change_is_read_to_the_end_before_approving_it() {
                 break;
             }
             let wheel = Event::MouseWheel {
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
                 unit: MouseWheelUnit::Point,
                 delta: vec2(0.0, -60.0),
                 modifiers: NONE,

@@ -5,7 +5,7 @@ pub(super) fn handle_resize_borders(ctx: &egui::Context) {
         return;
     }
 
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
         return;
     };

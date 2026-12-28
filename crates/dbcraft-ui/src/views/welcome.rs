@@ -208,7 +208,7 @@ fn card(
 
 /// Centers a row whose width is only known after laying it out, using the previous frame's.
 fn centered_row(ui: &mut egui::Ui, id: &str, content: impl FnOnce(&mut egui::Ui)) {
-    let id = egui::Id::new(id);
+    let id = egui::Id::unique(id);
     let known: Option<f32> = ui.data(|d| d.get_temp(id));
     let available = ui.available_width();
     ui.horizontal(|ui| {

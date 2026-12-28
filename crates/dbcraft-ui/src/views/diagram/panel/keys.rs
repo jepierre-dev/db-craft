@@ -67,7 +67,7 @@ pub fn render(
                                 unique,
                             },
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
             });

@@ -1,7 +1,6 @@
 use std::time::Duration;
 
-use egui::UserAttentionType;
-use egui::{Align2, Area, CornerRadius, Id, Margin, Order, RichText, Stroke, ViewportCommand};
+use egui::{Align2, Area, CornerRadius, Id, Margin, Order, RichText, Stroke};
 
 use crate::app::DbCraftApp;
 use crate::state::write_shown::shown_line;
@@ -13,11 +12,6 @@ const WIDTH: f32 = 360.0;
 /// Says that an agent wants to change something, without taking the keyboard from anybody: the
 /// question only opens when the user asks for it. Returns the height that it takes.
 pub fn render_write_notice(app: &mut DbCraftApp, ctx: &egui::Context) -> f32 {
-    app.agent_writes.forget_expired();
-    if app.agent_writes.take_call_for_attention() && !ctx.input(|i| i.focused) {
-        let command = ViewportCommand::RequestUserAttention(UserAttentionType::Informational);
-        ctx.send_viewport_cmd(command);
-    }
     let p = app.palette();
     let Some(proposal) = app.agent_writes.next() else {
         return 0.0;
@@ -30,7 +24,7 @@ pub fn render_write_notice(app: &mut DbCraftApp, ctx: &egui::Context) -> f32 {
     let others = app.agent_writes.waiting() - 1;
     let mut review = false;
     // Under any dialog, which hides it and keeps its button out of reach.
-    let area = Area::new(Id::new("write_notice"))
+    let area = Area::new(Id::unique("write_notice"))
         .order(Order::Middle)
         .anchor(Align2::RIGHT_BOTTOM, [-14.0, -38.0])
         .show(ctx, |ui| {

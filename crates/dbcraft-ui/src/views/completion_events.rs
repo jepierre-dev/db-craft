@@ -99,9 +99,8 @@ pub fn typed(events: &[Event]) -> Typed {
 pub fn follow_composition(state: &mut CompletionState, events: &[Event]) {
     for (at, event) in events.iter().enumerate() {
         match event {
-            Event::Ime(ImeEvent::Enabled) => state.composing = true,
-            Event::Ime(ImeEvent::Preedit(text)) => state.composing = !text.is_empty(),
-            Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) | Event::Text(_) => {
+            Event::Ime(ImeEvent::Preedit { text, .. }) => state.composing = !text.is_empty(),
+            Event::Ime(ImeEvent::Commit(_)) | Event::Text(_) => {
                 state.composing = false;
             }
             Event::Key {

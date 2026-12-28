@@ -22,11 +22,11 @@ pub fn has_focus(ctx: &egui::Context) -> bool {
 }
 
 pub fn query_id() -> egui::Id {
-    egui::Id::new("find_query")
+    egui::Id::unique("find_query")
 }
 
 fn replacement_id() -> egui::Id {
-    egui::Id::new("find_replacement")
+    egui::Id::unique("find_replacement")
 }
 
 /// Height the bar takes from the editor.
@@ -61,7 +61,8 @@ pub fn render_find_bar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         let query = TextEdit::singleline(&mut app.find.query)
             .id(query_id())
             .hint_text(theme::placeholder("Buscar", p))
-            .desired_width(FIELD_WIDTH);
+            .margin(theme::FIELD_MARGIN)
+            .desired_width(FIELD_WIDTH + 8.0);
         let response = ui.add(query);
         if focus {
             response.request_focus();
@@ -105,7 +106,8 @@ pub fn render_find_bar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                 TextEdit::singleline(&mut app.find.replacement)
                     .id(replacement_id())
                     .hint_text(theme::placeholder("Reemplazar por", p))
-                    .desired_width(FIELD_WIDTH),
+                    .margin(theme::FIELD_MARGIN)
+                    .desired_width(FIELD_WIDTH + 8.0),
             );
             let some = !app.find.matches().is_empty();
             if theme::ghost_button(ui, p, "Reemplazar", None, some).clicked() {
@@ -210,8 +212,8 @@ pub fn paint_matches(
     let clip = ui.clip_rect();
     let mut row_start = 0;
     for row in &galley.rows {
-        let row_end = row_start + row.char_count_excluding_newline();
-        let rect = row.rect.translate(origin.to_vec2());
+        let row_end = row_start + row.char_count_excluding_newline().0;
+        let rect = row.rect().translate(origin.to_vec2());
         if rect.top() > clip.bottom() {
             break;
         }
@@ -224,7 +226,7 @@ pub fn paint_matches(
                 let from = found.chars.start.max(row_start) - row_start;
                 let to = found.chars.end.min(row_end) - row_start;
                 let mark = Rect::from_x_y_ranges(
-                    origin.x + row.x_offset(from)..=origin.x + row.x_offset(to),
+                    origin.x + row.x_offset(from.into())..=origin.x + row.x_offset(to.into()),
                     rect.y_range(),
                 );
                 let color = if current == Some(i) {

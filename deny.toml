@@ -14,11 +14,6 @@ targets = [
 version = 2
 yanked = "deny"
 ignore = [
-    # quick-xml 0.30 comes from the Linux accessibility stack of eframe 0.31. It only reads the
-    # D-Bus definitions shipped with those crates while compiling and testing them, never data
-    # from users or servers. Remove both after updating egui.
-    { id = "RUSTSEC-2026-0194", reason = "not used at run time; fixed by updating egui" },
-    { id = "RUSTSEC-2026-0195", reason = "not used at run time; fixed by updating egui" },
     # Not a vulnerability. tokio-postgres and rusqlite exchange dates with us as chrono types.
     { id = "RUSTSEC-2026-0543", reason = "unmaintained; migration to jiff or time is pending" },
 ]

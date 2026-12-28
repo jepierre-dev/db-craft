@@ -28,22 +28,22 @@ enum ExplorerAction {
     InsertText(String),
 }
 
-pub fn render_explorer_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
+pub fn render_explorer_panel(app: &mut DbCraftApp, root: &mut egui::Ui) {
     let p = app.palette();
     let mut actions = Vec::new();
     // On a small window the explorer must leave room for the console.
-    let max_width = (ctx.screen_rect().width() * 0.45).clamp(205.0, 520.0);
+    let max_width = (root.content_rect().width() * 0.45).clamp(205.0, 520.0);
 
-    egui::SidePanel::left("explorer_panel")
+    egui::Panel::left("explorer_panel")
         .resizable(true)
-        .default_width(270.0)
-        .width_range(205.0..=max_width)
+        .default_size(270.0)
+        .size_range(205.0..=max_width)
         .frame(
             egui::Frame::new()
                 .fill(p.bg_panel)
                 .inner_margin(Margin::same(8)),
         )
-        .show(ctx, |ui| {
+        .show(root, |ui| {
             header(app, ui, &p, &mut actions);
             ui.add_space(8.0);
             connections::render_connections(app, ui, &p, &mut actions);
@@ -71,7 +71,7 @@ pub fn render_explorer_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
             ExplorerAction::OpenTable(path) => app.open_table_preview(path),
             ExplorerAction::CountRows(path) => app.count_table_rows(path),
             ExplorerAction::InspectTable(path) => app.inspect_table(path),
-            ExplorerAction::ShowDiagram(view) => app.request_diagram(ctx, Some(view)),
+            ExplorerAction::ShowDiagram(view) => app.request_diagram(root.ctx(), Some(view)),
             ExplorerAction::InsertText(text) => app.insert_text_into_editor(&text),
         }
     }
@@ -160,8 +160,8 @@ fn filter_box(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                         TextEdit::singleline(&mut app.explorer_filter)
                             // Fixed: the button that appears before it would shift an automatic id
                             // and take the focus after the first letter.
-                            .id(egui::Id::new("explorer_filter"))
-                            .frame(false)
+                            .id(egui::Id::unique("explorer_filter"))
+                            .frame(theme::bare_field())
                             .hint_text(theme::placeholder("Filtrar tablas y columnas...", p))
                             .desired_width(f32::INFINITY),
                     );

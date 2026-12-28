@@ -93,7 +93,7 @@ fn connection_row(
     let builder = UiBuilder::new()
         .max_rect(content)
         .layout(Layout::left_to_right(Align::Center));
-    ui.allocate_new_ui(builder, |ui| {
+    ui.scope_builder(builder, |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (tag, fg, bg) = engine_tag(cfg.engine, p);
         theme::compact_tag(ui, tag, fg, bg);
@@ -153,7 +153,7 @@ fn context_menu(
     let mut item = |ui: &mut egui::Ui, label: RichText, enabled: bool, action: ExplorerAction| {
         if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
             actions.push(action);
-            ui.close_menu();
+            ui.close();
         }
     };
     if is_active {

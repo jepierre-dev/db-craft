@@ -27,7 +27,7 @@ pub fn render(
     p: &Palette,
     moment: Moment,
 ) -> Option<Choice> {
-    let height = ui.ctx().screen_rect().height() - MARGIN + 20.0;
+    let height = ui.ctx().content_rect().height() - MARGIN + 20.0;
     ScrollArea::vertical()
         .id_salt("whole_question")
         .max_height(height)
@@ -54,11 +54,11 @@ fn question(dialog: &mut WriteDialog, ui: &mut Ui, p: &Palette, moment: Moment) 
         _ => return None,
     };
     let shown = shown.get_or_insert_with(|| {
-        Box::new(ui.fonts(|f| ShownProposal::new(proposal, |c| f.has_glyph(&font(), c))))
+        Box::new(ui.fonts_mut(|f| ShownProposal::new(proposal, |c| f.has_glyph(&font(), c))))
     });
 
     // Measured in the last frame. Its own height does not count, or it would never go away.
-    let warning = ui.id().with("does_not_fit");
+    let warning = ui.scope_id().with("does_not_fit");
     let is_warned = ui.data(|d| d.get_temp(warning)).unwrap_or(false);
     let warning_height = is_warned.then(|| {
         let text = "No cabe todo: agranda la ventana o reduce el zoom para poder aprobar.";
@@ -83,10 +83,10 @@ fn question(dialog: &mut WriteDialog, ui: &mut Ui, p: &Palette, moment: Moment) 
     }
     ui.add_space(8.0);
 
-    let footer = ui.id().with("footer");
+    let footer = ui.scope_id().with("footer");
     let footer_height: f32 = ui.data(|d| d.get_temp(footer)).unwrap_or(130.0);
     let above = ui.min_rect().height() - warning_height.unwrap_or_default();
-    let room = ui.ctx().screen_rect().height() - MARGIN - above - footer_height;
+    let room = ui.ctx().content_rect().height() - MARGIN - above - footer_height;
     // The connection could be what is out of sight.
     let fits = room >= MIN_ROOM;
     let warns = stale.is_none() && !fits;
@@ -102,7 +102,11 @@ fn question(dialog: &mut WriteDialog, ui: &mut Ui, p: &Palette, moment: Moment) 
     };
     ui.scope(|ui| {
         // A bar that is always there: it tells that there is more to read.
-        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        let fade = ui.spacing().scroll.fade;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            fade,
+            ..egui::style::ScrollStyle::solid()
+        };
         ScrollArea::vertical()
             .id_salt("write_proposal")
             .max_height(room.max(MIN_ROOM))
@@ -150,7 +154,7 @@ fn target(ui: &mut Ui, p: &Palette, proposal: &WriteProposal, shown: &ShownPropo
     fact(ui, p, "Entorno", |ui| {
         if let Some(color) = Palette::env_tag_color(target.environment.as_deref()) {
             // As tall as the name, or it would be above its middle.
-            let size = vec2(8.0, ui.fonts(|f| f.row_height(&font())));
+            let size = vec2(8.0, ui.fonts_mut(|f| f.row_height(&font())));
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             ui.painter().circle_filled(rect.center(), 3.4, color);
         }
@@ -260,7 +264,7 @@ fn fact(ui: &mut Ui, p: &Palette, name: &str, value: impl FnOnce(&mut Ui)) {
 fn scroll_with_keys(ui: &mut Ui) {
     // Two rows are repeated: the last one could be cut, and so would be the first one of the next
     // page.
-    let row = ui.fonts(|f| f.row_height(&font()));
+    let row = ui.fonts_mut(|f| f.row_height(&font()));
     let page = (ui.clip_rect().height() - 2.0 * row).max(row);
     for (key, delta) in [
         (Key::PageDown, -page),

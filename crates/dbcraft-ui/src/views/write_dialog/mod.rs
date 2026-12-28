@@ -8,7 +8,7 @@ mod text;
 
 pub use text::{countdown, single_line};
 
-use egui::{Color32, Id, Key, Label, Response, RichText, Ui};
+use egui::{Color32, Event, Id, Key, Label, Response, RichText, Ui};
 
 use crate::app::DbCraftApp;
 use crate::state::write_review::Stage;
@@ -46,11 +46,14 @@ pub fn render_write_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     // Another question, or this one after something hid it, starts over.
     let is_new = question::is_new(
         ctx,
-        Id::new("write_dialog").with((dialog.number, dialog.step)),
+        Id::unique("write_dialog").with((dialog.number, dialog.step)),
     );
     // So does the way back from another program: the click that brings the window to the front is
     // not an answer.
-    let had_focus = std::mem::replace(&mut dialog.had_focus, is_focused);
+    // While the window is minimized or covered there are no frames: it may have been left and come
+    // back to since the last one, and only the event tells.
+    let left = ctx.input(|i| i.events.contains(&Event::WindowFocused(false)));
+    let had_focus = std::mem::replace(&mut dialog.had_focus, is_focused) && !left;
     let is_back = is_focused && !had_focus;
     if is_new || is_back {
         dialog.shown_at = now;
@@ -67,10 +70,10 @@ pub fn render_write_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     };
 
     let mut choice = None;
-    let modal = egui::Modal::new(Id::new("write_dialog"))
+    let modal = egui::Modal::new(Id::unique("write_dialog"))
         .frame(theme::modal_frame(&p, mode))
         .show(ctx, |ui| {
-            ui.set_width(WIDTH.min(ctx.screen_rect().width() - 60.0));
+            ui.set_width(WIDTH.min(ctx.content_rect().width() - 60.0));
             ui.push_id(dialog.number, |ui| {
                 choice = match &dialog.stage {
                     Stage::Asking(_) | Stage::Stale(..) => asking::render(dialog, ui, &p, moment),

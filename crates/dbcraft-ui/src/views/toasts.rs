@@ -33,7 +33,7 @@ pub fn render_toasts(app: &mut DbCraftApp, ctx: &egui::Context, below: f32) {
     ctx.request_repaint_after(Duration::from_millis(250));
 
     let mut dismissed = None;
-    Area::new(Id::new("toasts"))
+    Area::new(Id::unique("toasts"))
         .order(Order::Foreground)
         .anchor(Align2::RIGHT_BOTTOM, [-14.0, -38.0 - below])
         .show(ctx, |ui| {

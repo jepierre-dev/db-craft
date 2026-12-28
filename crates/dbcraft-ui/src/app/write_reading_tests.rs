@@ -13,6 +13,7 @@ use super::write_dialog_tests::{
 use crate::state::write_review::samples::{proposal, target, Sample};
 use crate::state::write_review::{Stage, WriteDecision, WriteEnd};
 use crate::state::Level;
+use crate::test_frames::{draw, draw_app, show_app};
 
 const NONE: Modifiers = Modifiers::NONE;
 const APPROVE: &str = "Aprobar y ejecutar";
@@ -365,6 +366,8 @@ fn scroll_to_the_buttons(h: &mut Harness) {
     h.frame(vec![Event::PointerMoved(facts)], NONE);
     for _ in 0..60 {
         let wheel = Event::MouseWheel {
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
             unit: egui::MouseWheelUnit::Point,
             delta: vec2(0.0, -100.0),
             modifiers: NONE,
@@ -458,14 +461,13 @@ fn a_covered_line_does_not_count() {
             focused: true,
             ..Default::default()
         };
-        let mut frame = eframe::Frame::_new_kittest();
         let app = &mut h.app;
-        let _ = h.ctx.run(input, |ctx| {
-            eframe::App::update(app, ctx, &mut frame);
-            egui::Area::new("encima".into())
+        draw(&h.ctx, input, |ui| {
+            show_app(app, ui);
+            egui::Area::new(egui::Id::unique("encima"))
                 .order(egui::Order::Tooltip)
                 .fixed_pos(at)
-                .show(ctx, |ui| ui.label("tapa"));
+                .show(ui.ctx(), |ui| ui.label("tapa"));
         });
     };
     for _ in 0..5 {
@@ -492,11 +494,7 @@ fn in_window(h: &mut Harness, seconds: f64, focused: bool, events: Vec<Event>) {
         events,
         ..Default::default()
     };
-    let mut frame = eframe::Frame::_new_kittest();
-    let app = &mut h.app;
-    let _ = h
-        .ctx
-        .run(input, |ctx| eframe::App::update(app, ctx, &mut frame));
+    draw_app(&h.ctx, &mut h.app, input);
 }
 
 /// Finding 6.
@@ -540,6 +538,53 @@ fn the_click_that_brings_the_window_back_is_not_an_answer() {
             }
         }
     }
+}
+
+/// egui can fade the edges of what is scrolled, which is to cover part of what is approved.
+#[test]
+fn nothing_fades_over_the_sql() {
+    fn fades(shape: &Shape) -> bool {
+        match shape {
+            Shape::Mesh(mesh) => mesh.vertices.iter().any(|v| v.color.a() == 0),
+            Shape::Vec(shapes) => shapes.iter().any(fades),
+            _ => false,
+        }
+    }
+    let sql = long(300);
+    let mut h = open(asks(&sql));
+    for _ in 0..3 {
+        h.key(NONE, Key::PageDown);
+        let output = h.frame(Vec::new(), NONE);
+        assert!(!output.shapes.iter().any(|s| fades(&s.shape)));
+    }
+}
+
+/// With the window minimized there are no frames: leaving and coming back arrive together.
+#[test]
+fn coming_back_from_the_taskbar_starts_again() {
+    let mut h = open(Sample::default());
+    assert!(is_read(&h));
+    let button = place(&mut h, APPROVE);
+    let press = |pressed| Event::PointerButton {
+        pos: button,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: NONE,
+    };
+    let back = vec![
+        Event::WindowFocused(false),
+        Event::PointerGone,
+        Event::WindowFocused(true),
+        Event::PointerMoved(button),
+        press(true),
+    ];
+    in_window(&mut h, 300.0, true, back);
+    // What was read stays read. What starts again is the wait before a press counts.
+    in_window(&mut h, 0.1, true, vec![press(false)]);
+    assert_eq!(approvals(&mut h), 0);
+    in_window(&mut h, 1.0, true, Vec::new());
+    click(&mut h, button);
+    assert_eq!(approvals(&mut h), 1);
 }
 
 /// Nobody reads what is behind another program.

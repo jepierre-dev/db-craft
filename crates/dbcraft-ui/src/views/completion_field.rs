@@ -127,7 +127,7 @@ pub fn after(
     let ahead = written.text.get(..start.min(cursor));
     state.anchor = ahead
         .map(|text| CCursor::new(text.chars().count()))
-        .map(|at| drawn.0.pos_from_ccursor(at).translate(drawn.1.to_vec2()))
+        .map(|at| drawn.0.pos_from_cursor(at).translate(drawn.1.to_vec2()))
         .filter(|word| ui.clip_rect().intersects(*word));
     // Out of sight, perhaps only until the text box scrolls to the cursor.
     if state.anchor.is_none() {

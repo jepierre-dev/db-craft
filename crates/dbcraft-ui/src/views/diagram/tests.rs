@@ -60,10 +60,10 @@ impl Window {
             name: "prueba".into(),
             refusal: None,
         };
-        self.ctx.run(input, |ctx| {
+        crate::test_frames::draw(&self.ctx, input, |ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new())
-                .show(ctx, |ui| {
+                .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let request = render(&mut self.diagram, ui, &p, true, &target);
                     self.requests.extend(request);

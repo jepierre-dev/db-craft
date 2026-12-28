@@ -4,6 +4,7 @@ use dbcraft_core::{CellRange, CellRef, ColumnMeta, RowSpace, RowStoreBuilder};
 use egui::{Event, Key, Modifiers, MouseWheelUnit, Pos2, RawInput};
 
 use super::*;
+use crate::test_frames::{draw, with_modifiers};
 use crate::theme::{self, ThemeMode};
 
 /// Runs the grid in a window that only exists in memory.
@@ -42,16 +43,15 @@ impl Window {
         let input = RawInput {
             screen_rect: Some(screen),
             time: Some(self.frame as f64 / 60.0),
-            modifiers: modifiers.unwrap_or_default(),
-            events,
+            events: with_modifiers(modifiers.unwrap_or_default(), events),
             ..RawInput::default()
         };
         let p = Palette::dark();
         let (rs, tab) = (&self.rs, &mut self.tab);
         let mut requests = GridRequests::default();
-        let output = self.ctx.run(input, |ctx| {
+        let output = draw(&self.ctx, input, |ui| {
             let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
-            panel.show(ctx, |ui| {
+            panel.show(ui, |ui| {
                 let options = GridOptions {
                     editable: true,
                     keyboard: true,
@@ -95,6 +95,8 @@ impl Window {
         self.show(vec![
             Event::PointerMoved(Pos2::new(500.0, 400.0)),
             Event::MouseWheel {
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
                 unit: MouseWheelUnit::Point,
                 delta: Vec2::new(0.0, amount),
                 modifiers: Modifiers::NONE,

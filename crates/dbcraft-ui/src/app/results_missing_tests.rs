@@ -117,7 +117,7 @@ fn missing_rows_cannot_be_changed_nor_reach_the_sql() {
     let save = |program: &mut Program| {
         // As if the editor still had the text of another cell.
         program.tab_mut().edit_buffer = "otro".to_string();
-        let editor = egui::Id::new("cell_inspector_editor");
+        let editor = egui::Id::unique("cell_inspector_editor");
         program.ctx.memory_mut(|m| m.request_focus(editor));
         press(program, Key::Enter, Modifiers::COMMAND);
         program.ctx.memory_mut(|m| m.surrender_focus(editor));

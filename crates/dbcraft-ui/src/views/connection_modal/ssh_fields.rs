@@ -152,7 +152,9 @@ fn key_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) {
     label(ui, p, "Archivo");
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
-            let edit = TextEdit::singleline(&mut form.key_path).desired_width(FIELD_WIDTH - 82.0);
+            let edit = TextEdit::singleline(&mut form.key_path)
+                .desired_width(FIELD_WIDTH - 74.0)
+                .margin(theme::FIELD_MARGIN);
             let edit = ui.add(edit);
             focus_if_wrong(form, ui, &edit, SshFix::Field(SshField::KeyPath));
             let mut changed = edit.changed();
@@ -178,7 +180,8 @@ fn secret_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette, name: &str, 
             TextEdit::singleline(&mut form.secret)
                 .password(!form.show_secret)
                 .hint_text(theme::placeholder(hint, p))
-                .desired_width(FIELD_WIDTH - 82.0),
+                .desired_width(FIELD_WIDTH - 74.0)
+                .margin(theme::FIELD_MARGIN),
         );
         focus_if_wrong(form, ui, &edit, SshFix::Secret);
         ui.toggle_value(&mut form.show_secret, "Mostrar");
