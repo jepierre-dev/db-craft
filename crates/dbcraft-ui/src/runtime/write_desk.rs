@@ -109,6 +109,7 @@ impl WriteDesk {
                         untold: Vec::new(),
                         limits: ProposalLimits::default(),
                         is_failing: false,
+                        unwritten: Vec::new(),
                     }
                     .attend(&messages),
                     Err(err) => emit(DeskEvent::Failed(err.to_string())),
@@ -173,6 +174,14 @@ struct Running {
     guard: Arc<Guard>,
 }
 
+/// How an entry of the record ends.
+struct Ending {
+    entry: i64,
+    outcome: AgentOutcome,
+    rows: Option<u64>,
+    elapsed: u64,
+}
+
 struct Desk<E> {
     source: StoreSource,
     store: AppStore,
@@ -184,12 +193,16 @@ struct Desk<E> {
     /// `None` while agents may not write anywhere, or if another window has the job.
     approver: Option<Approver>,
     waiting: Vec<Asked>,
-    over: Vec<Asked>,
+    /// With why, in case the user has pressed the button before knowing it.
+    over: Vec<(Asked, &'static str)>,
     running: Option<Running>,
     /// Answers that could not be written yet.
     untold: Vec<(Uuid, ProposalAnswer)>,
     limits: ProposalLimits,
     is_failing: bool,
+    /// Endings that could not be written yet. Without them the record would go on saying that
+    /// nobody knows whether something was saved.
+    unwritten: Vec<Ending>,
 }
 
 impl<E: Fn(DeskEvent)> Desk<E> {
@@ -197,7 +210,8 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         loop {
             let looked = self.look();
             self.report(looked);
-            let rest = match self.approver.is_some() || self.is_allowed_somewhere() {
+            let rest = match self.approver.is_some() || self.is_allowed_somewhere().unwrap_or(false)
+            {
                 true => POLL,
                 false => IDLE,
             };
@@ -223,15 +237,17 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         }
     }
 
-    fn is_allowed_somewhere(&self) -> bool {
-        let connections = self.store.connections_for_agents();
-        connections.is_ok_and(|all| all.iter().any(|(_, a)| *a == AgentAccess::Write))
+    fn is_allowed_somewhere(&self) -> Result<bool, StorageError> {
+        let connections = self.store.connections_for_agents()?;
+        Ok(connections.iter().any(|(_, a)| *a == AgentAccess::Write))
     }
 
     fn look(&mut self) -> Result<(), StorageError> {
         for (id, answer) in std::mem::take(&mut self.untold) {
             self.tell(id, answer);
         }
+        // Already reported the first time, and the permissions still have to be looked at.
+        let _ = self.write_endings();
         // First of all, so that nothing goes on waiting under a permission that is gone.
         for asked in std::mem::take(&mut self.waiting) {
             // If it cannot be read now, the approval will look at it again.
@@ -240,7 +256,8 @@ impl<E: Fn(DeskEvent)> Desk<E> {
                 Ok(Some(_)) | Err(_) => self.waiting.push(asked),
             }
         }
-        if self.running.is_none() && !self.is_allowed_somewhere() {
+        // If it cannot be read nobody has taken it away, and the proposals would be lost.
+        if self.running.is_none() && !self.is_allowed_somewhere()? {
             self.approver = None;
             return Ok(());
         }
@@ -380,8 +397,9 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     fn approve(&mut self, proposal: Box<WriteProposal>) -> Result<(), Refused> {
         let id = proposal.id();
         let Some(asked) = take(&mut self.waiting, id) else {
+            let over = self.over.iter().find(|(asked, _)| asked.received.id == id);
             return Err(Refused {
-                for_user: GONE.to_string(),
+                for_user: over.map_or(GONE, |(_, why)| why).to_string(),
                 unasked: None,
             });
         };
@@ -462,6 +480,8 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             Some(Ok(true)) => Ok((guard, order)),
             // It could not be written, which is not the agent taking it back.
             Some(Err(err)) => Err(void(local_trouble(&err))),
+            // Waiting to write it may have taken the time that was left.
+            _ if asked.received.is_expired() => Err((EXPIRED, ProposalAnswer::Expired)),
             Some(Ok(false)) | None => Err(void(GONE)),
         }
     }
@@ -478,15 +498,35 @@ impl<E: Fn(DeskEvent)> Desk<E> {
                 .reduce(u64::saturating_add),
             _ => None,
         };
-        let (outcome, elapsed) = (answer.outcome(), millis(running.since));
-        // Otherwise the entry goes on saying that nobody knows.
-        let noted = self
-            .store
-            .finish_agent_call(running.entry, outcome, rows, elapsed);
-        self.report(noted);
-        self.tell(running.id, answer);
+        let ending = Ending {
+            entry: running.entry,
+            outcome: answer.outcome(),
+            rows,
+            elapsed: millis(running.since),
+        };
+        // The user first: the rest may have to wait for another program.
         let id = running.id;
         (self.emit)(DeskEvent::Ended { id, end });
+        self.unwritten.push(ending);
+        let written = self.write_endings();
+        self.report(written);
+        self.tell(id, answer);
+    }
+
+    /// In order. What cannot be written now is tried again at the next look.
+    fn write_endings(&mut self) -> Result<(), StorageError> {
+        while let Some(ending) = self.unwritten.first() {
+            let Ending {
+                entry,
+                outcome,
+                rows,
+                elapsed,
+            } = *ending;
+            self.store
+                .finish_agent_call(entry, outcome, rows, elapsed)?;
+            self.unwritten.remove(0);
+        }
+        Ok(())
     }
 
     fn reject(&mut self, id: Uuid, withdraw_permission: bool) {
@@ -496,8 +536,8 @@ impl<E: Fn(DeskEvent)> Desk<E> {
                 self.close_unasked(&asked, &ProposalAnswer::Rejected);
                 asked
             }
-            None => match take(&mut self.over, id) {
-                Some(asked) => asked,
+            None => match self.over.iter().position(|(o, _)| o.received.id == id) {
+                Some(at) => self.over.remove(at).0,
                 None => return,
             },
         };
@@ -540,7 +580,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         self.note(&asked.call(), outcome, asked.since);
         let id = asked.received.id;
         (self.emit)(DeskEvent::Withdrawn { id, why });
-        self.over.push(asked);
+        self.over.push((asked, why));
         if self.over.len() > MAX_REMEMBERED {
             self.over.remove(0);
         }
@@ -558,8 +598,13 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     fn note(&mut self, call: &AgentCall, outcome: AgentOutcome, since: Instant) {
         let entry = self.store.begin_agent_call(call);
         let noted = entry.and_then(|entry| {
-            self.store
-                .finish_agent_call(entry, outcome, None, millis(since))
+            self.unwritten.push(Ending {
+                entry,
+                outcome,
+                rows: None,
+                elapsed: millis(since),
+            });
+            self.write_endings()
         });
         self.report(noted);
     }

@@ -2,6 +2,7 @@
 //! server, each one with its own connection to the local database.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dbcraft_core::{ConnectionConfig, WriteError};
 use dbcraft_postgres::PostgresDriver;
@@ -10,7 +11,9 @@ use dbcraft_storage::{MemorySecretStore, ProposalContent, ProposalStatus, SentPr
 
 use super::*;
 
-const PROMPT: Duration = Duration::from_secs(15);
+/// Only to give up on what never happens: nothing is checked with it. SQLite waits 5 s for a busy
+/// database by adding up what it asked to sleep, so a slow computer takes several times that.
+const PROMPT: Duration = Duration::from_secs(60);
 /// It never ends by itself.
 const ENDLESS: &str = "INSERT INTO t WITH RECURSIVE c(x) AS
     (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
@@ -324,7 +327,7 @@ fn what_changes_before_the_click_is_not_run() {
         // Or not.
         DeskEvent::Withdrawn { why, .. } => {
             assert_eq!(why, CHANGED);
-            assert_eq!(why_not(scene.ended(id)), GONE);
+            assert_eq!(why_not(scene.ended(id)), CHANGED);
         }
         _ => panic!("it changed"),
     }
@@ -481,7 +484,7 @@ fn rejecting_a_change_rejects_its_copies() {
     assert_eq!(scene.answer(&mut copy), ProposalAnswer::Rejected);
     // A click that was already on its way.
     scene.approve(copy_shown);
-    assert_eq!(why_not(scene.ended(id)), GONE);
+    assert_eq!(why_not(scene.ended(id)), REJECTED_WITH_ANOTHER);
     // It was one «no», and not two of the three that make a pause. The other one goes on.
     let id = other_shown.id();
     scene.approve(other_shown);
@@ -530,19 +533,76 @@ fn a_busy_local_database_is_told_as_what_it_is() {
     let id = proposal.id();
     let other = scene.local();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // The clock would measure how slow the computer is. This waits twice for the same thing, as
+    // slowly as the desk does.
+    let waited_twice = Arc::new(AtomicBool::new(false));
+    let (waits, conn) = (Arc::clone(&waited_twice), scene.local());
+    let waiting = std::thread::spawn(move || {
+        if (0..2).all(|_| conn.execute_batch("BEGIN IMMEDIATE").is_err()) {
+            waits.store(true, Ordering::SeqCst);
+        }
+    });
     scene.approve(proposal);
-    let begin = Instant::now();
-    // Before writing down anything else, which would have to wait as well.
     let why = why_not(scene.ended(id));
-    assert!(why.contains("está ocupada por otro programa"), "{why}");
-    assert!(
-        begin.elapsed() < Duration::from_secs(9),
-        "{:?}",
-        begin.elapsed()
-    );
+    // Before writing down anything else, which would have to wait as well.
+    let is_late = waited_twice.load(Ordering::SeqCst);
     other.execute_batch("ROLLBACK").unwrap();
+    waiting.join().unwrap();
+    assert!(why.contains("está ocupada por otro programa"), "{why}");
+    assert!(!is_late, "the user waited for more than the answer");
     assert_eq!(scene.answer(&mut sent), ProposalAnswer::Void);
     assert_eq!(scene.values(), [1, 2, 3]);
+    scene.assert_recorded(&[AgentOutcome::Void]);
+}
+
+/// The user knows how it ended at once, and the record in the end.
+#[test]
+fn a_busy_local_database_does_not_leave_the_ending_unknown() {
+    let scene = Scene::new();
+    let mut sent = scene.propose(ENDLESS, 9);
+    let proposal = scene.received();
+    let id = proposal.id();
+    scene.approve(proposal);
+    scene.wait_until_it_runs(id);
+    scene.assert_recorded(&[AgentOutcome::Unknown]);
+    let other = scene.local();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    scene.decide(WriteDecision::Stop(id));
+    match scene.ended(id) {
+        // Or before it opened the connection.
+        WriteEnd::Ran(Err(WriteError::Withdrawn(why))) | WriteEnd::NotRun(why) => {
+            assert!(why.to_lowercase().contains(STOPPED_BY_USER), "{why}");
+        }
+        _ => panic!("it had to stop"),
+    }
+    let DeskEvent::Failed(why) = scene.event() else {
+        panic!("it could not be written");
+    };
+    assert!(why.contains("está ocupada por otro programa"), "{why}");
+    other.execute_batch("ROLLBACK").unwrap();
+    scene.assert_recorded(&[AgentOutcome::Failed]);
+    let answer = scene.answer(&mut sent);
+    assert!(matches!(answer, ProposalAnswer::Failed { .. }));
+}
+
+/// Not being able to read the permissions is not that somebody has taken them away.
+#[test]
+fn what_waits_is_not_lost_if_the_permissions_cannot_be_read_for_a_while() {
+    let scene = Scene::new();
+    let mut sent = scene.propose("DELETE FROM t WHERE a = 1", 1);
+    let proposal = scene.received();
+    let id = proposal.id();
+    let rename = |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        scene.local().execute_batch(&sql).unwrap();
+    };
+    rename("agent_access", "elsewhere");
+    assert!(matches!(scene.event(), DeskEvent::Failed(_)));
+    rename("elsewhere", "agent_access");
+    scene.approve(proposal);
+    assert!(matches!(scene.ended(id), WriteEnd::Ran(Ok(_))));
+    let affected = vec![Some(1)];
+    assert_eq!(scene.answer(&mut sent), ProposalAnswer::done(affected));
 }
 
 #[test]
@@ -572,7 +632,8 @@ fn closing_undoes_what_runs_and_the_other_window_takes_over() {
     let last = scene.session();
     let begin = Instant::now();
     scene.desk.take().unwrap().finish();
-    assert!(begin.elapsed() < EXIT_WAIT, "{:?}", begin.elapsed());
+    // It ended, and not the patience of `finish`.
+    assert!(begin.elapsed() < EXIT_WAIT * 2, "{:?}", begin.elapsed());
     assert!(matches!(
         scene.answer(&mut running),
         ProposalAnswer::Failed { .. }
@@ -707,7 +768,8 @@ fn postgres_saves_what_was_approved_and_undoes_what_was_stopped() {
     let begin = Instant::now();
     scene.decide(WriteDecision::Stop(id));
     let end = scene.ended(id);
-    assert!(begin.elapsed() < Duration::from_secs(5));
+    // Not after the 25 s that it had left.
+    assert!(begin.elapsed() < Duration::from_secs(20));
     assert!(matches!(end, WriteEnd::Ran(Err(WriteError::Withdrawn(_)))));
     // Both rows are still there.
     let affected = vec![Some(2), None];

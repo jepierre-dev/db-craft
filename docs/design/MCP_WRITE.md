@@ -194,6 +194,12 @@ Up to step 4 nothing has been claimed, and what stops it leaves the proposal `vo
 there on it is `failed`, with nothing saved, or `unknown`. The user is told which one it was: a busy local
 database is said to be busy, and not that the agent took its proposal back.
 
+Another program may hold the local database for longer than the 5 s that SQLite waits. Those are the
+sleeps it asks for, so on a slow computer they take longer. That is why the user is told how it ended
+before anything is written: first the dialog, then the history, then the agent. An ending that could not be
+written is tried again at every look, until DB Craft closes. Only then does the history go on saying that
+nobody knows.
+
 The approver remembers the ids it has already seen, so a restored or copied row is not shown twice. An
 instant remains between the last check and the `COMMIT`; it cannot be removed, only documented. Nor can
 DB Craft know if the same address now leads to another server.
