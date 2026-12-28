@@ -127,6 +127,10 @@ crates/
 
 See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) and [AGENTS.md](./AGENTS.md) for architecture details and contribution rules.
 
+## Support the project
+
+DB Craft is free and open source, and it will stay that way. If it is useful to you and you want to help, you can [support its development through PayPal](https://www.paypal.com/donate/?hosted_button_id=K23B7JMD7YH8U). It is entirely optional: it unlocks nothing, and issues and pull requests help just as much.
+
 ## Contributing & License
 
 Contributions are welcome! Please read [CONTRIBUTING.md](./CONTRIBUTING.md) first.
