@@ -1,7 +1,7 @@
 //! Local record of what AI agents asked for. It never holds the data they received.
 use chrono::{DateTime, Utc};
 use dbcraft_core::redact_sql_secrets;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
 use crate::error::StorageError;
@@ -188,7 +188,10 @@ impl AppStore {
             // Masked before cutting: half a statement may not be recognized as holding a secret.
             clip(&redact_sql_secrets(sql), MAX_SQL_CHARS)
         });
-        self.conn.execute(
+        // All or nothing: whoever gets an error does not run it, and an entry left behind would say
+        // that nobody knows whether it was saved.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO agent_activity
                 (started_at, client, connection_id, connection_name, tool, sql, outcome, approved)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -203,18 +206,19 @@ impl AppStore {
                 approved,
             ],
         )?;
-        let id = self.conn.last_insert_rowid();
-        self.conn.execute(
+        let id = tx.last_insert_rowid();
+        tx.execute(
             "DELETE FROM agent_activity WHERE id <= ?1 AND NOT approved",
             params![id - MAX_ENTRIES],
         )?;
         if approved {
-            self.conn.execute(
+            tx.execute(
                 "DELETE FROM agent_activity WHERE approved AND id NOT IN
                     (SELECT id FROM agent_activity WHERE approved ORDER BY id DESC LIMIT ?1)",
                 params![MAX_APPROVED],
             )?;
         }
+        tx.commit()?;
         Ok(id)
     }
 
@@ -325,6 +329,21 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_that_could_not_be_written_whole_leaves_nothing() {
+        let store = AppStore::open_in_memory().unwrap();
+        // Making room fails after having written the entry.
+        let old = "INSERT INTO agent_activity (id, started_at, tool, outcome)
+                   VALUES (-5000, '', 'old', 'completed');
+                   CREATE TRIGGER stuck BEFORE DELETE ON agent_activity
+                   BEGIN SELECT RAISE(ABORT, 'no'); END";
+        store.conn.execute_batch(old).unwrap();
+        assert!(store.begin_agent_write(&call("DELETE FROM t")).is_err());
+        let outcomes = store.list_agent_activity(9).unwrap();
+        let outcomes: Vec<_> = outcomes.iter().map(|e| e.outcome).collect();
+        assert_eq!(outcomes, [AgentOutcome::Completed]);
+    }
+
+    #[test]
     fn keeps_a_trace_without_credentials_from_start_to_end() {
         let store = AppStore::open_in_memory().unwrap();
         let id = store
@@ -373,11 +392,9 @@ mod tests {
             let sql = format!("DELETE FROM t WHERE a = {n}");
             store.begin_agent_write(&call(&sql)).unwrap();
         }
-        let tx = store.conn.unchecked_transaction().unwrap();
         for _ in 0..MAX_ENTRIES + 10 {
             store.begin_agent_call(&call("SELECT 1")).unwrap();
         }
-        tx.commit().unwrap();
         let count = |sql: &str| -> i64 { store.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(
             count("SELECT count(*) FROM agent_activity"),
@@ -388,13 +405,11 @@ mod tests {
         assert_eq!(changes(10)[0], "DELETE FROM t WHERE a = 2");
 
         // Only other approvals do.
-        let tx = store.conn.unchecked_transaction().unwrap();
         for _ in 0..MAX_APPROVED - 1 {
             store
                 .begin_agent_write(&call("UPDATE t SET a = 1"))
                 .unwrap();
         }
-        tx.commit().unwrap();
         assert_eq!(changes(10), ["DELETE FROM t WHERE a = 2"]);
     }
 
