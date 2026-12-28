@@ -364,8 +364,8 @@ without frames may have been spent behind another window.
 - It starts from nothing if the size of the window, the zoom, the width of the text or the theme change,
   and also when the dialog is put off and opened again.
 - The rows are measured when that changes, and not in each frame. A frame only touches what is on screen.
-- The rows are cut from the text itself, and not from the glyphs of egui: an accent is a glyph that says the
-  letter below it, and a text from right to left has more glyphs than characters. If the rows are not
+- The rows are cut from the text itself, and not from the glyphs of egui: several characters can be
+  one glyph, and a text from right to left has more glyphs than characters. If the rows are not
   exactly the whole text, nothing is shown, the dialog says that it cannot show all of the SQL, and it cannot
   be approved.
 - It proves that the lines were in front of the user, not that somebody read them.
@@ -449,12 +449,15 @@ name, and the names of tables in warnings and errors are drawn like this. «Copi
 
 - Direction marks, zero-width and control characters, unusual spaces, tags, variation selectors and
   whatever the font cannot draw appear as `⟦U+202E⟧`, in red, and count in a warning.
-- The second accent in a row over a letter, and those after it, are marked: piled up they would cover other
-  lines. Each row is also clipped, with 4 px more for the Vietnamese capitals. Vietnamese with its accents
-  apart, or any other language that needs two, shows marks, but it can be approved and runs as it is.
+- Every accent written apart from its letter is marked, wherever it is: the categories `Mn`, `Mc` and `Me` of
+  Unicode. egui draws it with the font of the letter, and leaves it out without a word if that font does not
+  have it, so `c` with U+0311 looked like `c`. Text with its accents apart, and languages that need these
+  signs, such as Arabic with vowels, Hindi or Thai, show codes, but they can be approved and run as they are.
+  Letters of a single character, such as `á`, `ñ` or `ộ`, are drawn. Each row is also clipped, with 4 px more
+  for the Vietnamese capitals.
 - In code, whatever is neither ASCII nor a Latin letter is marked too, also signs and the names between
   double quotes: a Cyrillic `а` in a table name looks like the Latin one, and `；` like `;`. So are the
-  Latin letters that pass for another one, such as `ı`, `ſ`, `Ɩ` or `ǉ`. `ñ` and accents are not marked.
+  Latin letters that pass for another one, such as `ı`, `ſ`, `Ɩ` or `ǉ`. `á`, `ñ` and the like are not marked.
 - In strings, comments, the reason and the names, other alphabets are normal. A letter of Cyrillic or
   Greek, full width or mathematics that looks like a Latin one is marked only if its word also has Latin
   letters: `'аdmin'` is, `'Иван'` is not.

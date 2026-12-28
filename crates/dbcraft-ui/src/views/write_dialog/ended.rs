@@ -1,7 +1,7 @@
 use dbcraft_core::{EngineKind, WriteError, WriteReport, ELSEWHERE_ROWS, NEVER_UNDONE};
 use egui::{RichText, ScrollArea, Ui};
 
-use super::text::{font, wrapped};
+use super::text::{can_draw, wrapped};
 use super::{paragraph, safe_button, title, Choice, Moment};
 use crate::state::write_review::{ChangeSummary, WriteEnd};
 use crate::state::write_shown::{shown_line, shown_message, UNCHECKED};
@@ -83,7 +83,7 @@ pub fn ended(
 }
 
 fn connection(ui: &mut Ui, p: &Palette, change: &ChangeSummary) {
-    let name = ui.fonts_mut(|f| shown_line(&change.connection, |c| f.has_glyph(&font(), c)));
+    let name = ui.fonts_mut(|f| shown_line(&change.connection, |c| can_draw(f, c)));
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Conexión").color(p.text_secondary));
         wrapped(ui, p, &name);
@@ -147,7 +147,7 @@ fn failed(ui: &mut Ui, p: &Palette, change: &ChangeSummary, error: &WriteError) 
 
 /// What the engine says. It may repeat names and values written by the agent.
 fn message(ui: &mut Ui, p: &Palette, text: &str) {
-    let shown = ui.fonts_mut(|f| shown_message(text, |c| f.has_glyph(&font(), c)));
+    let shown = ui.fonts_mut(|f| shown_message(text, |c| can_draw(f, c)));
     egui::Frame::new()
         .fill(p.bg_input)
         .corner_radius(egui::CornerRadius::same(6))

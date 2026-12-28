@@ -2,6 +2,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
+use egui::epaint::text::FontsView;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Galley, Label, TextFormat, Ui};
 
@@ -12,6 +13,16 @@ use crate::theme::Palette;
 /// uses it. It is also the one to ask what it can draw.
 pub fn font() -> FontId {
     FontId::monospace(12.5)
+}
+
+/// Whether a character leaves something on the screen. That the font says that it has it is not
+/// enough: some are empty.
+pub fn can_draw(fonts: &mut FontsView<'_>, c: char) -> bool {
+    if c.is_ascii() || !fonts.has_glyph(&font(), c) {
+        return c.is_ascii_graphic() || c == ' ';
+    }
+    let galley = fonts.layout_no_wrap(c.to_string(), font(), Color32::WHITE);
+    galley.mesh_bounds.is_positive()
 }
 
 fn color(style: Style, p: &Palette) -> Color32 {
@@ -100,7 +111,7 @@ pub fn single_line(
     width: f32,
     shown: impl FnOnce(&mut dyn FnMut(char) -> bool) -> ShownText,
 ) {
-    let shown = ui.fonts_mut(|f| shown(&mut |c| f.has_glyph(&font(), c)));
+    let shown = ui.fonts_mut(|f| shown(&mut |c| can_draw(f, c)));
     let galley = layout(ui, p, &shown, TextWrapping::truncate_at_width(width));
     ui.add(Label::new(galley).selectable(false));
 }

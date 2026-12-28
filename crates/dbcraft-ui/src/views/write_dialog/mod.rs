@@ -3,6 +3,8 @@
 
 mod asking;
 mod code;
+#[cfg(test)]
+mod drawn_tests;
 mod ended;
 mod text;
 

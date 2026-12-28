@@ -2,7 +2,6 @@
 
 use std::ops::Range;
 
-use dbcraft_core::is_combining;
 use egui::text::TextWrapping;
 use egui::{
     pos2, vec2, Align, Align2, CornerRadius, Label, Margin, Rect, Role, Sense, Stroke, Ui,
@@ -192,7 +191,7 @@ fn numbered(
             let is_all_of_it = galley.rows.len() == 1
                 && galley.rect.height() <= rect.height() + ROUNDING
                 && sql.text.get(row.text.clone()) == Some(galley.text());
-            // An accent does not get to the other rows.
+            // Nothing gets to the other rows.
             let mut clip = ui.clip_rect();
             clip.min.y = clip.min.y.max(rect.top() - OVERHANG);
             clip.max.y = clip.max.y.min(rect.bottom() + OVERHANG);
@@ -216,7 +215,7 @@ fn numbered(
 /// Laying out the whole text says where each row starts. It is only done when the page changes.
 ///
 /// The cuts are always places of the text itself, so the rows are all of it whatever the font does.
-/// egui gives glyphs and not characters: an accent is a glyph that says the letter it goes on, a
+/// egui gives glyphs and not characters: several characters can be one glyph, a
 /// character can have several, and those of a text from right to left go backwards.
 fn rows_of(ui: &Ui, p: &Palette, sql: &ShownText, width: f32) -> CodeRows {
     let galley = layout(ui, p, sql, TextWrapping::wrap_at_width(width));
@@ -299,20 +298,17 @@ fn measured(ui: &Ui, p: &Palette, sql: &ShownText, line: Range<usize>, width: f3
     ends
 }
 
-/// The best place to cut a text that is not after that byte: behind a space, or at least not
-/// between a letter and its accent. Never at the start.
+/// The best place to cut a text that is not after that byte: behind a space if there is any.
+/// Never at the start.
 fn good_cut(text: &str, most: usize) -> usize {
     let mut most = most.min(text.len());
     while !text.is_char_boundary(most) {
         most -= 1;
     }
     let spaces = text[..most].rmatch_indices(' ').map(|(at, _)| at + 1);
-    let letters = text[..most].char_indices().rev().map(|(at, _)| at);
-    let is_apart = |at: &usize| *at > 0 && !text[*at..].starts_with(is_combining);
     spaces
         .chain([most])
-        .chain(letters)
-        .find(is_apart)
+        .find(|at| *at > 0)
         .or_else(|| text.chars().next().map(char::len_utf8))
         .unwrap_or(text.len())
 }

@@ -4,11 +4,10 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
 use super::sql_lexer::{tokens, TokenKind};
 use crate::domain::EngineKind;
-
-mod combining;
-pub use combining::is_combining;
 
 /// Why a character is shown as its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,8 +19,9 @@ pub enum Mark {
     /// It may pass for another one: in SQL code, whatever is not an ordinary Latin letter. In the
     /// rest, a letter drawn like a Latin one in the same word as Latin letters.
     Foreign,
-    /// An accent over another accent. Piled up they would reach the lines above and below.
-    Piled,
+    /// An accent, or any other sign, written apart from the letter it goes on. Whether it is drawn
+    /// depends on the font of that letter, and nobody would know that it is missing.
+    Accent,
 }
 
 /// A piece to paint: a run of ordinary text, or the code of one marked character.
@@ -39,12 +39,12 @@ pub struct MarkCounts {
     pub hidden: usize,
     pub undrawable: usize,
     pub foreign: usize,
-    pub piled: usize,
+    pub accents: usize,
 }
 
 impl MarkCounts {
     pub fn total(&self) -> usize {
-        self.hidden + self.undrawable + self.foreign + self.piled
+        self.hidden + self.undrawable + self.foreign + self.accents
     }
 
     fn add(&mut self, mark: Mark) {
@@ -52,7 +52,7 @@ impl MarkCounts {
             Mark::Hidden => self.hidden += 1,
             Mark::Undrawable => self.undrawable += 1,
             Mark::Foreign => self.foreign += 1,
-            Mark::Piled => self.piled += 1,
+            Mark::Accent => self.accents += 1,
         }
     }
 }
@@ -72,7 +72,6 @@ pub fn visible_sql(
     can_draw: impl FnMut(char) -> bool,
 ) -> VisibleText<'_> {
     let mut tokens = tokens(sql, engine).peekable();
-    let mut after_latin = false;
     let mut words = Words::new(sql);
     let foreign = move |at: usize, c: char| {
         while tokens.next_if(|token| token.end <= at).is_some() {}
@@ -80,12 +79,10 @@ pub fn visible_sql(
         let in_code = tokens
             .peek()
             .is_some_and(|t| t.start <= at && t.kind != TokenKind::StringLiteral);
-        let accent = after_latin && is_accent(c);
-        after_latin = accent || c.is_ascii_alphabetic() || is_latin(c);
         // Asked always too.
         let is_disguised = words.is_disguised(at, c);
         match in_code {
-            true => !c.is_ascii() && (!after_latin || imitates_in_latin(c)),
+            true => !c.is_ascii() && (!is_latin(c) || imitates_in_latin(c)),
             false => is_disguised,
         }
     };
@@ -117,14 +114,10 @@ fn mark(
 ) -> VisibleText<'_> {
     let mut out = VisibleText::default();
     let mut plain = 0;
-    let mut after_accent = false;
     for (at, c) in text.char_indices() {
         let end = at + c.len_utf8();
         // Asked always, because it follows the text.
         let foreign = is_foreign(at, c);
-        let is_accent = is_combining(c);
-        let is_piled = is_accent && after_accent;
-        after_accent = is_accent;
         let layout = match c {
             '\t' | '\n' => true,
             // Alone it is drawn as nothing, and some engines end a comment there.
@@ -135,12 +128,12 @@ fn mark(
             continue;
         } else if is_hidden(c) {
             Mark::Hidden
+        } else if is_accent(c) {
+            Mark::Accent
         } else if is_private(c) || !can_draw(c) {
             Mark::Undrawable
         } else if foreign {
             Mark::Foreign
-        } else if is_piled {
-            Mark::Piled
         } else {
             continue;
         };
@@ -275,9 +268,10 @@ fn imitates_in_latin(c: char) -> bool {
         | '\u{1f1}'..='\u{1f3}')
 }
 
-/// Accents written apart from their letter, as macOS does in the names of files.
+/// The ones written apart from their letter, as macOS does in the names of files, and the signs of
+/// other alphabets that go on a letter: the categories `Mn`, `Mc` and `Me` of Unicode.
 fn is_accent(c: char) -> bool {
-    matches!(c, '\u{300}'..='\u{333}')
+    !c.is_ascii() && c.general_category_group() == GeneralCategoryGroup::Mark
 }
 
 #[cfg(test)]

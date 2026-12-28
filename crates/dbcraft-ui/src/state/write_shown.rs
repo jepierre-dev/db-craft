@@ -238,7 +238,7 @@ fn add(counts: &mut MarkCounts, more: MarkCounts) {
     counts.hidden += more.hidden;
     counts.undrawable += more.undrawable;
     counts.foreign += more.foreign;
-    counts.piled += more.piled;
+    counts.accents += more.accents;
 }
 
 fn warnings(
@@ -286,9 +286,9 @@ fn warnings(
         "caracteres que pueden pasar por otros, marcados en rojo.",
     ));
     lines.extend(marked(
-        counts.piled,
-        "acento sobre otro, marcado en rojo.",
-        "acentos sobre otros, marcados en rojo.",
+        counts.accents,
+        "acento separado de su letra. Se muestra como un código, en rojo.",
+        "acentos separados de su letra. Se muestran como códigos, en rojo.",
     ));
     if redact_sql_secrets(proposal.sql()) != **proposal.sql() {
         let text = "El SQL lleva una contraseña o una clave. El agente y su proveedor ya la \
