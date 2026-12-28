@@ -469,4 +469,4 @@ fn may_change_search_path(sql: &str) -> bool {
 
 #[cfg(test)]
 #[path = "worker_tests.rs"]
-mod tests;
+pub(crate) mod tests;

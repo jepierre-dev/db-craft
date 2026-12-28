@@ -21,6 +21,9 @@ enum Phase {
     #[default]
     Waiting,
     Working(Arc<dyn CancelHandle>),
+    /// Cancelled, but it still holds the session: the engine may have had nothing to stop at that
+    /// moment, so it can be asked again.
+    Stopping(Arc<dyn CancelHandle>),
     Over,
 }
 
@@ -46,7 +49,8 @@ impl Turn {
     /// To be called before letting go of the session. Fails if it was cancelled meanwhile.
     pub async fn leave(&self) -> Result<(), DbError> {
         let mut phase = self.phase.lock().await;
-        if let Phase::Over = *phase {
+        if let Phase::Stopping(_) | Phase::Over = *phase {
+            *phase = Phase::Over;
             return Err(DbError::Cancelled);
         }
         *phase = Phase::Waiting;
@@ -54,18 +58,20 @@ impl Turn {
     }
 
     /// Keeps the phase locked until the engine has been told, and `leave` needs it. So whatever
-    /// comes next on that session is safe.
+    /// comes next on that session is safe, however many times it is asked.
     pub async fn cancel(&self) -> Result<(), DbError> {
         // Before telling the engine, which may have nothing to stop at that moment.
         self.is_cancelled.store(true, Ordering::SeqCst);
         let mut phase = self.phase.lock().await;
-        let result = match &*phase {
-            Phase::Working(engine) => engine.cancel().await,
-            Phase::Waiting | Phase::Over => Ok(()),
-        };
+        if let Phase::Working(engine) | Phase::Stopping(engine) = &*phase {
+            let engine = Arc::clone(engine);
+            let result = engine.cancel().await;
+            *phase = Phase::Stopping(engine);
+            return result;
+        }
         *phase = Phase::Over;
         self.stop.notify_one();
-        result
+        Ok(())
     }
 
     /// For work of several statements, to look at between them.
@@ -77,7 +83,7 @@ impl Turn {
     /// two statements there is nothing to interrupt.
     pub async fn interrupt(&self) -> Result<(), DbError> {
         let mut phase = self.phase.lock().await;
-        if let Phase::Working(engine) = &*phase {
+        if let Phase::Working(engine) | Phase::Stopping(engine) = &*phase {
             return engine.cancel().await;
         }
         *phase = Phase::Over;

@@ -44,7 +44,7 @@ DB Craft is in early development. Every version so far is a pre-release. Always 
 | Encrypted PostgreSQL connections | ✅ | ✅ | No client certificates or `sslrootcert` |
 | SSH tunnels for PostgreSQL | ✅ | ✅ | No second factor. Versions before 0.3.0 cannot open these connections |
 | Passwords in the OS credential store | ✅ | ✅ | |
-| SQL consoles with their own transaction, and cancellation in the server | ✅ | ✅ | |
+| SQL consoles with their own transaction, and cancellation in the server | ✅ | ✅ | PostgreSQL can miss a request to cancel that arrives just as the query starts: if it keeps running, press the button again |
 | Consoles that come back after closing, `.sql` files and `:name` parameters | ✅ | ✅ | Encrypted if the OS credential store works. The app warns if it does not |
 | SQL completion | ✅ | ✅ | In consoles and in the filter of a table. Not in the fields of a diagram |
 | Large results by pages, with sorting and filtering | ✅ | ✅ | Sorting and filtering only when the result comes from a table or view |

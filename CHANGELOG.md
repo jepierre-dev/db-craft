@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Accepting a question about AI agents reading production that had been open for a while no longer gives back an access that you had taken away in another window, nor gives it to a connection that has changed. The app says why nothing was given. Versions 0.3.0 to 0.3.3 are affected.
 - Cancelling a query can no longer stop the next one.
+- If a query keeps running after you cancel it, pressing the button again now asks the server again. Until now only the first press reached it, and PostgreSQL can miss one that arrives just as the query starts.
 - In a read-only PostgreSQL connection, cancelling a query at the very end no longer leaves the console unable to run anything else. Versions 0.3.1 and later are affected.
 - If it is not known whether a request to cancel reached PostgreSQL, the console opens a new session instead of risking the next statement. If there was an open transaction, the app says clearly that it was lost and undone, whatever you run next.
 - Cancelling while several edited rows are being saved no longer lets them all be saved: they are undone and the app says so.

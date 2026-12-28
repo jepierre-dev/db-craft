@@ -3,7 +3,9 @@
 
 use dbcraft_core::{ConnectionConfig, DbValue, TxState};
 
+use super::held_input_tests::click;
 use super::tests::Harness;
+use crate::runtime::worker::tests::losing;
 
 const TABLE: &str = "dbc_test_script";
 
@@ -166,4 +168,42 @@ fn postgres_tells_what_is_saved_undone_or_lost_with_its_transaction() {
     ];
     assert_eq!(told(&mut h, &script), expected);
     assert_eq!(saved_rows(&mut h), DbValue::Int(3));
+}
+
+/// The button is the only way to cancel, and it has to be there until the query has ended.
+#[test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+fn postgres_can_be_told_to_stop_again_with_the_same_button() {
+    const STOP: &str = "Cancelar la consulta en ejecución";
+    let _turn = crate::app::postgres_turn::Turn::take();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let config = runtime.block_on(losing(2, std::time::Duration::ZERO));
+    let mut h = Harness::in_memory();
+    h.app.connect_now(config);
+    h.wait_for("conexión", |app| app.active_connection.is_some());
+    let id = h.app.active_tab().unwrap().id;
+    let sql = "SELECT pg_sleep(15)".to_string();
+    h.app.start_statements(id, vec![sql], None);
+    for _ in 0..3 {
+        h.pause(1.0);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(h.app.active_tab().unwrap().is_running());
+        h.ctx.enable_accesskit();
+        let output = h.frame(Vec::new(), egui::Modifiers::NONE);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let mut nodes = tree.nodes.iter();
+        let (_, node) = nodes.find(|(_, n)| n.label() == Some(STOP)).unwrap();
+        assert!(!node.is_disabled(), "{node:?}");
+        let bounds = node.bounds().unwrap();
+        let button = egui::pos2(
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        click(&mut h, button);
+    }
+    let begin = std::time::Instant::now();
+    h.wait_for("cancelada", |app| !app.active_tab().unwrap().is_running());
+    assert!(begin.elapsed() < std::time::Duration::from_secs(8));
+    let error = h.app.active_tab().unwrap().last_error.clone().unwrap();
+    assert!(error.contains("cancel"), "{error}");
 }

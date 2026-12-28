@@ -117,7 +117,8 @@ async fn a_request_that_the_engine_loses_still_stops_the_edits() {
 
 #[tokio::test]
 async fn a_request_that_stops_the_undoing_does_not_leave_it_halfway() {
-    let (result, log) = save(TxState::Idle, NEVER, &["second", "ROLLBACK"]).await;
+    let insisting = ["second", "ROLLBACK", "ROLLBACK", "ROLLBACK"];
+    let (result, log) = save(TxState::Idle, NEVER, &insisting).await;
     assert!(result.unwrap_err().contains("se canceló"));
     assert_eq!(log, ["BEGIN", "first", "ROLLBACK"]);
 

@@ -54,8 +54,9 @@ pub async fn apply_row_edits_unless(
     };
     for sql in rollback {
         let mut undone = session.execute(sql, QueryOptions::default()).await;
-        if matches!(undone, Err(DbError::Cancelled)) {
-            // Whoever asked wanted the changes stopped, not left halfway.
+        // Whoever asked wanted the changes stopped, not left halfway. Each time takes another
+        // request, so it ends when they stop asking.
+        while matches!(undone, Err(DbError::Cancelled)) {
             undone = session.execute(sql, QueryOptions::default()).await;
         }
         match undone {
