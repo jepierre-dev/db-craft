@@ -6,13 +6,14 @@ use std::ops::Range;
 
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
-use super::sql_lexer::{tokens, TokenKind};
+use super::sql_lexer::{tokens, Token, TokenKind};
 use crate::domain::EngineKind;
 
 /// Why a character is shown as its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
-    /// It draws nothing, looks like an ordinary space, or changes how the rest is drawn.
+    /// It draws nothing, looks like an ordinary space, or changes how the rest is drawn. Also a
+    /// blank of a name or a string that nobody would see where a row is cut.
     Hidden,
     /// The font has no drawing for it, or the one it has means nothing outside this program.
     Undrawable,
@@ -66,7 +67,8 @@ pub struct VisibleText<'a> {
 }
 
 /// SQL of several lines. `can_draw` tells whether the font has a character; it is not asked
-/// about tabs and line breaks, which stay in the text.
+/// about tabs and line breaks. They stay in the text, except in a quoted name or a string of one
+/// line, where they are part of the value.
 pub fn visible_sql(
     sql: &str,
     engine: EngineKind,
@@ -74,12 +76,15 @@ pub fn visible_sql(
 ) -> VisibleText<'_> {
     let mut tokens = tokens(sql, engine).peekable();
     let mut words = Words::new(sql);
+    let mut blanks = Blanks::default();
     let foreign = move |at: usize, c: char| {
         while tokens.next_if(|token| token.end <= at).is_some() {}
         // Comments are not tokens.
-        let in_code = tokens
-            .peek()
-            .is_some_and(|t| t.start <= at && t.kind != TokenKind::StringLiteral);
+        let token = tokens.peek().filter(|t| t.start <= at);
+        if token.is_some_and(|t| is_blank(c) && blanks.is_unseen(sql, t, at, c)) {
+            return true;
+        }
+        let in_code = token.is_some_and(|t| t.kind != TokenKind::StringLiteral);
         // Asked always too.
         let is_disguised = words.is_disguised(at, c);
         match in_code {
@@ -125,9 +130,9 @@ fn mark(
             '\r' => text.as_bytes().get(end) == Some(&b'\n'),
             _ => false,
         };
-        let mark = if layout && keeps_lines {
+        let mark = if layout && keeps_lines && !foreign {
             continue;
-        } else if is_hidden(c) {
+        } else if is_hidden(c) || foreign && c == ' ' {
             Mark::Hidden
         } else if is_accent(c) {
             Mark::Accent
@@ -161,6 +166,69 @@ impl<'a> VisibleText<'a> {
             });
         }
     }
+}
+
+fn is_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+/// The blanks between quotes that would not be seen. Where a row is cut nobody can tell how many
+/// there are nor which ones, and with others it is another name or another value.
+#[derive(Default)]
+struct Blanks {
+    /// Where the last token asked about starts, and what is between its quotes. Nothing if it
+    /// keeps its layout. Each one is read once.
+    last: Option<(usize, Option<Range<usize>>)>,
+}
+
+impl Blanks {
+    fn is_unseen(&mut self, sql: &str, token: &Token, at: usize, c: char) -> bool {
+        if self.last.as_ref().map(|(start, _)| *start) != Some(token.start) {
+            let text = token.text(sql);
+            // A text of several lines is read as such, with its indentation.
+            let keeps_layout = token.kind == TokenKind::StringLiteral && text.contains('\n');
+            let inside = between_quotes(text).filter(|_| !keeps_layout);
+            let inside = inside.map(|i| token.start + i.start..token.start + i.end);
+            self.last = Some((token.start, inside));
+        }
+        let Some((_, Some(inside))) = &self.last else {
+            return false;
+        };
+        let is_at_an_end = at == inside.start || at + 1 == inside.end;
+        inside.contains(&at)
+            && (c != ' '
+                || is_at_an_end
+                || sql[..at].ends_with(is_blank)
+                || is_in_a_long_piece(sql, at))
+    }
+}
+
+/// Whether the row could be cut behind the sign before this space, with the space and without it:
+/// it needs a sign, and that both sides together do not fit in a row.
+fn is_in_a_long_piece(sql: &str, at: usize) -> bool {
+    /// Fewer than the narrowest row of the dialog has in the smallest window with a zoom of 1.5.
+    const ROW: usize = 60;
+    let (before, after) = (&sql[..at], &sql[at + 1..]);
+    if !before.ends_with(|c: char| c.is_ascii_punctuation()) {
+        return false;
+    }
+    let before = before.chars().rev().take(ROW);
+    let before = before.take_while(|c| !is_blank(*c)).count();
+    let after = after.chars().take(ROW);
+    before + after.take_while(|c| !is_blank(*c)).count() >= ROW
+}
+
+/// What a name or a string has between its quotes, whichever they are.
+fn between_quotes(token: &str) -> Option<Range<usize>> {
+    let (open, close) = match token.strip_prefix('$') {
+        // `$tag$`, the same at both ends.
+        Some(rest) => {
+            let tag = rest.find('$')? + 2;
+            (tag, tag)
+        }
+        None => (token.find(['\'', '"', '`', '['])? + 1, 1),
+    };
+    Some(open..token.len().saturating_sub(close))
 }
 
 /// Controls, every space but the ordinary one, what Unicode says to draw as nothing
