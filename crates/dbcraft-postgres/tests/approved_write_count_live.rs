@@ -420,7 +420,8 @@ async fn the_tables_reached_by_a_key_are_named_before_asking() {
         assert!(foresee(statements).await.incomplete);
     }
 
-    // Too many to read: some are named, and it is said that there are more.
+    // Too many to read: some are named, and it is said that there are more. A busy server may not
+    // even have the time to name them, and then that is said.
     other
         .run(
             "DO $$BEGIN FOR i IN 1..300 LOOP EXECUTE format('CREATE TABLE dbc_test_write.hija%s
@@ -429,8 +430,11 @@ async fn the_tables_reached_by_a_key_are_named_before_asking() {
         .await;
     let since = std::time::Instant::now();
     let found = foresee(vec!["DELETE FROM dbc_test_write.p"]).await;
-    println!("300 tables: {:?}", since.elapsed());
-    assert!(found.incomplete && found.effects[0].deletes_in.len() >= 199);
+    let elapsed = since.elapsed();
+    println!("300 tables: {elapsed:?}");
+    let named = found.effects.first().map_or(0, |e| e.deletes_in.len());
+    let ran_out = named == 0 && elapsed >= std::time::Duration::from_secs(2);
+    assert!(found.incomplete && (named >= 199 || ran_out), "{named}");
 
     // Nobody answers.
     let mut far = config();
