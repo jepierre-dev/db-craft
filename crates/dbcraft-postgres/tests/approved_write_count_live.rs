@@ -229,7 +229,7 @@ async fn what_cannot_be_counted_does_not_run() {
         ),
         (
             "UPDATE dbc_test_write.big SET a = 'w'; INSERT INTO dbc_test_write.p VALUES (4, 'w')",
-            "vació una tabla",
+            "pudo vaciar, quitar o cerrar",
         ),
     ] {
         let (_, error) = undone(write(sql, Some(1000)).await);
@@ -374,6 +374,11 @@ async fn the_tables_reached_by_a_key_are_named_before_asking() {
         "ALTER TABLE dbc_test_write.p ADD COLUMN jefe int REFERENCES dbc_test_write.pedido
              ON DELETE CASCADE",
         "CREATE VIEW dbc_test_write.v AS SELECT * FROM dbc_test_write.p",
+        "CREATE TABLE dbc_test_write.padre_de_regla (id int PRIMARY KEY)",
+        "CREATE TABLE dbc_test_write.con_regla (p int REFERENCES dbc_test_write.padre_de_regla
+             ON DELETE CASCADE)",
+        "CREATE RULE r AS ON INSERT TO dbc_test_write.con_regla
+             DO ALSO DELETE FROM dbc_test_write.p",
     ])
     .await;
     let foresee = |statements: Vec<&'static str>| async move {
@@ -405,19 +410,37 @@ async fn the_tables_reached_by_a_key_are_named_before_asking() {
         // Not the key.
         "UPDATE dbc_test_write.p SET a = 'x' WHERE id = 1",
         "DELETE FROM dbc_test_write.linea",
-        "DELETE FROM dbc_test_write.no_existe",
     ] {
         assert_eq!(foresee(vec![sql]).await, Foresight::default(), "{sql}");
     }
     for statements in [
         vec!["DELETE FROM dbc_test_write.v WHERE id = 1"],
+        vec!["DELETE FROM dbc_test_write.no_existe"],
+        // A rule of a table that is reached, and of one that only gets rows.
+        vec!["DELETE FROM dbc_test_write.con_regla"],
+        vec!["DELETE FROM dbc_test_write.padre_de_regla"],
+        vec!["INSERT INTO dbc_test_write.con_regla VALUES (1)"],
+        // Names that the change itself makes, or gives another meaning.
+        vec![
+            "CREATE VIEW dbc_test_write.w AS SELECT * FROM dbc_test_write.p",
+            "DELETE FROM dbc_test_write.w WHERE id = 1",
+        ],
+        vec![
+            "CREATE OR REPLACE VIEW dbc_test_write.v AS SELECT * FROM dbc_test_write.pedido",
+            "DELETE FROM dbc_test_write.v",
+        ],
+        vec![
+            "ALTER TABLE dbc_test_write.p RENAME TO q",
+            "DELETE FROM dbc_test_write.q",
+        ],
         vec![
             "ALTER TABLE dbc_test_write.big ADD FOREIGN KEY (p) REFERENCES dbc_test_write.p
                  ON DELETE CASCADE",
             "DELETE FROM dbc_test_write.p",
         ],
     ] {
-        assert!(foresee(statements).await.incomplete);
+        let text = statements.join("; ");
+        assert!(foresee(statements).await.incomplete, "{text}");
     }
 
     // Too many to read: some are named, and it is said that there are more. A busy server may not

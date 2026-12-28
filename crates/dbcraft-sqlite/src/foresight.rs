@@ -3,6 +3,8 @@
 //! each one can change what the next one finds.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dbcraft_core::{
@@ -25,13 +27,24 @@ pub(crate) async fn foresee(
 ) -> Result<Foresight, DbError> {
     let path = config.database.trim().to_string();
     let statements: Vec<_> = statements.iter().map(|s| (*s).to_string()).collect();
-    tokio::task::spawn_blocking(move || look(&path, &statements))
+    // Its thread cannot be dropped, but there may be nobody waiting for it any more.
+    let is_left = Arc::new(AtomicBool::new(false));
+    let _left = SetOnDrop(Arc::clone(&is_left));
+    tokio::task::spawn_blocking(move || look(&path, &statements, &is_left))
         .await
         .map_err(|e| DbError::Internal(e.to_string()))?
         .map_err(|_| DbError::Query("no se pudo leer la estructura de la base".to_string()))
 }
 
-fn look(path: &str, statements: &[String]) -> Result<Foresight, Error> {
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+fn look(path: &str, statements: &[String], is_left: &Arc<AtomicBool>) -> Result<Foresight, Error> {
     let mut found = Foresight::default();
     // It would be an empty one in memory.
     if !Path::new(path).is_file() {
@@ -44,7 +57,9 @@ fn look(path: &str, statements: &[String]) -> Result<Foresight, Error> {
     let end = Instant::now() + TIME;
     for conn in [&mut file, &mut copy] {
         conn.execute_batch("PRAGMA trusted_schema = OFF")?;
-        conn.progress_handler(PROGRESS_STEP, Some(move || Instant::now() >= end))?;
+        let is_left = Arc::clone(is_left);
+        let is_over = move || is_left.load(Ordering::Relaxed) || Instant::now() >= end;
+        conn.progress_handler(PROGRESS_STEP, Some(is_over))?;
     }
     // A table whose schema this engine cannot recreate does not spoil the rest: the rehearsal goes
     // on without it and says that it could not be finished.
@@ -86,6 +101,14 @@ fn look_at(
         found.incomplete |= writes_rows(sql);
         return Ok(());
     };
+    // A view, whose triggers say what it does, or something that is not there.
+    if target.verb != Verb::DropTable
+        && !exists(copy, &target.table)?
+        && !exists(file, &target.table)?
+    {
+        found.incomplete = true;
+        return Ok(());
+    }
     let may_delete = matches!(target.verb, Verb::Delete | Verb::DropTable)
         || target.replaces
         || replaces_by_itself(copy, &target.table)?;

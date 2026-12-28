@@ -400,14 +400,33 @@ already taken from a sequence never come back, and the result of an undone chang
   that to delete the rows of others.
 - PostgreSQL follows `pg_constraint` from each table with a `DELETE`, or whose key an `UPDATE` may change,
   through `CASCADE`, `SET NULL` and `SET DEFAULT`. The tables are read in the text (`written_tables.rs`), and
-  nothing is prepared, because that would already lock them. It needs a connection, so the approver asks the
-  vault for the password; it never logs in to an SSH server for this, and only uses an open tunnel. It has
-  4 seconds, during which the approver does nothing else, and names up to 200 tables.
+  nothing is prepared, because that would already lock them. It needs a connection, so it asks the vault for
+  the password; it never logs in to an SSH server for this, and only uses an open tunnel. It names up to 200
+  tables.
+
+**It never makes the user wait.** The thread of the approver is the one that stops, rejects and closes, so
+nothing there waits for a server or for the vault. `write_lookups.rs` looks at the proposals in a task of the
+runtime, one at a time and for 4 seconds each. There are never more than can wait (5). A proposal is not
+shown until it has been looked at. If it is withdrawn, expires or loses its permission before, the task is
+dropped and a result that comes late is ignored.
+
+**The vault may ask the user something.** `vault_turn.rs` lets only one reading run at a time, and keeps the
+turn until the vault answers, even if nobody waits for it any more. A reading to look at a proposal does not
+wait for its turn: without it, the proposal says that it could not be checked. If the reading takes a second or
+fails, that connection is not read again to look for 10 minutes. An approved change waits for its turn, and
+always reads.
 
 If the rehearsal fails or is cut, `Foresight::incomplete` is set, and the change is still asked: the count
 while running does not depend on it. The dialog has a line that must be seen, «No se pudo comprobar qué
-otras tablas cambian.», and the agent reads the same in the answer (`ProposalAnswer::Done::unchecked`). That
-is also what happens with a view, with a table that has rules, and with a key made earlier in the same change.
+otras tablas cambian.», and the agent reads the same in the answer (`ProposalAnswer::Done::unchecked`).
+
+The rule is that whatever is not known is said. The database is looked at before the change runs, so an
+earlier statement can change what a name means. In PostgreSQL, `earlier.rs` has the list of the ones that
+cannot: `CREATE TABLE` with only its own columns, `ALTER TABLE` that adds, alters or drops without touching
+keys, indexes, sequences, comments and `TRUNCATE`. After any other one (a view, a temporary table, `RENAME`,
+`LIKE`, `ATTACH`, a rule, `SELECT … INTO`), nothing is known of the rows that come later. A view, a rule or a
+foreign table in any of the tables that are reached, and a table that is not there, are not known either. In
+SQLite the rehearsal follows the names by itself, and only a view or a table that is not there is not known.
 
 **Misleading text.** Everything that comes from the agent (SQL, reason and client), the connection
 name, and the names of tables in warnings and errors are drawn like this. «Copiar SQL» copies the original.
@@ -523,7 +542,7 @@ SSH server of the tests.
 | 6 | PostgreSQL writer | postgres: `approved_write.rs`, `driver.rs` | 1, 2 |
 | 7 | SQLite writer | sqlite: `approved_write.rs`, `driver.rs` | 1, 2 |
 | 8 | The two tools | mcp: `desk.rs`, `tools/{propose,job,definitions,mod}.rs`, `gate.rs`, `reply.rs`, `server.rs`, `limits.rs`, `protocol/era.rs`, `tests/{proposals,no_way_to_write}.rs` | 2, 4, 5 |
-| 9 | Approver: polling, checks, execution, limits | ui: `runtime/{write_desk,write_run,write_limits}.rs`, `app/agent_writes.rs`, `app.rs`, `app/shortcuts.rs`, `runtime/worker.rs`, `main.rs` | 4–7 |
+| 9 | Approver: polling, checks, execution, limits | ui: `runtime/{write_desk,write_lookups,write_run,write_limits,vault_turn}.rs`, `app/agent_writes.rs`, `app.rs`, `app/shortcuts.rs`, `runtime/worker.rs`, `main.rs` | 4–7 |
 | 10 | Dialog and notice, with invented proposals until 9 is ready | ui: `state/write_review.rs`, `views/write_dialog.rs` | 1–3 |
 | 11 | «Escritura» in the panel, and the new outcomes | ui: `views/agents/{access,activity}.rs`, `state/{agents,confirm}.rs`, `app/agents.rs`, `runtime/write_desk.rs` | 4, 9, 10 |
 | 12 | End to end tests, `MCP.md`, `AGENTS.md`, changelog | ui: `app/agent_process_tests.rs`, `app/ssh_tests/writes.rs`; docs | 11 |

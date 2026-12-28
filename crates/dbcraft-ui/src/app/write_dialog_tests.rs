@@ -3,13 +3,17 @@
 
 use std::time::Duration;
 
-use dbcraft_core::{AgentAccess, DbError, WriteError, WriteReport};
+use dbcraft_core::{
+    AgentAccess, DbError, EngineKind, Foresight, WriteError, WriteReport, ELSEWHERE_ROWS,
+    NEVER_UNDONE,
+};
 use egui::{pos2, vec2, Event, Key, Modifiers, MouseWheelUnit, Pos2, Shape, ViewportCommand};
 
 use super::held_input_tests::{click, place};
 use super::tests::Harness;
 use crate::state::write_review::samples::{proposal, Sample};
 use crate::state::write_review::{Stage, WriteDecision, WriteEnd};
+use crate::state::write_shown::UNCHECKED;
 use crate::state::{Confirmation, ConfirmedAction};
 use crate::views::write_notice::render_write_notice;
 
@@ -520,6 +524,66 @@ fn each_end_says_whether_something_was_saved() {
             assert!(is_painted(&mut h, text), "{text}");
         }
         assert!(!is_unknown || !is_painted(&mut h, "deshizo") && !is_painted(&mut h, undone));
+    }
+}
+
+/// The dialog of a change that was approved, at its end.
+fn finished(sample: Sample, end: WriteEnd) -> Harness {
+    let mut h = open(sample);
+    let approve = place(&mut h, APPROVE);
+    click(&mut h, approve);
+    let Stage::Running { id, .. } = stage(&h) else {
+        panic!("it runs");
+    };
+    let id = *id;
+    h.key(NONE, Key::Escape);
+    h.app.agent_writes.finish(id, end);
+    h
+}
+
+#[test]
+fn the_result_says_the_other_rows_and_what_was_not_checked() {
+    let report = |elsewhere| {
+        WriteEnd::Ran(Ok(WriteReport {
+            affected: vec![Some(5)],
+            elsewhere,
+        }))
+    };
+    let others = "5 filas, y de ellas 4 no son las que dice la sentencia";
+    let mut h = finished(Sample::default(), report(vec![4]));
+    assert!(is_painted(&mut h, others));
+    assert!(is_painted(&mut h, ELSEWHERE_ROWS));
+    assert!(!is_painted(&mut h, UNCHECKED));
+
+    let foresight = Foresight {
+        incomplete: true,
+        ..Foresight::default()
+    };
+    let sample = Sample {
+        foresight,
+        ..Sample::default()
+    };
+    let mut h = finished(sample, report(vec![0]));
+    assert!(is_painted(&mut h, UNCHECKED));
+    assert!(!is_painted(&mut h, ELSEWHERE_ROWS));
+}
+
+/// SQLite has no sequences, and its triggers do nothing outside.
+#[test]
+fn what_cannot_be_undone_is_said_in_postgres() {
+    for engine in [EngineKind::Postgres, EngineKind::Sqlite] {
+        let sample = Sample {
+            engine,
+            ..Sample::default()
+        };
+        let too_many = WriteError::TooManyRows {
+            affected: 34,
+            max: 20,
+        };
+        let mut h = finished(sample, WriteEnd::Ran(Err(too_many)));
+        assert!(is_painted(&mut h, "Se deshizo todo."));
+        let is_said = is_painted(&mut h, NEVER_UNDONE);
+        assert_eq!(is_said, engine == EngineKind::Postgres);
     }
 }
 

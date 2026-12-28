@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use dbcraft_core::{
     AgentAccess, ApprovedWrite, CommitPermit, ConnectionConfig, DbError, DriverRegistry,
-    WriteError, WriteLimits, WriteTarget,
+    EngineKind, WriteError, WriteLimits, WriteTarget,
 };
 use dbcraft_storage::{AppStore, ProposalAnswer, StorageError, StoreSource};
 use tokio::sync::{oneshot, watch};
 use tokio::time::{interval_at, sleep, timeout, Instant};
 use uuid::Uuid;
 
+use crate::runtime::vault_turn::{Reading, VaultTurn};
 use crate::state::write_review::{WriteEnd, WriteProposal};
 
 /// The vault, which may ask the user, and connecting.
@@ -220,9 +221,15 @@ pub async fn run(
     guard: Arc<Guard>,
     source: StoreSource,
     registry: DriverRegistry,
+    vault: VaultTurn,
 ) -> RunEnd {
     let opening = async {
-        let config = unlock(source, order.target.clone()).await?;
+        // A file has no secrets, so it does not wait for the ones of others.
+        let reading = match order.target.engine {
+            EngineKind::Sqlite => None,
+            _ => vault.approved().await,
+        };
+        let config = unlock(source, order.target.clone(), reading).await?;
         match registry.open_writer(&config).await {
             Ok(session) => Ok((session, config)),
             Err(err) => Err(NotRun::new(
@@ -309,7 +316,11 @@ pub async fn run(
 
 /// Its secrets always belong to the connection that the user saw. In a thread of its own: the
 /// vault may wait for the user, and one of the runtime would keep the application from closing.
-pub async fn unlock(source: StoreSource, target: WriteTarget) -> Result<ConnectionConfig, NotRun> {
+pub async fn unlock(
+    source: StoreSource,
+    target: WriteTarget,
+    reading: Option<Reading>,
+) -> Result<ConnectionConfig, NotRun> {
     let (sender, answer) = oneshot::channel();
     let read = move || {
         let unlock = || {
@@ -317,7 +328,11 @@ pub async fn unlock(source: StoreSource, target: WriteTarget) -> Result<Connecti
             let Some(config) = still_allowed(&store, &target)? else {
                 return Ok(None);
             };
-            let ready = store.resolve_saved(&config)?;
+            let resolve = || store.resolve_saved(&config);
+            let ready = match reading {
+                Some(reading) => reading.read(resolve)?,
+                None => resolve()?,
+            };
             Ok((WriteTarget::of(&ready) == target).then_some(ready))
         };
         let _ = sender.send(unlock());

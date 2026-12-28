@@ -234,6 +234,7 @@ fn without_an_answer_the_agent_asks_later() {
     says(&answer, "failed");
     assert!(!answer.notes.contains("clave") && answer.notes.contains("la sentencia 1"));
     assert_eq!(answer.data["engine_message"], "la clave «a» ya existe");
+    assert!(answer.notes.contains(dbcraft_core::NEVER_UNDONE));
     assert_eq!(scene.outcomes("propose_write"), [AgentOutcome::Failed]);
 
     scene.propose();

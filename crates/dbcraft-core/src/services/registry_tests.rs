@@ -59,6 +59,23 @@ impl DatabaseDriver for FakeDriver {
         Err(opened("por el túnel"))
     }
 
+    fn connects_to_foresee(&self, _: &[&str]) -> bool {
+        true
+    }
+
+    async fn foresee(&self, _: &ConnectionConfig, _: &[&str]) -> Result<Foresight, DbError> {
+        Err(opened("directa"))
+    }
+
+    async fn foresee_through(
+        &self,
+        _: &ConnectionConfig,
+        _: Arc<dyn StreamConnector>,
+        _: &[&str],
+    ) -> Result<Foresight, DbError> {
+        Err(opened("por el túnel"))
+    }
+
     async fn open_writer(&self, _: &ConnectionConfig) -> Result<Box<dyn WriteSession>, DbError> {
         Err(opened("directa"))
     }
@@ -202,4 +219,40 @@ async fn an_approved_change_goes_the_same_way_as_the_connection() {
     let error = writer_error(&registry, &config).await;
     assert!(matches!(error, DbError::Blocked(_)), "{error}");
     assert!(tunnels.0.lock().unwrap().is_empty());
+}
+
+/// Before the approval, only a tunnel that is already open is used.
+#[tokio::test]
+async fn looking_opens_no_tunnel() {
+    let mut registry = DriverRegistry::new();
+    registry.register(FakeDriver);
+    let mut config = ConnectionConfig::postgres("pg", "db", 5432, "app", "ana", None);
+    config.color_tag = Some("dev".to_string());
+    config.ssh = Some(SshConfig {
+        host: "bastion".to_string(),
+        port: 22,
+        username: "ana".to_string(),
+        auth: SshAuthMethod::Password,
+    });
+    config.ssh_secret = Some("clave".to_string());
+    let tunnels = Arc::new(FakeTunnels::default());
+    registry.set_tunnels(tunnels.clone());
+    let sql = ["DELETE FROM a"];
+    let looked = registry.foresee(&config, &sql).await;
+    let lost = matches!(looked, Err(DbError::Ssh(SshError::ConnectionLost)));
+    assert!(lost && tunnels.0.lock().unwrap().is_empty());
+
+    tunnels
+        .shared(config.ssh.as_ref().unwrap(), None)
+        .await
+        .unwrap();
+    let text = registry
+        .foresee(&config, &sql)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(text.contains("por el túnel"), "{text}");
+    let events = tunnels.0.lock().unwrap().clone();
+    assert_eq!(events, ["compartido -", "ya abierto -"]);
 }

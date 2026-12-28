@@ -4,6 +4,9 @@
 //!
 //! Nothing read from disk approves anything. `claim` is only called with the proposal that the
 //! button took out of the memory of the window.
+//!
+//! This thread is the one that stops what is running, so nothing here may wait for a server or for
+//! the vault: that is for `write_lookups` and `write_run`.
 
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -18,19 +21,18 @@ use dbcraft_storage::{
     StoreSource,
 };
 use tokio::runtime::Handle;
-use tokio::time::timeout;
 use uuid::Uuid;
 
+use crate::runtime::vault_turn::VaultTurn;
 use crate::runtime::write_limits::{ProposalLimits, Waiting};
+use crate::runtime::write_lookups::Lookups;
 use crate::runtime::write_run::{
-    local_trouble, run, sentence, still_allowed, unlock, Guard, Order, RunEnd, APP_IS_CLOSING,
+    local_trouble, run, sentence, still_allowed, Guard, Order, RunEnd, APP_IS_CLOSING,
     STOPPED_BY_USER,
 };
 use crate::state::agents::ANSWERED_CHANGE;
 use crate::state::write_review::{WriteDecision, WriteEnd, WriteProposal, EXPIRED};
 
-/// To know which other tables would change, with the vault and the connection.
-const FORESIGHT_TIME: Duration = Duration::from_secs(4);
 const POLL: Duration = Duration::from_secs(1);
 /// While agents may not write anywhere. Another window, or this one, can allow it at any time.
 const IDLE: Duration = Duration::from_secs(5);
@@ -61,6 +63,7 @@ pub enum DeskEvent {
 enum Message {
     Decided(WriteDecision),
     Ran(RunEnd),
+    Looked(Uuid, Foresight),
     /// The permissions may have changed: there is no need to wait for the next look.
     Look,
     Close,
@@ -87,9 +90,21 @@ impl WriteDesk {
         let (tx, messages) = channel();
         let (event_tx, events) = channel();
         let from_runs = tx.clone();
+        let tx_of_lookups = tx.clone();
         std::thread::Builder::new()
             .name("dbcraft-writes".to_string())
             .spawn(move || {
+                let vault = VaultTurn::new();
+                let from_lookups = tx_of_lookups;
+                let lookups = Lookups::new(
+                    source.clone(),
+                    registry.clone(),
+                    runtime.clone(),
+                    vault.clone(),
+                    move |id, found| {
+                        let _ = from_lookups.send(Message::Looked(id, found));
+                    },
+                );
                 let emit = move |event| {
                     let _ = event_tx.send(event);
                     ctx.request_repaint();
@@ -106,6 +121,8 @@ impl WriteDesk {
                         waiting: Vec::new(),
                         over: Vec::new(),
                         running: None,
+                        lookups,
+                        vault,
                         untold: Vec::new(),
                         limits: ProposalLimits::default(),
                         is_failing: false,
@@ -163,6 +180,8 @@ struct Asked {
     target: WriteTarget,
     fingerprint: WriteFingerprint,
     since: Instant,
+    /// The user can answer it. Before, DB Craft is still looking at what it would change.
+    is_shown: bool,
 }
 
 struct Running {
@@ -196,6 +215,9 @@ struct Desk<E> {
     /// With why, in case the user has pressed the button before knowing it.
     over: Vec<(Asked, &'static str)>,
     running: Option<Running>,
+    /// Of the ones in `waiting` that are not shown yet.
+    lookups: Lookups,
+    vault: VaultTurn,
     /// Answers that could not be written yet.
     untold: Vec<(Uuid, ProposalAnswer)>,
     limits: ProposalLimits,
@@ -210,6 +232,9 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         loop {
             let looked = self.look();
             self.report(looked);
+            let waiting = &self.waiting;
+            self.lookups
+                .tend(|id| waiting.iter().any(|asked| asked.received.id == id));
             let rest = match self.approver.is_some() || self.is_allowed_somewhere().unwrap_or(false)
             {
                 true => POLL,
@@ -218,6 +243,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             match messages.recv_timeout(rest) {
                 Ok(Message::Decided(decision)) => self.decided(decision),
                 Ok(Message::Ran(end)) => self.ended(end),
+                Ok(Message::Looked(id, found)) => self.looked(id, found),
                 Ok(Message::Look) | Err(RecvTimeoutError::Timeout) => {}
                 Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -295,14 +321,15 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     fn receive(&mut self, received: ReceivedProposal) {
         let id = received.id;
         match self.judge(&received) {
-            Ok(proposal) => {
+            Ok((config, proposal)) => {
                 self.waiting.push(Asked {
                     target: proposal.target().clone(),
                     fingerprint: proposal.fingerprint().clone(),
                     received,
                     since: Instant::now(),
+                    is_shown: false,
                 });
-                (self.emit)(DeskEvent::Received(Box::new(proposal)));
+                self.lookups.add(config, proposal);
             }
             Err(reason) => {
                 self.tell(id, ProposalAnswer::NotAllowed { reason });
@@ -316,7 +343,10 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     }
 
     /// The error says why the user is not even asked. It is for the agent.
-    fn judge(&self, received: &ReceivedProposal) -> Result<WriteProposal, String> {
+    fn judge(
+        &self,
+        received: &ReceivedProposal,
+    ) -> Result<(ConnectionConfig, WriteProposal), String> {
         let content = &received.content;
         let connections = self.store.connections_for_agents();
         let connections = connections.map_err(|err| local_trouble(&err).to_string())?;
@@ -326,7 +356,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         let (config, _) = allowed.ok_or(CHANGED)?;
         let target = WriteTarget::of(config);
         let expires_at = received.expires_at();
-        let mut proposal = WriteProposal::new(received.id, content.clone(), target, expires_at)?;
+        let proposal = WriteProposal::new(received.id, content.clone(), target, expires_at)?;
         let servers = self.waiting.iter().map(|asked| asked.received.server);
         let servers = servers.chain(self.running.iter().map(|running| running.server));
         let waiting = Waiting {
@@ -338,35 +368,28 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         if let Some(reason) = self.limits.refusal(connection, fingerprint, &waiting, now) {
             return Err(reason);
         }
-        // Last, because it may have to connect.
-        let foresight = self.foresee(config, &proposal);
-        if let Some(refusal) = &foresight.refusal {
-            return Err(sentence(&in_a_line(refusal)));
-        }
-        proposal.set_foresight(foresight);
-        Ok(proposal)
+        Ok((config.clone(), proposal))
     }
 
-    /// Reads the structure of the database to see what the change would touch without naming it.
-    /// A failure to read is no reason to stop, but the user and the agent are told that the other
-    /// tables could not be checked: the engine counts and refuses again before saving.
-    fn foresee(&self, config: &ConnectionConfig, proposal: &WriteProposal) -> Foresight {
-        let statements = proposal.sql_statements();
-        let looking = async {
-            if !self.registry.connects_to_foresee(config, &statements) {
-                return self.registry.foresee(config, &statements).await.ok();
-            }
-            let ready = unlock(self.source.clone(), proposal.target().clone()).await;
-            self.registry.foresee(&ready.ok()?, &statements).await.ok()
+    /// Now it is known which other tables would change, or that it cannot be known.
+    fn looked(&mut self, id: Uuid, foresight: Foresight) {
+        let Some(mut proposal) = self.lookups.take(id) else {
+            return;
         };
-        // Until it ends, nobody can stop what is running.
-        let foreseen = self
-            .runtime
-            .block_on(async { timeout(FORESIGHT_TIME, looking).await });
-        foreseen.ok().flatten().unwrap_or(Foresight {
-            incomplete: true,
-            ..Foresight::default()
-        })
+        if let Some(refusal) = &foresight.refusal {
+            if let Some(asked) = take(&mut self.waiting, id) {
+                let reason = sentence(&in_a_line(refusal));
+                self.tell(id, ProposalAnswer::NotAllowed { reason });
+                self.note(&asked.call(), AgentOutcome::Denied, asked.since);
+            }
+            return;
+        }
+        let Some(asked) = self.waiting.iter_mut().find(|a| a.received.id == id) else {
+            return;
+        };
+        asked.is_shown = true;
+        proposal.set_foresight(foresight);
+        (self.emit)(DeskEvent::Received(proposal));
     }
 
     fn decided(&mut self, decision: WriteDecision) {
@@ -440,7 +463,9 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             guard: Arc::clone(&guard),
         });
         let (source, registry) = (self.source.clone(), self.registry.clone());
-        let work = self.runtime.spawn(run(order, guard, source, registry));
+        let work = self
+            .runtime
+            .spawn(run(order, guard, source, registry, self.vault.clone()));
         let tx = self.from_runs.clone();
         self.runtime.spawn(async move {
             // Without an answer the dialog would wait forever.
@@ -578,6 +603,9 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     /// It ended without the user, and the agent already knows it or cannot be told.
     fn lost(&mut self, asked: Asked, outcome: AgentOutcome, why: &'static str) {
         self.note(&asked.call(), outcome, asked.since);
+        if !asked.is_shown {
+            return;
+        }
         let id = asked.received.id;
         (self.emit)(DeskEvent::Withdrawn { id, why });
         self.over.push((asked, why));

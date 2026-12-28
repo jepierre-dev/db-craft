@@ -587,6 +587,10 @@ mod tests {
         let update = notes("UPDATE a SET b = 1 WHERE c = 2", Some(1));
         assert_eq!(update[0], "Si cambia más de 1 fila, se deshace todo.");
         assert_eq!(update.len(), 2);
+        // Not only the ones that the statement names.
+        for others in ["triggers", "reglas", "cascada", "también cuentan"] {
+            assert!(update[1].contains(others), "{others}");
+        }
         assert_eq!(notes("CREATE TABLE a (b int)", None), Vec::<String>::new());
         for sql in ["TRUNCATE a", "DROP TABLE a", "ALTER TABLE a DROP COLUMN b"] {
             assert!(notes(sql, None)[0].starts_with("TRUNCATE y DROP"), "{sql}");

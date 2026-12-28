@@ -433,6 +433,8 @@ pub mod samples {
         pub lifetime: Duration,
         /// Another one each time if it is not said.
         pub connection: Option<Uuid>,
+        pub engine: EngineKind,
+        pub foresight: Foresight,
     }
 
     impl Default for Sample {
@@ -444,6 +446,8 @@ pub mod samples {
                 reason: Some("Corregir los pedidos duplicados"),
                 lifetime: PROPOSAL_LIFETIME,
                 connection: None,
+                engine: EngineKind::Postgres,
+                foresight: Foresight::default(),
             }
         }
     }
@@ -466,6 +470,7 @@ pub mod samples {
         if let Some(id) = sample.connection {
             target.connection_id = id;
         }
+        target.engine = sample.engine;
         let content = ProposalContent {
             connection_id: target.connection_id,
             sql: sample.sql.to_string(),
@@ -473,12 +478,10 @@ pub mod samples {
             client: sample.client.map(String::from),
             reason: sample.reason.map(String::from),
         };
-        WriteProposal::new(
-            Uuid::new_v4(),
-            content,
-            target,
-            Utc::now() + sample.lifetime,
-        )
+        let expires_at = Utc::now() + sample.lifetime;
+        let mut proposal = WriteProposal::new(Uuid::new_v4(), content, target, expires_at)?;
+        proposal.set_foresight(sample.foresight);
+        Ok(proposal)
     }
 
     pub fn proposal(sample: Sample) -> WriteProposal {

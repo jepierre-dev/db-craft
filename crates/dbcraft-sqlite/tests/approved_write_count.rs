@@ -310,12 +310,19 @@ async fn an_odd_table_does_not_hide_what_the_others_lose() {
 async fn a_rehearsal_that_ends_halfway_says_so() {
     let slow = "CREATE TABLE lento AS WITH RECURSIVE n(i) AS \
                 (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) AS m FROM n";
-    let shop = Shop::new("CREATE VIRTUAL TABLE texto USING fts5(a)");
+    let endless = "INSERT INTO nota WITH RECURSIVE n(i) AS \
+                   (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n";
+    // Enough for the clock to be looked at while reading the keys.
+    let many = (0..400).map(|i| format!("CREATE TABLE z{i} (a REFERENCES suelta (id));"));
+    let many: String = many.collect();
+    let shop = Shop::new(&format!("CREATE VIRTUAL TABLE texto USING fts5(a); {many}"));
     for (sql, is_incomplete) in [
         (
             format!("{slow}; ALTER TABLE cliente RENAME TO viejo; DELETE FROM viejo"),
             true,
         ),
+        // What is cut only adds rows, and nobody looks at what comes next.
+        (format!("{endless}; DELETE FROM cliente"), true),
         // Full-text tables are not copied.
         (
             "ALTER TABLE texto RENAME TO t; DELETE FROM suelta".to_string(),
@@ -329,5 +336,30 @@ async fn a_rehearsal_that_ends_halfway_says_so() {
         ("INSERT INTO texto VALUES ('uno')".to_string(), false),
     ] {
         assert_eq!(shop.foresee(&sql).await.incomplete, is_incomplete, "{sql}");
+    }
+}
+
+/// Its triggers say what it does.
+#[tokio::test]
+async fn writing_through_a_view_says_that_it_could_not_be_checked() {
+    let view = "CREATE VIEW v AS SELECT * FROM cliente;
+        CREATE TRIGGER quita INSTEAD OF DELETE ON v
+            BEGIN DELETE FROM cliente WHERE id = old.id; END";
+    let shop = Shop::new(view);
+    for (sql, is_incomplete) in [
+        ("DELETE FROM v WHERE id = 1", true),
+        ("UPDATE v SET nombre = 'x'", true),
+        (
+            "CREATE VIEW w AS SELECT * FROM cliente; DELETE FROM w",
+            true,
+        ),
+        (
+            "CREATE TABLE w (a); INSERT INTO w VALUES (1); DELETE FROM w",
+            false,
+        ),
+        ("CREATE TEMP TABLE w (a); DELETE FROM w", true),
+        ("DELETE FROM cliente WHERE id = 1", false),
+    ] {
+        assert_eq!(shop.foresee(sql).await.incomplete, is_incomplete, "{sql}");
     }
 }
