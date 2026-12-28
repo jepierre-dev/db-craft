@@ -643,10 +643,8 @@ fn the_permit_looks_at_everything_again() {
     assert!(guard().authorize_commit().is_err());
 }
 
-/// With the password in the vault, and the two ends that matter most.
-#[test]
-#[ignore = "requires DBCRAFT_TEST_PG_URL"]
-fn postgres_saves_what_was_approved_and_undoes_what_was_stopped() {
+/// With the password in the vault.
+fn on_postgres() -> Scene {
     let mut scene = Scene::new();
     let mut config = ConnectionConfig::postgres("pg", "", 0, "", "", None);
     config.url = Some(std::env::var("DBCRAFT_TEST_PG_URL").unwrap());
@@ -660,6 +658,14 @@ fn postgres_saves_what_was_approved_and_undoes_what_was_stopped() {
         .set_agent_access(target.connection_id, write)
         .unwrap();
     scene.config = config;
+    scene
+}
+
+/// The two ends that matter most.
+#[test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+fn postgres_saves_what_was_approved_and_undoes_what_was_stopped() {
+    let scene = on_postgres();
     let table = format!("desk_{}", Uuid::new_v4().simple());
 
     let ran = |sql: &str| {
@@ -754,4 +760,36 @@ fn the_name_of_a_table_does_not_add_lines_to_a_refusal() {
         reason.ends_with("aparte.") && !reason.ends_with(".."),
         "{reason}"
     );
+}
+
+#[test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+fn postgres_names_the_tables_that_lose_rows_before_asking() {
+    let scene = on_postgres();
+    let table = format!("desk_{}", Uuid::new_v4().simple());
+    let run = |sql: &str| {
+        let mut sent = scene.propose(sql, 9);
+        let proposal = scene.received();
+        let foresight = proposal.foresight().clone();
+        let id = proposal.id();
+        scene.approve(proposal);
+        let end = scene.ended(id);
+        assert!(matches!(end, WriteEnd::Ran(Ok(_))), "{sql}");
+        (foresight, scene.answer(&mut sent))
+    };
+    run(&format!(
+        "CREATE TABLE {table} (a int PRIMARY KEY);
+         CREATE TABLE {table}_b (a int REFERENCES {table} ON DELETE CASCADE);
+         INSERT INTO {table} VALUES (1); INSERT INTO {table}_b VALUES (1), (1)"
+    ));
+    let (foresight, answer) = run(&format!("DELETE FROM {table}"));
+    run(&format!("DROP TABLE {table}_b; DROP TABLE {table}"));
+    assert!(!foresight.incomplete);
+    assert_eq!(foresight.effects[0].deletes_in, [format!("{table}_b")]);
+    let expected = ProposalAnswer::Done {
+        affected: vec![Some(3)],
+        elsewhere: vec![2],
+        unchecked: false,
+    };
+    assert_eq!(answer, expected);
 }

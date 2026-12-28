@@ -1,5 +1,6 @@
-/// Rows of other tables that go or change with the ones that a statement deletes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Rows of other tables that go or change with the ones that a statement deletes, or whose key it
+/// changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SideEffect {
     /// From zero.
     pub statement: usize,
@@ -9,6 +10,8 @@ pub struct SideEffect {
     pub deletes_in: Vec<String>,
     /// Tables whose rows stay, but no longer point to the ones that are gone.
     pub detaches_in: Vec<String>,
+    /// Tables whose rows stay and change in some other way.
+    pub changes_in: Vec<String>,
 }
 
 /// What is known of a proposed change before running it, only by looking at the structure of the
@@ -43,8 +46,19 @@ impl SideEffect {
                 names(&self.detaches_in)
             ));
         }
+        if !self.changes_in.is_empty() {
+            parts.push(format!(
+                "cambian también las que dependen de ellas en {}",
+                names(&self.changes_in)
+            ));
+        }
+        let only_changes = self.deletes_in.is_empty() && self.detaches_in.is_empty();
+        let does = match only_changes {
+            true => "cambiar la clave de",
+            false => "quitar",
+        };
         format!(
-            "al quitar filas de «{}», {}",
+            "al {does} filas de «{}», {}",
             self.table,
             parts.join(", y ")
         )
@@ -73,7 +87,7 @@ mod tests {
             statement: 0,
             table: "cliente".to_string(),
             deletes_in: vec!["pedido".to_string(), "línea".to_string()],
-            detaches_in: Vec::new(),
+            ..SideEffect::default()
         };
         assert_eq!(
             effect.description(),
@@ -85,5 +99,15 @@ mod tests {
             .description()
             .ends_with(", y las que las nombran en «nota» pierden esa referencia"));
         assert!(effect.refusal_to_drop().contains("ALTER TABLE"));
+        let effect = SideEffect {
+            table: "cliente".to_string(),
+            changes_in: vec!["pedido".to_string()],
+            ..SideEffect::default()
+        };
+        assert_eq!(
+            effect.description(),
+            "al cambiar la clave de filas de «cliente», cambian también las que dependen de ellas \
+             en «pedido»"
+        );
     }
 }

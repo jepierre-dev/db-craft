@@ -2,7 +2,7 @@
 //! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-postgres --test approved_write_count_live -- --ignored`
 use std::sync::Arc;
 
-use dbcraft_core::{DatabaseDriver, DbError, WriteError, WriteLimits};
+use dbcraft_core::{DatabaseDriver, DbError, Foresight, WriteError, WriteLimits};
 use dbcraft_postgres::PostgresDriver;
 use turn::Turn;
 use writer::{approve, config, undone, Asked, Other, Outcome, LIMITS};
@@ -354,4 +354,90 @@ async fn the_catalogue_is_not_written_after_something_that_had_locked_it() {
     let left = other.text(owner).await;
     other.run("DROP SCHEMA dbc_test_uno").await;
     assert_eq!(left, "dbc_test_uno");
+}
+
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn the_tables_reached_by_a_key_are_named_before_asking() {
+    let _turn = Turn::take();
+    let mut other = tables(&[
+        "CREATE TABLE dbc_test_write.pedido (id int PRIMARY KEY, otro int UNIQUE,
+             p int REFERENCES dbc_test_write.p ON DELETE CASCADE ON UPDATE CASCADE)",
+        "CREATE TABLE dbc_test_write.linea (pedido int REFERENCES dbc_test_write.pedido
+             ON DELETE CASCADE)",
+        "CREATE TABLE dbc_test_write.nota (p int REFERENCES dbc_test_write.p ON DELETE SET NULL)",
+        "CREATE TABLE dbc_test_write.\"Libre\" (p int REFERENCES dbc_test_write.p)",
+        "CREATE TABLE dbc_test_write.dia (id int, p int REFERENCES dbc_test_write.p
+             ON DELETE CASCADE) PARTITION BY LIST (id)",
+        "CREATE TABLE dbc_test_write.dia1 PARTITION OF dbc_test_write.dia FOR VALUES IN (1)",
+        // In a circle, it has to end too.
+        "ALTER TABLE dbc_test_write.p ADD COLUMN jefe int REFERENCES dbc_test_write.pedido
+             ON DELETE CASCADE",
+        "CREATE VIEW dbc_test_write.v AS SELECT * FROM dbc_test_write.p",
+    ])
+    .await;
+    let foresee = |statements: Vec<&'static str>| async move {
+        let found = PostgresDriver::new().foresee(&config(), &statements).await;
+        found.unwrap()
+    };
+    let schema = |names: &[&str]| -> Vec<String> {
+        let names = names.iter();
+        names.map(|name| format!("dbc_test_write.{name}")).collect()
+    };
+    for sql in [
+        "DELETE FROM dbc_test_write.p WHERE id = 1",
+        "WITH d AS (DELETE FROM ONLY \"dbc_test_write\".P RETURNING id) SELECT * FROM d",
+    ] {
+        let found = foresee(vec!["INSERT INTO dbc_test_write.p VALUES (9)", sql]).await;
+        assert!(!found.incomplete, "{sql}");
+        let [effect] = &found.effects[..] else {
+            panic!("{sql}: {found:?}");
+        };
+        assert_eq!(effect.statement, 1);
+        assert_eq!(effect.deletes_in, schema(&["dia", "linea", "pedido"]));
+        assert_eq!(effect.detaches_in, schema(&["nota"]));
+        assert!(effect.changes_in.is_empty());
+    }
+    let found = foresee(vec!["UPDATE dbc_test_write.p SET id = 7 WHERE id = 1"]).await;
+    assert_eq!(found.effects[0].changes_in, schema(&["pedido"]));
+    assert!(found.effects[0].deletes_in.is_empty() && !found.incomplete);
+    for sql in [
+        // Not the key.
+        "UPDATE dbc_test_write.p SET a = 'x' WHERE id = 1",
+        "DELETE FROM dbc_test_write.linea",
+        "DELETE FROM dbc_test_write.no_existe",
+    ] {
+        assert_eq!(foresee(vec![sql]).await, Foresight::default(), "{sql}");
+    }
+    for statements in [
+        vec!["DELETE FROM dbc_test_write.v WHERE id = 1"],
+        vec![
+            "ALTER TABLE dbc_test_write.big ADD FOREIGN KEY (p) REFERENCES dbc_test_write.p
+                 ON DELETE CASCADE",
+            "DELETE FROM dbc_test_write.p",
+        ],
+    ] {
+        assert!(foresee(statements).await.incomplete);
+    }
+
+    // Too many to read: some are named, and it is said that there are more.
+    other
+        .run(
+            "DO $$BEGIN FOR i IN 1..300 LOOP EXECUTE format('CREATE TABLE dbc_test_write.hija%s
+             (p int REFERENCES dbc_test_write.p ON DELETE CASCADE)', i); END LOOP; END$$",
+        )
+        .await;
+    let since = std::time::Instant::now();
+    let found = foresee(vec!["DELETE FROM dbc_test_write.p"]).await;
+    println!("300 tables: {:?}", since.elapsed());
+    assert!(found.incomplete && found.effects[0].deletes_in.len() >= 199);
+
+    // Nobody answers.
+    let mut far = config();
+    far.url = None;
+    far.host = Some("127.0.0.1".to_string());
+    far.port = Some(1);
+    let found = PostgresDriver::new();
+    let found = found.foresee(&far, &["DELETE FROM a"]).await.unwrap();
+    assert!(found.incomplete);
 }

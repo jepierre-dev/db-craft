@@ -6,13 +6,14 @@ use async_trait::async_trait;
 use dbcraft_core::services::MigrationGuard;
 use dbcraft_core::{
     split_url_param, ConnectionConfig, ConnectionMode, DatabaseDriver, DatabaseSession, DbError,
-    EngineCapabilities, EngineKind, ServerInfo, StreamConnector, WriteSession,
+    EngineCapabilities, EngineKind, Foresight, ServerInfo, StreamConnector, WriteSession,
 };
 use tokio::task::JoinHandle;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Config};
 
 use crate::approved_write::open_writer;
+use crate::foresight::{foresee, has_to_ask};
 use crate::preamble::STANDARD_STRINGS;
 use crate::route::Route;
 use crate::session::PostgresSession;
@@ -257,6 +258,27 @@ impl DatabaseDriver for PostgresDriver {
         tunnel: Arc<dyn StreamConnector>,
     ) -> Result<Box<dyn WriteSession>, DbError> {
         open_writer(config, Some(tunnel)).await
+    }
+
+    async fn foresee(
+        &self,
+        config: &ConnectionConfig,
+        statements: &[&str],
+    ) -> Result<Foresight, DbError> {
+        foresee(config, None, statements).await
+    }
+
+    async fn foresee_through(
+        &self,
+        config: &ConnectionConfig,
+        tunnel: Arc<dyn StreamConnector>,
+        statements: &[&str],
+    ) -> Result<Foresight, DbError> {
+        foresee(config, Some(tunnel), statements).await
+    }
+
+    fn connects_to_foresee(&self, statements: &[&str]) -> bool {
+        has_to_ask(statements)
     }
 }
 

@@ -484,6 +484,7 @@ mod tests {
                 table: "cliente".to_string(),
                 deletes_in: vec!["pedido".to_string()],
                 detaches_in: vec!["nota".to_string()],
+                ..SideEffect::default()
             }],
             refusal: None,
             incomplete: false,
@@ -537,7 +538,7 @@ mod tests {
                     "pe\u{202e}dido\nNo se borra nada más".to_string(),
                     "x".repeat(400),
                 ],
-                detaches_in: Vec::new(),
+                ..SideEffect::default()
             }],
             refusal: None,
             incomplete: false,

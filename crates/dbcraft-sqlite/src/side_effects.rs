@@ -149,8 +149,7 @@ pub(crate) fn of_deleting(
     let mut effect = SideEffect {
         statement,
         table: table.to_string(),
-        deletes_in: Vec::new(),
-        detaches_in: Vec::new(),
+        ..SideEffect::default()
     };
     let mut left = vec![table.to_string()];
     while let Some(parent) = left.pop() {

@@ -60,14 +60,28 @@ pub trait DatabaseDriver: Send + Sync {
     }
 
     /// Looks at what the statements of a proposed change would do in tables that they do not
-    /// name, before asking the user. It only reads, and only what needs neither a password nor
-    /// the network. Without anything to say, the answer is an empty one.
+    /// name, before asking the user. It only reads, and soon gives up: then it says that it is
+    /// incomplete. Without anything to say, the answer is an empty one.
     async fn foresee(
         &self,
         _config: &ConnectionConfig,
         _statements: &[&str],
     ) -> Result<Foresight, DbError> {
         Ok(Foresight::default())
+    }
+
+    async fn foresee_through(
+        &self,
+        _config: &ConnectionConfig,
+        _tunnel: Arc<dyn StreamConnector>,
+        _statements: &[&str],
+    ) -> Result<Foresight, DbError> {
+        Err(no_tunnels(self.kind()))
+    }
+
+    /// Whether `foresee` has to open a connection for these, and so needs the password.
+    fn connects_to_foresee(&self, _statements: &[&str]) -> bool {
+        false
     }
 }
 
