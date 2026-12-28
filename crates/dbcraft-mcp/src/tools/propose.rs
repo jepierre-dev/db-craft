@@ -1,6 +1,8 @@
 //! Proposes changes. DB Craft asks the user and, if they approve, runs them: nothing here can.
 use dbcraft_core::services::write_review::{review_write, WriteReview};
-use dbcraft_core::{forbidden_control, AgentAccess, ConnectionConfig};
+use dbcraft_core::{
+    forbidden_control, AgentAccess, ConnectionConfig, ELSEWHERE_ROWS, NEVER_UNDONE,
+};
 use dbcraft_storage::{AgentOutcome, ProposalAnswer, ProposalContent, ProposalStatus};
 use serde::Deserialize;
 use serde_json::json;
@@ -136,7 +138,7 @@ async fn wait(job: &Job<'_>, id: Uuid) -> Result<Reply, CallError> {
 
 fn report(id: Uuid, status: ProposalStatus) -> Reply {
     let mut data = None;
-    let mut rows = Vec::new();
+    let mut more = Vec::new();
     let (word, text) = match status {
         ProposalStatus::Pending => (
             "pending",
@@ -155,8 +157,12 @@ fn report(id: Uuid, status: ProposalStatus) -> Reply {
             "Se retiró antes de que el usuario respondiera. No se ejecutó nada.".to_string(),
         ),
         ProposalStatus::Answered(answer) => match answer {
-            ProposalAnswer::Done { affected } => {
-                rows = affected;
+            ProposalAnswer::Done {
+                affected,
+                elsewhere,
+                unchecked,
+            } => {
+                more = row_notes(&affected, &elsewhere, unchecked);
                 ("done", "El usuario la aprobó y se guardó.".to_string())
             }
             ProposalAnswer::Rejected => (
@@ -184,6 +190,7 @@ fn report(id: Uuid, status: ProposalStatus) -> Reply {
                     Some(index) => format!("falló la sentencia {}", index.saturating_add(1)),
                     None => "falló".to_string(),
                 };
+                more.push(NEVER_UNDONE.to_string());
                 (
                     "failed",
                     format!(
@@ -204,16 +211,40 @@ fn report(id: Uuid, status: ProposalStatus) -> Reply {
         format!("Propuesta: {id}."),
         text,
     ];
-    notes.extend(rows.iter().enumerate().map(|(i, rows)| match rows {
-        Some(rows) => format!("Sentencia {}: filas afectadas, {rows}.", i + 1),
-        None => format!("Sentencia {}: el motor no cuenta filas.", i + 1),
-    }));
+    notes.extend(more);
     Reply {
         notes,
         data,
         is_error: !matches!(word, "pending" | "running" | "done"),
         ..Reply::default()
     }
+}
+
+fn row_notes(affected: &[Option<u64>], elsewhere: &[u64], unchecked: bool) -> Vec<String> {
+    let mut notes: Vec<_> = affected
+        .iter()
+        .enumerate()
+        .map(|(i, rows)| {
+            let others = match elsewhere.get(i) {
+                None | Some(0) => String::new(),
+                Some(n) => format!(" De ellas, {n} no son las que dice la sentencia."),
+            };
+            match rows {
+                Some(rows) => format!("Sentencia {}: filas afectadas, {rows}.{others}", i + 1),
+                None => format!("Sentencia {}: el motor no cuenta filas.", i + 1),
+            }
+        })
+        .collect();
+    if elsewhere.iter().any(|n| *n > 0) {
+        notes.push(ELSEWHERE_ROWS.to_string());
+    }
+    if unchecked {
+        let text =
+            "Antes de preguntar, DB Craft no pudo comprobar qué otras tablas cambian. Díselo \
+                    al usuario.";
+        notes.push(text.to_string());
+    }
+    notes
 }
 
 fn not_allowed(why: &str) -> Reply {

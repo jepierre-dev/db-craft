@@ -30,6 +30,9 @@ pub enum Style {
     Mark,
 }
 
+/// The rehearsal before asking could not be finished.
+pub const UNCHECKED: &str = "No se pudo comprobar qué otras tablas cambian.";
+
 /// Text ready to be painted. The spans cover it all, in order.
 #[derive(Clone, Debug, Default)]
 pub struct ShownText {
@@ -131,13 +134,19 @@ fn style(token: &Token, sql: &str) -> Style {
     }
 }
 
-/// A name or a reason. Line breaks are marked too, as they could imitate the rest of the dialog.
+/// A text with names of others inside. Line breaks are marked too, as they could imitate the rest
+/// of the dialog.
+pub fn shown_whole_line(text: &str, can_draw: impl FnMut(char) -> bool) -> ShownText {
+    ShownText::of(visible_line(text, can_draw), |out, text, _| {
+        out.push(text, Style::Plain);
+    })
+}
+
+/// A name or a reason, up to a length.
 pub fn shown_line(text: &str, can_draw: impl FnMut(char) -> bool) -> ShownText {
     let end = text.char_indices().nth(MAX_LINE_CHARS);
     let (start, rest) = text.split_at(end.map_or(text.len(), |(at, _)| at));
-    let mut out = ShownText::of(visible_line(start, can_draw), |out, text, _| {
-        out.push(text, Style::Plain);
-    });
+    let mut out = shown_whole_line(start, can_draw);
     if !rest.is_empty() {
         let more = format!(" [y {} caracteres más]", rest.chars().count());
         out.push(&more, Style::Comment);
@@ -145,17 +154,30 @@ pub fn shown_line(text: &str, can_draw: impl FnMut(char) -> bool) -> ShownText {
     out
 }
 
-/// A message of the engine: it can have several lines, and repeat what the agent wrote.
+/// The only line breaks that the application itself puts in a message.
+const PARTS_OF_A_MESSAGE: [&str; 2] = ["Detalle: ", "Sugerencia: "];
+
+/// What the engine or the application says. It can repeat names and what the agent wrote, so any
+/// other line break in it is marked.
 pub fn shown_message(text: &str, mut can_draw: impl FnMut(char) -> bool) -> ShownText {
     let mut out = ShownText::default();
-    for (i, line) in text.lines().enumerate() {
-        if i > 0 {
-            out.push("\n", Style::Plain);
+    let mut left = text;
+    while !left.is_empty() {
+        let mut breaks = left.match_indices('\n').map(|(at, _)| at);
+        let end = breaks
+            .find(|at| {
+                let next = &left[at + 1..];
+                PARTS_OF_A_MESSAGE.iter().any(|part| next.starts_with(part))
+            })
+            .unwrap_or(left.len());
+        let line = shown_whole_line(&left[..end], &mut can_draw);
+        for (piece, style) in line.part(0..line.text.len()) {
+            out.push(piece, style);
         }
-        for segment in visible_line(line, &mut can_draw).segments {
-            let is_mark = segment.mark.is_some();
-            let style = if is_mark { Style::Mark } else { Style::Plain };
-            out.push(&segment.text, style);
+        left = &left[end..];
+        if let Some(next) = left.strip_prefix('\n') {
+            out.push("\n", Style::Plain);
+            left = next;
         }
     }
     out
@@ -172,7 +194,8 @@ pub struct ShownProposal {
     pub reason: Option<ShownText>,
     pub sql: ShownText,
     pub sql_lines: usize,
-    pub warnings: Vec<String>,
+    /// Each one marked, because they can carry a table name from the database or the agent.
+    pub warnings: Vec<ShownText>,
 }
 
 impl ShownProposal {
@@ -186,7 +209,7 @@ impl ShownProposal {
         let environment = line(target.environment.as_deref().unwrap_or("sin marcar"));
         let client = proposal.client().map(&mut line).map(ShownText::quoted);
         let reason = proposal.reason().map(line).map(ShownText::quoted);
-        let sql = shown_sql(proposal.sql(), target.engine, can_draw);
+        let sql = shown_sql(proposal.sql(), target.engine, &mut can_draw);
 
         let mut counts = MarkCounts::default();
         let others = [&client, &reason].into_iter().flatten();
@@ -195,9 +218,7 @@ impl ShownProposal {
             .chain(others)
             .chain(place.iter().map(|(_, text)| text))
         {
-            counts.hidden += shown.counts.hidden;
-            counts.undrawable += shown.counts.undrawable;
-            counts.foreign += shown.counts.foreign;
+            add(&mut counts, shown.counts);
         }
         Self {
             connection,
@@ -207,42 +228,57 @@ impl ShownProposal {
             reason,
             sql_lines: sql.text.matches('\n').count() + 1,
             sql,
-            warnings: warnings(proposal, counts),
+            warnings: warnings(proposal, counts, &mut can_draw),
         }
     }
 }
 
-fn warnings(proposal: &WriteProposal, counts: MarkCounts) -> Vec<String> {
-    let mut out = Vec::new();
+fn add(counts: &mut MarkCounts, more: MarkCounts) {
+    counts.hidden += more.hidden;
+    counts.undrawable += more.undrawable;
+    counts.foreign += more.foreign;
+}
+
+fn warnings(
+    proposal: &WriteProposal,
+    mut counts: MarkCounts,
+    can_draw: &mut impl FnMut(char) -> bool,
+) -> Vec<ShownText> {
+    let mut lines: Vec<String> = Vec::new();
     for (i, statement) in proposal.statements().iter().enumerate() {
         for risk in &statement.risks {
             let text = in_sentence(risk.description());
-            out.push(format!("Sentencia {}: {text}", i + 1));
+            lines.push(format!("Sentencia {}: {text}", i + 1));
         }
     }
     for effect in &proposal.foresight().effects {
-        out.push(format!(
+        let text = format!(
             "Sentencia {}: {}.",
             effect.statement + 1,
             effect.description()
-        ));
+        );
+        add(&mut counts, shown_whole_line(&text, &mut *can_draw).counts);
+        lines.push(text);
+    }
+    if proposal.foresight().incomplete {
+        lines.push(UNCHECKED.to_string());
     }
     let marked = |n: usize, one: &str, many: &str| match n {
         0 => None,
         1 => Some(format!("Hay 1 {one}")),
         n => Some(format!("Hay {n} {many}")),
     };
-    out.extend(marked(
+    lines.extend(marked(
         counts.hidden,
         "carácter invisible, marcado en rojo.",
         "caracteres invisibles, marcados en rojo.",
     ));
-    out.extend(marked(
+    lines.extend(marked(
         counts.undrawable,
         "carácter que no se puede mostrar, marcado en rojo.",
         "caracteres que no se pueden mostrar, marcados en rojo.",
     ));
-    out.extend(marked(
+    lines.extend(marked(
         counts.foreign,
         "carácter que puede pasar por otro, marcado en rojo.",
         "caracteres que pueden pasar por otros, marcados en rojo.",
@@ -250,9 +286,12 @@ fn warnings(proposal: &WriteProposal, counts: MarkCounts) -> Vec<String> {
     if redact_sql_secrets(proposal.sql()) != **proposal.sql() {
         let text = "El SQL lleva una contraseña o una clave. El agente y su proveedor ya la \
                     conocen.";
-        out.push(text.to_string());
+        lines.push(text.to_string());
     }
-    out
+    lines
+        .iter()
+        .map(|line| shown_whole_line(line, &mut *can_draw))
+        .collect()
 }
 
 /// Without its capital letter, unless it opens with a word of SQL.
@@ -399,7 +438,10 @@ mod tests {
         assert_eq!(shown.text, "a⟦U+000A⟧Caduca en 9:59");
         let shown = shown_line(&"ñ".repeat(310), |_| true);
         assert!(shown.text.ends_with("ñ [y 10 caracteres más]"));
-        assert_eq!(shown_message("a\nb\u{200b}", |_| true).text, "a\nb⟦U+200B⟧");
+        assert_eq!(
+            shown_message("a\nb\u{200b}\nDetalle: c", |_| true).text,
+            "a⟦U+000A⟧b⟦U+200B⟧\nDetalle: c"
+        );
     }
 
     #[test]
@@ -412,8 +454,9 @@ mod tests {
             ..Sample::default()
         });
         let shown = ShownProposal::new(&proposal, |c| c != 'Ω');
+        let texts: Vec<&str> = shown.warnings.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(
-            shown.warnings,
+            texts,
             [
                 "Sentencia 2: este DELETE no tiene WHERE: borrará todas las filas de la tabla.",
                 "Sentencia 3: DROP elimina el objeto y todo lo que contiene.",
@@ -440,13 +483,16 @@ mod tests {
                 table: "cliente".to_string(),
                 deletes_in: vec!["pedido".to_string()],
                 detaches_in: vec!["nota".to_string()],
+                ..SideEffect::default()
             }],
             refusal: None,
+            incomplete: false,
         });
         let shown = ShownProposal::new(&proposal, |_| true);
         let about = shown
             .warnings
             .iter()
+            .map(|w| w.text.as_str())
             .find(|w| w.contains("pedido"))
             .expect("the child table is named");
         assert!(
@@ -454,6 +500,60 @@ mod tests {
             "{about}"
         );
         assert!(about.contains("«nota» pierden esa referencia"), "{about}");
+    }
+
+    #[test]
+    fn a_rehearsal_that_could_not_finish_is_said() {
+        use dbcraft_core::Foresight;
+        let mut proposal = proposal(Sample {
+            sql: "DELETE FROM cliente WHERE id = 1",
+            ..Sample::default()
+        });
+        proposal.set_foresight(Foresight {
+            effects: Vec::new(),
+            refusal: None,
+            incomplete: true,
+        });
+        let shown = ShownProposal::new(&proposal, |_| true);
+        let texts: Vec<&str> = shown.warnings.iter().map(|w| w.text.as_str()).collect();
+        assert!(
+            texts.contains(&"No se pudo comprobar qué otras tablas cambian."),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_name_with_a_hidden_character_in_a_warning_is_marked() {
+        use dbcraft_core::{Foresight, SideEffect};
+        let mut proposal = proposal(Sample {
+            sql: "DROP TABLE cliente",
+            ..Sample::default()
+        });
+        proposal.set_foresight(Foresight {
+            effects: vec![SideEffect {
+                statement: 0,
+                table: "cliente".to_string(),
+                deletes_in: vec![
+                    "pe\u{202e}dido\nNo se borra nada más".to_string(),
+                    "x".repeat(400),
+                ],
+                ..SideEffect::default()
+            }],
+            refusal: None,
+            incomplete: false,
+        });
+        let shown = ShownProposal::new(&proposal, |_| true);
+        let about = shown
+            .warnings
+            .iter()
+            .find(|w| w.text.contains("pe"))
+            .expect("the child table is named");
+        let name = "«pe⟦U+202E⟧dido⟦U+000A⟧No se borra nada más»";
+        assert!(about.text.contains(name), "{}", about.text);
+        // Nothing is approved without having been on screen.
+        assert!(about.text.ends_with("xxx»."), "{}", about.text);
+        let told = "Hay 2 caracteres invisibles, marcados en rojo.";
+        assert!(shown.warnings.iter().any(|w| w.text == told));
     }
 
     #[test]
@@ -466,7 +566,7 @@ mod tests {
         let shown = ShownProposal::new(&proposal, |_| true);
         assert_eq!(shown.sql.text, sql);
         assert_eq!(shown.warnings.len(), 1);
-        assert!(shown.warnings[0].contains("ya la conocen"));
+        assert!(shown.warnings[0].text.contains("ya la conocen"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! What a statement does beyond the table that it names, asked to SQLite itself.
 
 use dbcraft_core::{tokenize_for, EngineKind, SideEffect, TokenKind};
-use rusqlite::{Connection, Error, OptionalExtension};
+use rusqlite::{Connection, Error};
 
 /// The table that a change names, and what it can do with its rows.
 #[derive(Debug, PartialEq, Eq)]
@@ -20,17 +20,24 @@ pub(crate) enum Verb {
     DropTable,
 }
 
-/// `None` for everything that neither writes rows nor drops a table.
-pub(crate) fn target(sql: &str) -> Option<Target> {
+/// The verb of the statement and where it begins, skipping any name that a `WITH` gives a query.
+/// A name in a `WITH` is followed by `(`, for its columns, or by `AS`; a real verb never is, so a
+/// query called `replace`, `update` or `delete` is not mistaken for the verb.
+fn verb_at(sql: &str) -> Option<(usize, Verb)> {
     let tokens = tokenize_for(sql, EngineKind::Sqlite);
     let is = |i: usize, word: &str| tokens.get(i).is_some_and(|t| t.is_word(sql, word));
     let is_sign = |i: usize, sign: &str| tokens.get(i).is_some_and(|t| t.is_symbol(sql, sign));
     // After a `WITH`, the statement is what comes outside its parentheses.
     let mut depth = 0i32;
-    let (mut at, verb) = (0..tokens.len()).find_map(|i| {
+    (0..tokens.len()).find_map(|i| {
         depth += i32::from(is_sign(i, "(")) - i32::from(is_sign(i, ")"));
+        if depth > 0 {
+            return None;
+        }
+        if is_sign(i + 1, "(") || is(i + 1, "AS") {
+            return None;
+        }
         let verb = match () {
-            () if depth > 0 => return None,
             () if is(i, "INSERT") || is(i, "REPLACE") => Verb::Insert,
             () if is(i, "UPDATE") => Verb::Update,
             () if is(i, "DELETE") => Verb::Delete,
@@ -38,7 +45,31 @@ pub(crate) fn target(sql: &str) -> Option<Target> {
             () => return None,
         };
         Some((i, verb))
-    })?;
+    })
+}
+
+pub(crate) fn writes_rows(sql: &str) -> bool {
+    verb_at(sql).is_some_and(|(_, verb)| verb != Verb::DropTable)
+}
+
+/// A statement that replaces rows, whose table could not be read: its silent deletions cannot be
+/// counted, so it must not be run with a number that looks complete.
+pub(crate) fn replaces_unknown_table(sql: &str) -> bool {
+    let tokens = tokenize_for(sql, EngineKind::Sqlite);
+    let is = |i: usize, word: &str| tokens.get(i).is_some_and(|t| t.is_word(sql, word));
+    let Some((at, _)) = verb_at(sql) else {
+        return false;
+    };
+    let replaces = is(at, "REPLACE") || (is(at + 1, "OR") && is(at + 2, "REPLACE"));
+    replaces && target(sql).is_none()
+}
+
+/// `None` for everything that neither writes rows nor drops a table.
+pub(crate) fn target(sql: &str) -> Option<Target> {
+    let tokens = tokenize_for(sql, EngineKind::Sqlite);
+    let is = |i: usize, word: &str| tokens.get(i).is_some_and(|t| t.is_word(sql, word));
+    let is_sign = |i: usize, sign: &str| tokens.get(i).is_some_and(|t| t.is_symbol(sql, sign));
+    let (mut at, verb) = verb_at(sql)?;
     let mut replaces = is(at, "REPLACE");
     at += 1;
     if is(at, "OR") {
@@ -75,23 +106,6 @@ fn unquoted(text: &str) -> Option<String> {
         '[' => inside.to_string(),
         _ => inside.replace(&format!("{quote}{quote}"), &quote.to_string()),
     })
-}
-
-/// Whether the table itself says `ON CONFLICT REPLACE`.
-pub(crate) fn replaces_by_itself(conn: &Connection, table: &str) -> Result<bool, Error> {
-    let sql = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE";
-    let found: Option<Option<String>> = conn.query_row(sql, [table], |r| r.get(0)).optional()?;
-    let sql = found.flatten().unwrap_or_default();
-    let tokens = tokenize_for(&sql, EngineKind::Sqlite);
-    Ok(tokens
-        .windows(2)
-        .any(|t| t[0].is_word(&sql, "CONFLICT") && t[1].is_word(&sql, "REPLACE")))
-}
-
-pub(crate) fn count(conn: &Connection, table: &str) -> Result<u64, Error> {
-    let sql = format!("SELECT count(*) FROM {}", quoted(table));
-    let rows: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
-    Ok(u64::try_from(rows).unwrap_or(0))
 }
 
 pub(crate) fn has_rows(conn: &Connection, table: &str) -> Result<bool, Error> {
@@ -135,8 +149,7 @@ pub(crate) fn of_deleting(
     let mut effect = SideEffect {
         statement,
         table: table.to_string(),
-        deletes_in: Vec::new(),
-        detaches_in: Vec::new(),
+        ..SideEffect::default()
     };
     let mut left = vec![table.to_string()];
     while let Some(parent) = left.pop() {
@@ -162,6 +175,8 @@ pub(crate) fn is_empty(effect: &SideEffect) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::replaced_rows::replaces_by_itself;
+
     use super::*;
 
     #[test]
@@ -196,6 +211,25 @@ mod tests {
                 false,
             ),
             ("DROP TABLE IF EXISTS \"main\".\"t\"", "t", DropTable, false),
+            // A query in a `WITH` called like a verb is not the verb: the real one comes after.
+            (
+                "WITH replace(a) AS (SELECT 1) INSERT OR REPLACE INTO au SELECT 1 FROM replace",
+                "au",
+                Insert,
+                true,
+            ),
+            (
+                "WITH replace AS (SELECT 1) UPDATE OR REPLACE t SET x = 1",
+                "t",
+                Update,
+                true,
+            ),
+            (
+                "WITH \"update\"(a) AS (SELECT 1) DELETE FROM t WHERE a IN \"update\"",
+                "t",
+                Delete,
+                false,
+            ),
         ] {
             let expected = Target {
                 table: table.to_string(),
@@ -209,8 +243,32 @@ mod tests {
             "DROP VIEW v",
             "ALTER TABLE t DROP COLUMN a",
             "",
+            // Only a name, never a verb.
+            "WITH replace AS (SELECT 1) SELECT * FROM replace",
+            "WITH replace(a) AS (SELECT 1) SELECT * FROM replace",
         ] {
             assert_eq!(target(sql), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_replace_without_a_table_is_not_run() {
+        // Recognised: it must be counted, not refused.
+        for sql in [
+            "REPLACE INTO t VALUES (1)",
+            "INSERT OR REPLACE INTO t VALUES (1)",
+            "WITH replace(a) AS (SELECT 1) INSERT OR REPLACE INTO au SELECT 1 FROM replace",
+            "DELETE FROM t",
+            "UPDATE t SET x = 1",
+        ] {
+            assert!(!replaces_unknown_table(sql), "{sql}");
+        }
+        // A replace whose table cannot be read: its silent deletions could not be counted.
+        for sql in [
+            "REPLACE INTO (SELECT 1) VALUES (1)",
+            "INSERT OR REPLACE INTO (a) SELECT 1",
+        ] {
+            assert!(replaces_unknown_table(sql), "{sql}");
         }
     }
 

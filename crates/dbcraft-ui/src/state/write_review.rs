@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use dbcraft_core::{
-    leading_keywords, review_write, Foresight, ReviewedStatement, WriteError, WriteFingerprint,
-    WriteReport, WriteReview, WriteTarget,
+    leading_keywords, review_write, EngineKind, Foresight, ReviewedStatement, WriteError,
+    WriteFingerprint, WriteReport, WriteReview, WriteTarget,
 };
 use dbcraft_storage::{ProposalContent, PROPOSAL_LIFETIME};
 use uuid::Uuid;
@@ -171,6 +171,9 @@ pub struct ChangeSummary {
     pub connection: String,
     /// First word of each statement.
     pub statements: Vec<String>,
+    pub engine: EngineKind,
+    /// Before asking, it could not be known which other tables would change.
+    pub unchecked: bool,
 }
 
 impl ChangeSummary {
@@ -183,6 +186,8 @@ impl ChangeSummary {
         Self {
             connection: proposal.target.name.clone(),
             statements: proposal.statements().iter().map(verb).collect(),
+            engine: proposal.target.engine,
+            unchecked: proposal.foresight.incomplete,
         }
     }
 }
@@ -217,6 +222,8 @@ impl WriteDialog {
             ChangeSummary {
                 connection: String::new(),
                 statements: Vec::new(),
+                engine: EngineKind::Sqlite,
+                unchecked: false,
             },
             WriteEnd::NotRun(String::new()),
         );

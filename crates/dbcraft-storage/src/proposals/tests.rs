@@ -70,9 +70,7 @@ fn content() -> ProposalContent {
 }
 
 fn done() -> ProposalAnswer {
-    ProposalAnswer::Done {
-        affected: vec![Some(2), None],
-    }
+    ProposalAnswer::done(vec![Some(2), None])
 }
 
 fn answered(answer: ProposalAnswer) -> ProposalStatus {

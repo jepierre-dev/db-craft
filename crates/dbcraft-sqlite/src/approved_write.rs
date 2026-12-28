@@ -20,6 +20,7 @@ use rusqlite::{Connection, Error, ErrorCode, OpenFlags};
 
 use crate::cancellation::{Cancellation, Cancelled, Operation};
 use crate::row_tally::Tally;
+use crate::side_effects::replaces_unknown_table;
 
 const LOCK_RETRY: Duration = Duration::from_millis(20);
 
@@ -223,7 +224,20 @@ impl Run {
             let limit = Instant::now() + self.change.limits().statement_timeout;
             self.clock.set(Some(limit.min(self.end)));
             self.check(Some(i))?;
-            let tally = Tally::before(&mut self.conn, i, sql);
+            if kind == WriteKind::Rows && replaces_unknown_table(sql) {
+                return Err(undone(
+                    Some(i),
+                    DbError::Blocked(
+                        "no se puede saber qué filas quita este REPLACE porque no se reconoce su \
+                         tabla; propón la escritura nombrando la tabla directamente"
+                            .to_string(),
+                    ),
+                ));
+            }
+            let tally = match kind {
+                WriteKind::Rows => Tally::before(&mut self.conn, sql),
+                _ => Tally::before_structure(&mut self.conn, i, sql),
+            };
             let tally = tally.map_err(|e| self.failed(Some(i), &e))?;
             self.run(sql).map_err(|e| self.failed(Some(i), &e))?;
             if self.conn.is_autocommit() {

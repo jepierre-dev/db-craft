@@ -5,6 +5,8 @@ mod cursor;
 mod direct;
 mod doubt;
 mod driver;
+mod emptied;
+mod foresight;
 mod guarded;
 mod guarded_values;
 mod introspection;
@@ -22,6 +24,7 @@ mod session;
 mod tls;
 mod tunnel_stream;
 mod type_mapper;
+mod written_tables;
 
 pub use driver::PostgresDriver;
 pub use session::PostgresSession;

@@ -80,7 +80,14 @@ impl DriverRegistry {
         }
     }
 
-    /// Before asking the user about a change. It never connects through a tunnel.
+    /// Whether `foresee` needs the secrets of the connection.
+    pub fn connects_to_foresee(&self, config: &ConnectionConfig, statements: &[&str]) -> bool {
+        self.driver(config)
+            .is_ok_and(|driver| driver.connects_to_foresee(statements))
+    }
+
+    /// Before asking the user about a change. Nobody has asked for it yet, so it never logs in to
+    /// an SSH server: it only uses a tunnel that is already open.
     pub async fn foresee(
         &self,
         config: &ConnectionConfig,
@@ -89,7 +96,18 @@ impl DriverRegistry {
         if let Some(refusal) = config.refuses_agent_writes() {
             return Err(DbError::Blocked(refusal.to_string()));
         }
-        self.driver(config)?.foresee(config, statements).await
+        let driver = self.driver(config)?;
+        let Some(ssh) = config
+            .ssh
+            .as_ref()
+            .filter(|_| driver.connects_to_foresee(statements))
+        else {
+            return driver.foresee(config, statements).await;
+        };
+        match self.tunnels()?.existing(ssh).await {
+            Some(tunnel) => driver.foresee_through(config, tunnel, statements).await,
+            None => Err(SshError::ConnectionLost.into()),
+        }
     }
 
     /// For work in the background. After a cut, only what somebody does opens a tunnel again.

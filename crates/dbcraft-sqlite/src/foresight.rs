@@ -11,7 +11,8 @@ use dbcraft_core::{
 use rusqlite::{Connection, Error, OpenFlags};
 
 use crate::approved_write::{authorize, harden, Hook, NO_AUTHORIZER};
-use crate::side_effects::{has_rows, is_empty, of_deleting, replaces_by_itself, target, Verb};
+use crate::replaced_rows::replaces_by_itself;
+use crate::side_effects::{has_rows, is_empty, of_deleting, target, writes_rows, Verb};
 
 /// The user is waiting for the question.
 const TIME: Duration = Duration::from_secs(2);
@@ -45,7 +46,11 @@ fn look(path: &str, statements: &[String]) -> Result<Foresight, Error> {
         conn.execute_batch("PRAGMA trusted_schema = OFF")?;
         conn.progress_handler(PROGRESS_STEP, Some(move || Instant::now() >= end))?;
     }
-    copy_tables(&file, &copy)?;
+    // A table whose schema this engine cannot recreate does not spoil the rest: the rehearsal goes
+    // on without it and says that it could not be finished.
+    if !copy_tables(&file, &copy)? {
+        found.incomplete = true;
+    }
     harden(&copy)?;
     copy.authorizer(Some(authorize as Hook))?;
     let copy = &mut copy;
@@ -54,53 +59,81 @@ fn look(path: &str, statements: &[String]) -> Result<Foresight, Error> {
     // went in cascade with them: dropping their parent later takes nothing more.
     let mut emptied: Vec<String> = Vec::new();
     for (i, sql) in statements.iter().enumerate() {
-        if let Some(target) = target(sql) {
-            let may_delete = matches!(target.verb, Verb::Delete | Verb::DropTable)
-                || target.replaces
-                || replaces_by_itself(copy, &target.table)?;
-            if may_delete && !is_in(&emptied, &target.table) {
-                copy.authorizer(NO_AUTHORIZER)?;
-                let raw = of_deleting(copy, i, &target.table);
-                copy.authorizer(Some(authorize as Hook))?;
-                let raw = raw?;
-                let effect = without_emptied(with_rows(&file, raw.clone())?, &emptied);
-                // A drop that still reaches rows of other tables is refused before asking.
-                if target.verb == Verb::DropTable
-                    && exists(&file, &target.table)?
-                    && !effect.deletes_in.is_empty()
-                    && found.refusal.is_none()
-                {
-                    found.refusal =
-                        Some(format!("sentencia {}: {}", i + 1, effect.refusal_to_drop()));
-                }
-                if !is_empty(&effect) {
-                    found.effects.push(effect);
-                }
-                if clears_whole_table(sql, target.verb) {
-                    add(&mut emptied, &target.table);
-                    for table in raw.deletes_in {
-                        add(&mut emptied, &table);
-                    }
-                }
-            }
+        // What was seen before it still counts.
+        if look_at(&file, copy, i, sql, &mut found, &mut emptied).is_err() {
+            found.incomplete = true;
+            break;
         }
-        // If it fails here, it will say so when it runs for real.
-        let _ = copy.execute_batch(sql);
+        // Only the structure it leaves matters, and only to the ones that come after it.
+        let is_last = i + 1 == statements.len();
+        if !is_last && copy.execute_batch(sql).is_err() && !writes_rows(sql) {
+            found.incomplete = true;
+        }
     }
     Ok(found)
 }
 
-fn copy_tables(file: &Connection, copy: &Connection) -> Result<(), Error> {
+/// Reads what one statement would do to other tables, on the copy as it stands.
+fn look_at(
+    file: &Connection,
+    copy: &mut Connection,
+    i: usize,
+    sql: &str,
+    found: &mut Foresight,
+    emptied: &mut Vec<String>,
+) -> Result<(), Error> {
+    let Some(target) = target(sql) else {
+        found.incomplete |= writes_rows(sql);
+        return Ok(());
+    };
+    let may_delete = matches!(target.verb, Verb::Delete | Verb::DropTable)
+        || target.replaces
+        || replaces_by_itself(copy, &target.table)?;
+    if !may_delete || is_in(emptied, &target.table) {
+        return Ok(());
+    }
+    copy.authorizer(NO_AUTHORIZER)?;
+    let raw = of_deleting(copy, i, &target.table);
+    copy.authorizer(Some(authorize as Hook))?;
+    let raw = raw?;
+    let effect = without_emptied(with_rows(file, raw.clone())?, emptied);
+    // A drop that still reaches rows of other tables is refused before asking.
+    if target.verb == Verb::DropTable
+        && exists(file, &target.table)?
+        && !effect.deletes_in.is_empty()
+        && found.refusal.is_none()
+    {
+        found.refusal = Some(format!("sentencia {}: {}", i + 1, effect.refusal_to_drop()));
+    }
+    if !is_empty(&effect) {
+        found.effects.push(effect);
+    }
+    if clears_whole_table(sql, target.verb) {
+        add(emptied, &target.table);
+        for table in raw.deletes_in {
+            add(emptied, &table);
+        }
+    }
+    Ok(())
+}
+
+/// Copies the structure of every ordinary table. Returns whether all of them could be made: one
+/// that this engine cannot recreate is skipped, so a single odd schema does not spoil the rest.
+fn copy_tables(file: &Connection, copy: &Connection) -> Result<bool, Error> {
     let mut tables = file.prepare(
         "SELECT sql FROM sqlite_master
          WHERE type = 'table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
              AND sql NOT LIKE 'CREATE VIRTUAL%'",
     )?;
     let mut rows = tables.query([])?;
+    let mut all = true;
     while let Some(row) = rows.next()? {
-        copy.execute_batch(&row.get::<_, String>(0)?)?;
+        let create: String = row.get(0)?;
+        if copy.execute_batch(&create).is_err() {
+            all = false;
+        }
     }
-    Ok(())
+    Ok(all)
 }
 
 /// A statement that leaves its table empty, so what cascaded with it is gone too.

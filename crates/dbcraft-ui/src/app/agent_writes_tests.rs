@@ -103,7 +103,7 @@ fn a_change_goes_from_the_agent_to_the_database_through_the_button() {
     place(window, "Cambios guardados");
     assert_eq!(world.rows(), 1);
     let affected = vec![Some(1)];
-    let done = ProposalStatus::Answered(ProposalAnswer::Done { affected });
+    let done = ProposalStatus::Answered(ProposalAnswer::done(affected));
     assert_eq!(sent.check(&world.store).unwrap(), done);
 }
 

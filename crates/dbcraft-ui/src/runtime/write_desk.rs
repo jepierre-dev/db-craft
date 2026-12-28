@@ -9,22 +9,28 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{AgentAccess, ConnectionConfig, DriverRegistry, WriteFingerprint, WriteTarget};
+use dbcraft_core::{
+    visible_line, AgentAccess, ConnectionConfig, DriverRegistry, Foresight, WriteFingerprint,
+    WriteTarget,
+};
 use dbcraft_storage::{
     AgentCall, AgentOutcome, AppStore, Approver, ProposalAnswer, ReceivedProposal, StorageError,
     StoreSource,
 };
 use tokio::runtime::Handle;
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::runtime::write_limits::{ProposalLimits, Waiting};
 use crate::runtime::write_run::{
-    local_trouble, run, sentence, still_allowed, Guard, Order, RunEnd, APP_IS_CLOSING,
+    local_trouble, run, sentence, still_allowed, unlock, Guard, Order, RunEnd, APP_IS_CLOSING,
     STOPPED_BY_USER,
 };
 use crate::state::agents::ANSWERED_CHANGE;
 use crate::state::write_review::{WriteDecision, WriteEnd, WriteProposal, EXPIRED};
 
+/// To know which other tables would change, with the vault and the connection.
+const FORESIGHT_TIME: Duration = Duration::from_secs(4);
 const POLL: Duration = Duration::from_secs(1);
 /// While agents may not write anywhere. Another window, or this one, can allow it at any time.
 const IDLE: Duration = Duration::from_secs(5);
@@ -63,6 +69,12 @@ enum Message {
 pub struct WriteDesk {
     tx: Sender<Message>,
     events: Receiver<DeskEvent>,
+}
+
+/// A reason can carry the name of a table, which must not look like more lines of the answer.
+fn in_a_line(reason: &str) -> String {
+    let shown = visible_line(reason, |_| true).segments.into_iter();
+    shown.map(|segment| segment.text).collect()
 }
 
 impl WriteDesk {
@@ -298,12 +310,6 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         let target = WriteTarget::of(config);
         let expires_at = received.expires_at();
         let mut proposal = WriteProposal::new(received.id, content.clone(), target, expires_at)?;
-        if let Ok(foresight) = self.foresee(config, &proposal) {
-            if let Some(refusal) = foresight.refusal {
-                return Err(sentence(&refusal));
-            }
-            proposal.set_foresight(foresight);
-        }
         let servers = self.waiting.iter().map(|asked| asked.received.server);
         let servers = servers.chain(self.running.iter().map(|running| running.server));
         let waiting = Waiting {
@@ -312,24 +318,38 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         };
         let (connection, now) = (content.connection_id, Instant::now());
         let fingerprint = proposal.fingerprint();
-        match self.limits.refusal(connection, fingerprint, &waiting, now) {
-            Some(reason) => Err(reason),
-            None => Ok(proposal),
+        if let Some(reason) = self.limits.refusal(connection, fingerprint, &waiting, now) {
+            return Err(reason);
         }
+        // Last, because it may have to connect.
+        let foresight = self.foresee(config, &proposal);
+        if let Some(refusal) = &foresight.refusal {
+            return Err(sentence(&in_a_line(refusal)));
+        }
+        proposal.set_foresight(foresight);
+        Ok(proposal)
     }
 
     /// Reads the structure of the database to see what the change would touch without naming it.
-    /// A failure to read is no reason to stop: the engine checks it again before saving.
-    fn foresee(
-        &self,
-        config: &ConnectionConfig,
-        proposal: &WriteProposal,
-    ) -> Result<dbcraft_core::Foresight, ()> {
+    /// A failure to read is no reason to stop, but the user and the agent are told that the other
+    /// tables could not be checked: the engine counts and refuses again before saving.
+    fn foresee(&self, config: &ConnectionConfig, proposal: &WriteProposal) -> Foresight {
         let statements = proposal.sql_statements();
+        let looking = async {
+            if !self.registry.connects_to_foresee(config, &statements) {
+                return self.registry.foresee(config, &statements).await.ok();
+            }
+            let ready = unlock(self.source.clone(), proposal.target().clone()).await;
+            self.registry.foresee(&ready.ok()?, &statements).await.ok()
+        };
+        // Until it ends, nobody can stop what is running.
         let foreseen = self
             .runtime
-            .block_on(self.registry.foresee(config, &statements));
-        foreseen.map_err(|_| ())
+            .block_on(async { timeout(FORESIGHT_TIME, looking).await });
+        foreseen.ok().flatten().unwrap_or(Foresight {
+            incomplete: true,
+            ..Foresight::default()
+        })
     }
 
     fn decided(&mut self, decision: WriteDecision) {
@@ -451,7 +471,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             return;
         };
         let rows = match &answer {
-            ProposalAnswer::Done { affected } => affected
+            ProposalAnswer::Done { affected, .. } => affected
                 .iter()
                 .flatten()
                 .copied()

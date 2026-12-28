@@ -114,7 +114,46 @@ async fn every_row_counts_whoever_changes_it() {
         INSERT INTO u VALUES (1, 1), (2, 2)";
     let no_rowid = "CREATE TABLE u (a PRIMARY KEY, b UNIQUE) WITHOUT ROWID;
         INSERT INTO u VALUES (1, 1), (2, 2)";
+    // A query in a `WITH` named like the verb must not hide the rows the real `REPLACE` takes out.
+    let named_replace = "CREATE TABLE au (k INTEGER UNIQUE, v TEXT);
+        INSERT INTO au VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e')";
+    // Three rows are replaced by one that has a value of each.
+    let au = "CREATE TABLE au (id INTEGER PRIMARY KEY, a UNIQUE, b UNIQUE);
+        INSERT INTO au VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3);";
+    let on = "CREATE TRIGGER g AFTER INSERT ON suelta BEGIN";
+    let inherits = format!("{au} {on} INSERT INTO au VALUES (1, 2, 3); END");
+    let trigger_replaces = format!("{au} {on} INSERT OR REPLACE INTO au VALUES (1, 2, 3); END");
+    let updates = format!("{au} {on} UPDATE OR REPLACE au SET a = 2, b = 3 WHERE id = 1; END");
+    let chained = format!(
+        "{au} CREATE TABLE medio (a); {on} INSERT INTO medio VALUES (1); END;
+         CREATE TRIGGER h AFTER INSERT ON medio BEGIN REPLACE INTO au VALUES (1, 2, 3); END"
+    );
+    let without_rowid = format!(
+        "CREATE TABLE au (id PRIMARY KEY, a UNIQUE) WITHOUT ROWID;
+         INSERT INTO au VALUES (1, 1), (2, 2);
+         {on} INSERT OR REPLACE INTO au VALUES (1, 2); END"
+    );
+    let by_itself_later = format!("{by_itself}; {on} INSERT INTO u VALUES (1, 2); END");
+    let parent = format!("{on} REPLACE INTO cliente VALUES (1, 'a', 'Eva'); END");
+    let through_view = "CREATE VIEW v AS SELECT * FROM suelta;
+        CREATE TRIGGER g INSTEAD OF INSERT ON v
+        BEGIN INSERT INTO suelta VALUES (new.id, new.a); END";
+    let (add, add_or_replace) = (
+        "INSERT INTO suelta VALUES (3, 'z')",
+        "INSERT OR REPLACE INTO suelta VALUES (3, 'z')",
+    );
     for (more, sql, own, elsewhere) in [
+        (inherits.as_str(), add_or_replace, 1, 4),
+        (&trigger_replaces, add, 1, 4),
+        // The row that changes, and the two in its way.
+        (&updates, add, 1, 3),
+        (&chained, add, 1, 5),
+        (&by_itself_later, add, 1, 3),
+        // The client, the new one, the orders, their lines and the note.
+        (&parent, add, 1, 203),
+        (through_view, "REPLACE INTO v VALUES (1, 'z')", 0, 2),
+        // Nobody says in which table each row was: the one of the statement is not mixed up.
+        (&without_rowid, add, 1, 3),
         // An order and its line for each of the hundred, and the note.
         ("", "DELETE FROM cliente WHERE id = 1", 1, 201),
         // The same and the client that was there.
@@ -145,6 +184,13 @@ async fn every_row_counts_whoever_changes_it() {
         (by_itself, "INSERT INTO u VALUES (1, 2)", 1, 2),
         (no_rowid, "INSERT OR REPLACE INTO u VALUES (1, 2)", 1, 2),
         (no_rowid, "UPDATE OR REPLACE u SET b = 1 WHERE a = 2", 1, 1),
+        (
+            named_replace,
+            "WITH replace(k) AS (VALUES (1), (2), (3), (4), (5)) \
+             INSERT OR REPLACE INTO au(k, v) SELECT k, 'z' FROM replace",
+            5,
+            5,
+        ),
     ] {
         let shop = Shop::new(more);
         let all = own + elsewhere;
@@ -238,4 +284,50 @@ async fn what_depends_on_it_is_known_before_asking() {
         assert_eq!(shop.foresee(sql).await, Foresight::default(), "{sql}");
     }
     assert_eq!(shop.rows(), ALL);
+}
+
+/// Tables as they are left by a program that registers its own functions and collations.
+const ODD: &str = "
+    CREATE TABLE rara (id INTEGER PRIMARY KEY, a TEXT CHECK (length(a) > 0));
+    CREATE TABLE otra (id INTEGER PRIMARY KEY, a TEXT COLLATE NOCASE UNIQUE);
+    PRAGMA writable_schema = ON;
+    UPDATE sqlite_master SET sql = replace(sql, 'length', 'mi_funcion') WHERE name = 'rara';
+    UPDATE sqlite_master SET sql = replace(sql, 'NOCASE', 'MIORDEN') WHERE name = 'otra';
+    PRAGMA writable_schema = RESET";
+
+#[tokio::test]
+async fn an_odd_table_does_not_hide_what_the_others_lose() {
+    let shop = Shop::new(ODD);
+    let foreseen = shop.foresee("DELETE FROM cliente WHERE id = 1").await;
+    assert_eq!(foreseen.effects.len(), 1);
+    assert_eq!(foreseen.effects[0].deletes_in, ["pedido", "linea"]);
+    assert!(foreseen.incomplete);
+    let foreseen = shop.foresee("DROP TABLE cliente").await;
+    assert!(foreseen.refusal.is_some() && foreseen.incomplete);
+}
+
+#[tokio::test]
+async fn a_rehearsal_that_ends_halfway_says_so() {
+    let slow = "CREATE TABLE lento AS WITH RECURSIVE n(i) AS \
+                (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) AS m FROM n";
+    let shop = Shop::new("CREATE VIRTUAL TABLE texto USING fts5(a)");
+    for (sql, is_incomplete) in [
+        (
+            format!("{slow}; ALTER TABLE cliente RENAME TO viejo; DELETE FROM viejo"),
+            true,
+        ),
+        // Full-text tables are not copied.
+        (
+            "ALTER TABLE texto RENAME TO t; DELETE FROM suelta".to_string(),
+            true,
+        ),
+        // A row that does not fit changes nothing of what comes next.
+        (
+            "INSERT INTO nota VALUES (9); DELETE FROM suelta".to_string(),
+            false,
+        ),
+        ("INSERT INTO texto VALUES ('uno')".to_string(), false),
+    ] {
+        assert_eq!(shop.foresee(&sql).await.incomplete, is_incomplete, "{sql}");
+    }
 }

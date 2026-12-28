@@ -203,13 +203,16 @@ impl Tool {
                     "sql": {
                         "type": "string",
                         "description": "Una o varias sentencias completas, separadas por «;» y \
-                            sin parámetros. El usuario las verá tal cual: 16000 bytes y 50 \
+                            sin parámetros. En SQLite no se admite volver a crear una tabla de la \
+                            que dependen filas de otras (DROP TABLE): usa ALTER TABLE. El usuario las verá tal cual: 16000 bytes y 50 \
                             sentencias como mucho."
                     },
                     "max_rows": {
                         "type": "integer", "minimum": 1,
                         "description": "Filas que pueden cambiar, como mucho, entre todas las \
-                            sentencias. Si cambian más, se deshace todo. Obligatorio con INSERT, \
+                            sentencias. Si cambian más, se deshace todo. Cuentan también las que \
+                            cambian en cascada, por triggers o reglas, las que quita un REPLACE y \
+                            las de las tablas internas de texto completo. Obligatorio con INSERT, \
                             UPDATE, DELETE y MERGE."
                     },
                     "reason": {
