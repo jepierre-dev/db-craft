@@ -5,6 +5,7 @@ mod cursor;
 mod direct;
 mod doubt;
 mod driver;
+mod earlier;
 mod emptied;
 mod foresight;
 mod guarded;

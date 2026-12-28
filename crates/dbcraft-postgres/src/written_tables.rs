@@ -6,6 +6,8 @@ use dbcraft_core::{tokenize_for, EngineKind, TokenKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
+    /// It only adds rows. A rule could make something else of it.
+    Adds,
     Deletes,
     /// The names in its `SET`, among which are the columns it changes.
     Sets(Vec<String>),
@@ -33,7 +35,10 @@ pub(crate) fn written_tables(sql: &str) -> Option<Vec<Written>> {
         if text.is(at, "INSERT") && text.is(at + 1, "INTO")
             || text.is(at, "MERGE") && text.is(at + 1, "INTO")
         {
-            into = Some(text.name(text.after_only(at + 2))?.0);
+            let (table, _) = text.name(text.after_only(at + 2))?;
+            into = Some(table.clone());
+            let change = Change::Adds;
+            out.push(Written { table, change });
             is_known = true;
         } else if text.is(at, "DELETE") && text.is(at + 1, "FROM") {
             let (table, _) = text.name(text.after_only(at + 2))?;
@@ -48,14 +53,20 @@ pub(crate) fn written_tables(sql: &str) -> Option<Vec<Written>> {
             let is_after = |word| at > 0 && text.is(at - 1, word);
             let table = if is_after("DO") || is_after("THEN") {
                 into.clone()?
-            } else if is_after("FOR") || is_after("KEY") {
+            } else if is_after("FOR")
+                || (is_after("KEY") && at > 2 && text.is(at - 2, "NO") && text.is(at - 3, "FOR"))
+            {
                 // `FOR UPDATE` and `FOR NO KEY UPDATE` only lock.
+                continue;
+            } else if at > 0 && text.is_sign(at - 1, ".") {
+                // A column with that name.
                 continue;
             } else {
                 match text.name(text.after_only(at + 1)) {
                     Some((table, end)) if text.has_set(end) => table,
-                    // A column with that name.
-                    _ => continue,
+                    // Either a column too, or something that is not understood.
+                    Some(_) => return None,
+                    None => continue,
                 }
             };
             let change = Change::Sets(text.names_in_set(at));
@@ -64,6 +75,29 @@ pub(crate) fn written_tables(sql: &str) -> Option<Vec<Written>> {
         }
     }
     is_known.then_some(out)
+}
+
+/// The name that begins there, with its schema, and the token that comes after it.
+pub(crate) fn name_at(sql: &str, tokens: &[Token], mut at: usize) -> Option<(String, usize)> {
+    let is_sign = |at: usize, sign: &str| tokens.get(at).is_some_and(|t| t.is_symbol(sql, sign));
+    let is_name = |at: usize| {
+        let kind = tokens.get(at).map(|t| t.kind);
+        matches!(kind, Some(TokenKind::Word | TokenKind::QuotedIdent))
+    };
+    // `ONLY (t)` is the same as `ONLY t`.
+    at += usize::from(is_sign(at, "("));
+    let mut parts = Vec::new();
+    loop {
+        if !is_name(at) {
+            return None;
+        }
+        parts.push(tokens[at].text(sql));
+        at += 1;
+        if !is_sign(at, ".") {
+            return Some((parts.join("."), at));
+        }
+        at += 1;
+    }
 }
 
 struct Text<'a> {
@@ -88,27 +122,8 @@ impl Text<'_> {
         at + usize::from(self.is(at, "ONLY"))
     }
 
-    fn is_name(&self, at: usize) -> bool {
-        let kind = self.tokens.get(at).map(|t| t.kind);
-        matches!(kind, Some(TokenKind::Word | TokenKind::QuotedIdent))
-    }
-
-    /// With its schema, and the token that comes after it.
-    fn name(&self, mut at: usize) -> Option<(String, usize)> {
-        // `ONLY (t)` is the same as `ONLY t`.
-        at += usize::from(self.is_sign(at, "("));
-        let mut parts = Vec::new();
-        loop {
-            if !self.is_name(at) {
-                return None;
-            }
-            parts.push(self.tokens[at].text(self.sql));
-            at += 1;
-            if !self.is_sign(at, ".") {
-                return Some((parts.join("."), at));
-            }
-            at += 1;
-        }
+    fn name(&self, at: usize) -> Option<(String, usize)> {
+        name_at(self.sql, &self.tokens, at)
     }
 
     /// After the name there can only be `*`, an alias and `SET`.
@@ -154,6 +169,7 @@ mod tests {
         let found = written_tables(sql)?;
         let show = |w: Written| {
             let change = match w.change {
+                Change::Adds => "+".to_string(),
                 Change::Deletes => "-".to_string(),
                 Change::Sets(names) => names.join(" "),
             };
@@ -175,24 +191,34 @@ mod tests {
             (
                 "WITH d AS (DELETE FROM a RETURNING id), u AS (UPDATE b SET c = 1 RETURNING z) \
                  INSERT INTO e SELECT id FROM d",
-                vec![("a", "-"), ("b", "c")],
+                vec![("a", "-"), ("b", "c"), ("e", "+")],
             ),
             (
                 "INSERT INTO a VALUES (1) ON CONFLICT (id) DO UPDATE SET b = 2",
-                vec![("a", "b")],
+                vec![("a", "+"), ("a", "b")],
             ),
             (
                 "MERGE INTO a USING b ON a.id = b.id WHEN MATCHED AND b.x THEN DELETE \
                  WHEN MATCHED THEN UPDATE SET id = b.y WHEN NOT MATCHED THEN DO NOTHING",
-                vec![("a", "-"), ("a", "id b y")],
+                vec![("a", "+"), ("a", "-"), ("a", "id b y")],
             ),
-            ("INSERT INTO a SELECT * FROM b FOR UPDATE", vec![]),
-            ("INSERT INTO a SELECT b.update FROM b", vec![]),
+            (
+                "INSERT INTO a SELECT * FROM b FOR NO KEY UPDATE",
+                vec![("a", "+")],
+            ),
+            ("INSERT INTO a SELECT b.update FROM b", vec![("a", "+")]),
         ] {
             let expected = expected.into_iter();
             let expected = expected.map(|(a, b)| (a.to_string(), b.to_string()));
             assert_eq!(read(sql), Some(expected.collect()), "{sql}");
         }
+        let hidden = "WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) SEARCH DEPTH \
+                      FIRST BY n SET key UPDATE c SET id = 1";
+        let found = vec![("c".to_string(), "id".to_string())];
+        assert_eq!(read(hidden), Some(found));
+        // Of PostgreSQL 19.
+        let part = "WITH d AS (DELETE FROM a) UPDATE b FOR PORTION OF c FROM 1 TO 2 SET id = 1";
+        assert_eq!(read(part), None);
         assert_eq!(read("SELECT 1"), None);
         assert_eq!(read("DELETE FROM 'a'"), None);
     }

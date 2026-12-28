@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dbcraft_core::{
-    review_write, tokenize_for, ConnectionConfig, DbError, EngineKind, Foresight, SideEffect,
+    review_write, ConnectionConfig, DbError, EngineKind, Foresight, ReviewedStatement, SideEffect,
     StreamConnector, WriteKind,
 };
 use tokio::time::timeout;
 use tokio_postgres::Client;
 
 use crate::driver::{connect_client, map_pg_err};
+use crate::earlier::{Earlier, Known};
 use crate::written_tables::{written_tables, Change, Written};
 
 /// The user is waiting for the question. For everything, with the connection.
@@ -22,27 +23,36 @@ const MAX_TABLES: usize = 200;
 /// What each statement does with keys, or `None` if it cannot be known by reading it.
 type Read = Vec<(usize, Option<Vec<Written>>)>;
 
-/// Without the ones that only add rows, which reach nobody.
 fn read(statements: &[&str]) -> Read {
     let mut out = Read::new();
-    // An earlier statement can make keys that are not there yet, or move them to another name.
-    let mut changes_keys = false;
+    let mut earlier = Earlier::default();
     for (i, sql) in statements.iter().enumerate() {
         let review = review_write(sql, EngineKind::Postgres);
-        let Ok(review) = review else { continue };
-        if review.statements.iter().any(|s| s.kind != WriteKind::Rows) {
-            let tokens = tokenize_for(sql, EngineKind::Postgres);
-            changes_keys |= ["REFERENCES", "RENAME", "ATTACH", "INHERIT", "SCHEMA"]
-                .iter()
-                .any(|word| tokens.iter().any(|t| t.is_word(sql, word)));
-            continue;
+        let is_rows = |s: &ReviewedStatement| s.kind == WriteKind::Rows;
+        match review {
+            Ok(review) if review.statements.iter().all(is_rows) => {}
+            Ok(_) => {
+                earlier.note_structure(sql);
+                continue;
+            }
+            Err(_) => {
+                out.push((i, None));
+                continue;
+            }
         }
-        match written_tables(sql) {
-            Some(written) if written.is_empty() => {}
-            Some(written) if !changes_keys => out.push((i, Some(written))),
-            _ => out.push((i, None)),
+        let mut is_known = true;
+        let mut to_ask = written_tables(sql);
+        if let Some(written) = &mut to_ask {
+            written.retain(|written| {
+                let known = earlier.known(&written.table);
+                is_known &= known != Known::No;
+                known == Known::AsItWas
+            });
         }
+        out.push((i, to_ask.filter(|_| is_known)));
+        earlier.note_rows(sql);
     }
+    out.retain(|(_, tables)| tables.as_ref().is_none_or(|tables| !tables.is_empty()));
     out
 }
 
@@ -78,13 +88,19 @@ pub(crate) async fn foresee(
     Ok(found)
 }
 
-async fn look(client: &Client, read: &Read, found: &mut Foresight) -> Result<(), DbError> {
+/// Nobody has approved anything yet: nothing can be written, and no lock is waited for.
+async fn begin(client: &Client) -> Result<(), DbError> {
     let begin = "BEGIN READ ONLY; SET LOCAL statement_timeout = 2000; SET LOCAL lock_timeout = 500";
-    client.batch_execute(begin).await.map_err(map_pg_err)?;
+    client.batch_execute(begin).await.map_err(map_pg_err)
+}
+
+async fn look(client: &Client, read: &Read, found: &mut Foresight) -> Result<(), DbError> {
+    begin(client).await?;
     let query = client.prepare(REACHED).await.map_err(map_pg_err)?;
     for (statement, written) in read {
         for Written { table, change } in written.iter().flatten() {
             let (deletes, columns) = match change {
+                Change::Adds => (false, &[][..]),
                 Change::Deletes => (true, &[][..]),
                 Change::Sets(names) => (false, &names[..]),
             };
@@ -105,7 +121,8 @@ async fn look(client: &Client, read: &Read, found: &mut Foresight) -> Result<(),
                     (Some(name), 1) => effect.deletes_in.push(name),
                     (Some(name), 2) => effect.detaches_in.push(name),
                     (Some(name), _) => effect.changes_in.push(name),
-                    // A view, or a table with rules: what it does is somewhere else.
+                    // A view, a table with rules or one that is not there: what it does is somewhere
+                    // else.
                     (None, _) => found.incomplete = true,
                 }
             }
@@ -120,14 +137,14 @@ async fn look(client: &Client, read: &Read, found: &mut Foresight) -> Result<(),
     Ok(())
 }
 
-/// The tables reached from `$1`, whose rows are deleted (`$2`) or see the columns `$3` change. One
-/// that does not exist reaches nobody: either the change itself makes it, or it will fail.
+/// The tables reached from `$1`, whose rows are deleted (`$2`) or see the columns `$3` change. A
+/// row without a name means that not everything can be known.
 ///
 /// `how` is what happens to the rows of each one: 1, they are deleted; 2, they lose the
 /// reference; 3, they change.
 const REACHED: &str = "WITH RECURSIVE
     target AS (
-        SELECT c.oid, c.relkind, c.relhasrules FROM pg_catalog.pg_class c
+        SELECT c.oid FROM pg_catalog.pg_class c
         WHERE c.oid = pg_catalog.to_regclass($1::text)::oid),
     reached (rel, how) AS (
         SELECT oid, CASE WHEN $2::bool THEN 1 ELSE 0 END FROM target
@@ -157,8 +174,10 @@ const REACHED: &str = "WITH RECURSIVE
             SELECT i.inhrelid, r.how FROM pg_catalog.pg_inherits i WHERE i.inhparent = r.rel
         ) next)
     SELECT name, how FROM (
-        SELECT NULL::text AS name, 0 AS how FROM target
-        WHERE relhasrules OR relkind NOT IN ('r', 'p')
+        SELECT NULL::text AS name, 0 AS how
+        WHERE NOT EXISTS (SELECT FROM target) OR EXISTS (
+            SELECT FROM reached r JOIN pg_catalog.pg_class c ON c.oid = r.rel
+            WHERE c.relhasrules OR c.relkind NOT IN ('r', 'p'))
         UNION ALL
         SELECT CASE WHEN pg_catalog.pg_table_is_visible(c.oid) THEN c.relname::text
                 ELSE n.nspname || '.' || c.relname END,
@@ -177,13 +196,38 @@ const REACHED: &str = "WITH RECURSIVE
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires DBCRAFT_TEST_PG_URL"]
+    async fn nothing_can_be_written_while_looking() {
+        let mut config = ConnectionConfig::postgres("pg", "", 0, "", "", None);
+        config.url = Some(std::env::var("DBCRAFT_TEST_PG_URL").unwrap());
+        let (client, _task, _, _route) = connect_client(&config, None).await.unwrap();
+        begin(&client).await.unwrap();
+        for (setting, expected) in [
+            ("transaction_read_only", "on"),
+            ("statement_timeout", "2s"),
+            ("lock_timeout", "500ms"),
+        ] {
+            let row = client.query_one(&format!("SHOW {setting}"), &[]).await;
+            assert_eq!(row.unwrap().get::<_, String>(0), expected, "{setting}");
+        }
+        let written = client.batch_execute("CREATE TABLE no_se_crea ()").await;
+        let error = written.unwrap_err();
+        let read_only = tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION;
+        assert_eq!(error.code(), Some(&read_only));
+    }
+
     #[test]
     fn only_what_can_reach_others_needs_the_server() {
         for (statements, asks) in [
-            (&["INSERT INTO a VALUES (1)"][..], false),
+            (&["INSERT INTO a VALUES (1)"][..], true),
             (&["CREATE TABLE a (b int)", "DROP TABLE c"][..], false),
             (&["DELETE FROM a WHERE id = 1"][..], true),
             (&["ALTER TABLE a ADD b int", "UPDATE a SET b = 1"][..], true),
+            (
+                &["CREATE TABLE a (b int)", "INSERT INTO a VALUES (1)"][..],
+                false,
+            ),
             // It could not see the new key, and it is known without asking.
             (
                 &[
