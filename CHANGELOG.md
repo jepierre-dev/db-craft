@@ -19,6 +19,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The activity of the agents says how each proposed change ended: saved, rejected, expired, cancelled, failed or, if the connection was lost at the last moment, that it is not known.
 - The last 500 approved changes are kept apart in the activity, so that other calls of the agents do not push them out.
 
+### Security
+- On Linux, a message with a field that the app does not know could cut it off from the accessibility service, so a screen reader stopped reading it (RUSTSEC-2026-0724). Another program of the same session would have to send it. It gave no access to your data. The parts that read XML with known flaws (RUSTSEC-2026-0194 and 0195) are gone too: they were only used while compiling. All earlier versions are affected.
+
+### Changed
+- The interface is drawn with egui 0.38, instead of 0.31. Letters are sharper. Everything else is meant to look and work as before: signs such as `!=` and `->` are still shown letter by letter, and nothing fades at the edges of a list.
+- On Windows, the window has a shadow, which tells it apart from what is behind.
+- Dragging the inside of a list with the mouse no longer moves it, only on touch screens. The wheel, the scroll bars and the keyboard work as before.
+
 ### Fixed
 - Accepting a question about AI agents reading production that had been open for a while no longer gives back an access that you had taken away in another window, nor gives it to a connection that has changed. The app says why nothing was given. Versions 0.3.0 to 0.3.3 are affected.
 - Cancelling a query can no longer stop the next one.
