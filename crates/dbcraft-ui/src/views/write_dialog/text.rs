@@ -25,6 +25,24 @@ pub fn can_draw(fonts: &mut FontsView<'_>, c: char) -> bool {
     galley.mesh_bounds.is_positive()
 }
 
+/// At the end of a row that goes on in the next one without a blank between them.
+pub const CUT_SIGN: &str = "¬";
+
+/// What that sign means, for whoever finds one.
+pub fn cut_note(ui: &Ui, p: &Palette) -> Arc<Galley> {
+    let mut job = LayoutJob {
+        wrap: TextWrapping::wrap_at_width(ui.available_width()),
+        ..LayoutJob::default()
+    };
+    let mut sign = TextFormat::simple(font(), p.bg_input);
+    sign.background = p.warning;
+    job.append(CUT_SIGN, 0.0, sign);
+    let text = " La línea sigue abajo y donde se corta no hay ningún espacio.";
+    let words = egui::TextStyle::Body.resolve(ui.style());
+    job.append(text, 0.0, TextFormat::simple(words, p.text_secondary));
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
 fn color(style: Style, p: &Palette) -> Color32 {
     match style {
         Style::Plain => p.text_primary,
@@ -142,7 +160,7 @@ mod tests {
         crate::test_frames::draw(&ctx, egui::RawInput::default(), |_| {
             ctx.fonts_mut(|f| {
                 let mut drawable: Vec<char> = (' '..='~').collect();
-                drawable.extend("⟦⟧ñÑáéíóúü¿¡«»€".chars());
+                drawable.extend("⟦⟧ñÑáéíóúü¿¡«»€¬".chars());
                 for c in drawable {
                     assert!(f.has_glyph(&font(), c), "{c}");
                 }

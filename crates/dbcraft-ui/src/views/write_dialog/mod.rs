@@ -11,7 +11,7 @@ mod text;
 #[cfg(test)]
 pub use code::OVERHANG;
 #[cfg(test)]
-pub use text::font as code_font;
+pub use text::{can_draw, font as code_font};
 pub use text::{countdown, single_line};
 
 use egui::{Color32, Event, Id, Key, Label, Response, RichText, Ui};

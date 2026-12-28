@@ -368,11 +368,18 @@ without frames may have been spent behind another window.
   one glyph, and a text from right to left has more glyphs than characters. If the rows are not
   exactly the whole text, nothing is shown, the dialog says that it cannot show all of the SQL, and it cannot
   be approved.
-- Nobody can see how many blanks there are where a row is cut, and in a quoted name or in a string they
-  make another name or another value. So `visible_text.rs` marks in red, inside the quotes, every tab and
-  line break; a space after another blank or next to a quote; and one after a sign when the text around it
-  has no other blank for 60 characters, because the row could be cut behind that sign anyway. The dialog
-  counts them as invisible characters. The layout outside the quotes, and in comments, has no marks.
+- A blank at the end of a row is not seen, and in a quoted name or in a string it makes another name or
+  another value. Where a row is cut depends on the width, the zoom and the font, so it is said where it is
+  drawn: `views/write_dialog/code.rs` paints `¬` in the right margin of every row whose line goes on below
+  and that does not end in a blank. The SQL never gets there, nothing in it has that background, and it is
+  not in what is copied. A row with the sign cut off does not count as seen. Above the SQL, only when
+  there is a sign, one line says what it means, and it has to be seen too.
+- The sign tells a blank from none, but not how many there are nor which ones. So `visible_text.rs` marks in
+  red, inside the quotes, every tab and line break, and a space after another blank. The dialog counts
+  them as invisible characters. One space alone has no mark, also next to a quote. The layout outside the
+  quotes, and in comments, has no marks.
+- The names, the reason and the warnings are wrapped by egui and have no sign: there, two texts that differ
+  in one blank where a row is cut, or in how many there are, can look the same.
 - **Limit.** A string of several lines, such as the body of a letter, is shown with its layout and without
   those marks. In one, a tab looks like spaces, CRLF like LF, and the blanks at the end of a line are not
   seen. A quoted name has no such exception.

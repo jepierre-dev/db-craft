@@ -1,14 +1,15 @@
 //! The warnings and the SQL, painted so that it is known which of their lines are whole on screen.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use egui::text::TextWrapping;
 use egui::{
-    pos2, vec2, Align, Align2, CornerRadius, Label, Margin, Rect, Role, Sense, Stroke, Ui,
+    pos2, vec2, Align, Align2, CornerRadius, Galley, Label, Margin, Rect, Role, Sense, Stroke, Ui,
     WidgetInfo,
 };
 
-use super::text::{font, layout, part, warning_line};
+use super::text::{cut_note, font, layout, part, warning_line, CUT_SIGN};
 use crate::state::write_reading::{CodeRow, CodeRows, Page, Reading};
 use crate::state::write_shown::ShownText;
 use crate::theme::Palette;
@@ -19,6 +20,8 @@ const GUTTER: f32 = 14.0;
 const ROUNDING: f32 = 0.5;
 /// How far the letters of a row may go into the next ones: a Vietnamese capital needs all of it.
 pub const OVERHANG: f32 = 4.0;
+/// Around the SQL, inside its frame. The sign of a cut goes in the one on the right.
+const MARGIN: Margin = Margin::symmetric(10, 8);
 
 /// What the dialog remembers between frames.
 pub struct Memory<'a> {
@@ -34,7 +37,7 @@ struct Painted {
     view: Rect,
     /// Whatever is painted over this dialog.
     covers: Vec<Rect>,
-    /// Row by row: its line and where it is.
+    /// Row by row, with the explanation of the sign: its line and where it is.
     warnings: Vec<(usize, Rect)>,
     visible: Vec<usize>,
 }
@@ -52,6 +55,18 @@ impl Painted {
     fn is_whole(&self, row: Rect) -> bool {
         self.view.expand(ROUNDING).contains_rect(row)
             && !self.covers.iter().any(|cover| cover.intersects(row))
+    }
+
+    /// A text above the SQL, which has to be seen too, row by row.
+    fn notice(&mut self, ui: &mut Ui, line: usize, galley: Arc<Galley>) {
+        let label = ui.add(Label::new(galley.clone()));
+        for row in &galley.rows {
+            let rect = row.rect().translate(label.rect.min.to_vec2());
+            if self.is_whole(rect) {
+                self.visible.push(self.warnings.len());
+            }
+            self.warnings.push((line, rect));
+        }
     }
 }
 
@@ -80,32 +95,48 @@ pub fn render(
     for (line, warning) in warnings.iter().enumerate() {
         // Every name in a warning comes from the database or the agent and was already marked, so
         // a direction mark or a line break hidden in a table name cannot pass for text.
-        let galley = warning_line(ui, p, warning);
-        let label = ui.add(Label::new(galley.clone()));
-        for row in &galley.rows {
-            let rect = row.rect().translate(label.rect.min.to_vec2());
-            if painted.is_whole(rect) {
-                painted.visible.push(painted.warnings.len());
-            }
-            painted.warnings.push((line, rect));
-        }
+        painted.notice(ui, line, warning_line(ui, p, warning));
     }
     header(ui);
-    let code = numbered(ui, p, sql, sql_lines, &mut painted, &memory);
-    if ui.is_sizing_pass() {
-        return;
-    }
     let Memory {
         reading,
         page,
         rows,
         goes_to_unseen,
     } = memory;
-    if let Some((new_page, new_rows)) = code.changed {
+    let frame = egui::Frame::new()
+        .fill(p.bg_input)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(MARGIN);
+    let digits = sql_lines.to_string().len();
+    let gutter = digits as f32 * ui.fonts_mut(|f| f.glyph_width(&font(), '0')) + GUTTER;
+    let new_page = Page {
+        screen: ui.ctx().content_rect().size().into(),
+        pixels_per_point: ui.ctx().pixels_per_point(),
+        width: ui.available_width() - frame.total_margin().sum().x - gutter,
+        is_dark: ui.visuals().dark_mode,
+    };
+    // Before painting: whether the sign has to be explained depends on them.
+    let is_changed = !ui.is_sizing_pass() && *page != Some(new_page);
+    if is_changed {
         *page = Some(new_page);
-        *rows = new_rows;
+        *rows = rows_of(ui, p, sql, new_page.width);
+    }
+    if rows.has_joins {
+        // It has to be seen too, or the sign would mean nothing.
+        painted.notice(ui, warnings.len(), cut_note(ui, p));
+        ui.add_space(2.0);
+    }
+    let show = |ui: &mut Ui| numbered(ui, p, sql, rows, gutter, &mut painted);
+    let origin = frame.show(ui, show).inner;
+    if ui.is_sizing_pass() {
+        return;
+    }
+    if is_changed {
+        let first = warnings.len() + usize::from(rows.has_joins);
         let of_warnings = painted.warnings.iter().map(|(line, _)| *line);
-        let of_code = rows.rows.iter().map(|row| warnings.len() + row.line);
+        let of_code = rows.rows.iter().map(|row| first + row.line);
         reading.start(of_warnings.chain(of_code));
     }
 
@@ -128,7 +159,7 @@ pub fn render(
                 Some((_, rect)) => Some(*rect),
                 None => {
                     let row = rows.rows.get(row - painted.warnings.len());
-                    row.map(|row| row_rect(code.origin, row, 0.0))
+                    row.map(|row| row_rect(origin, row, 0.0))
                 }
             };
             if let Some(rect) = rect {
@@ -139,77 +170,69 @@ pub fn render(
     }
 }
 
-struct Code {
-    origin: egui::Pos2,
-    /// If it is not the page of the last frame.
-    changed: Option<(Page, CodeRows)>,
-}
-
 fn row_rect(origin: egui::Pos2, row: &CodeRow, width: f32) -> Rect {
     let min = pos2(origin.x, origin.y + row.top);
     Rect::from_min_size(min, vec2(width, row.bottom - row.top))
 }
 
 /// The SQL with the number of each line. A long one goes on below, without a number, so nothing
-/// is left at the side. Only the rows on screen are laid out and painted.
+/// is left at the side. Only the rows on screen are laid out and painted. Returns where the text
+/// starts.
 fn numbered(
     ui: &mut Ui,
     p: &Palette,
     sql: &ShownText,
-    lines: usize,
+    rows: &CodeRows,
+    gutter: f32,
     painted: &mut Painted,
-    memory: &Memory,
-) -> Code {
-    let frame = egui::Frame::new()
-        .fill(p.bg_input)
-        .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(10, 8));
-    let show = |ui: &mut Ui| {
-        let digits = lines.to_string().len();
-        let gutter = digits as f32 * ui.fonts_mut(|f| f.glyph_width(&font(), '0')) + GUTTER;
-        let full = ui.available_width();
-        let page = Page {
-            screen: ui.ctx().content_rect().size().into(),
-            pixels_per_point: ui.ctx().pixels_per_point(),
-            width: full - gutter,
-            is_dark: ui.visuals().dark_mode,
-        };
-        let changed = (*memory.page != Some(page)).then(|| (page, rows_of(ui, p, sql, page.width)));
-        let rows = changed.as_ref().map_or(&*memory.rows, |(_, rows)| rows);
-        let (area, response) = ui.allocate_exact_size(vec2(full, rows.height), Sense::hover());
-        // For whoever listens to it, the text is whole.
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &sql.text));
-        let origin = pos2(area.left() + gutter, area.top());
-        let view = painted.view;
-        let on_screen = rows.between(view.top() - origin.y, view.bottom() - origin.y);
-        for i in on_screen {
-            let row = &rows.rows[i];
-            let galley = part(ui, p, sql, row.text.clone());
-            let rect = row_rect(origin, row, galley.rect.width());
-            // What is painted, and not only what was going to be.
-            let is_all_of_it = galley.rows.len() == 1
-                && galley.rect.height() <= rect.height() + ROUNDING
-                && sql.text.get(row.text.clone()) == Some(galley.text());
-            // Nothing gets to the other rows.
-            let mut clip = ui.clip_rect();
-            clip.min.y = clip.min.y.max(rect.top() - OVERHANG);
-            clip.max.y = clip.max.y.min(rect.bottom() + OVERHANG);
-            let painter = ui.painter().with_clip_rect(clip);
-            painter.galley(rect.min, galley, p.text_primary);
-            if row.starts_line {
-                let at = pos2(origin.x - GUTTER, rect.top());
-                let number = (row.line + 1).to_string();
-                let painter = ui.painter();
-                painter.text(at, Align2::RIGHT_TOP, number, font(), p.text_muted);
-            }
-            if is_all_of_it && painted.is_whole(rect) {
-                painted.visible.push(painted.warnings.len() + i);
-            }
+) -> egui::Pos2 {
+    let size = vec2(ui.available_width(), rows.height);
+    let (area, response) = ui.allocate_exact_size(size, Sense::hover());
+    // For whoever listens to it, the text is whole.
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &sql.text));
+    let origin = pos2(area.left() + gutter, area.top());
+    let view = painted.view;
+    let on_screen = rows.between(view.top() - origin.y, view.bottom() - origin.y);
+    for i in on_screen {
+        let row = &rows.rows[i];
+        let galley = part(ui, p, sql, row.text.clone());
+        let mut rect = row_rect(origin, row, galley.rect.width());
+        // What is painted, and not only what was going to be.
+        let is_all_of_it = galley.rows.len() == 1
+            && galley.rect.height() <= rect.height() + ROUNDING
+            && sql.text.get(row.text.clone()) == Some(galley.text());
+        // Nothing gets to the other rows.
+        let mut clip = ui.clip_rect();
+        clip.min.y = clip.min.y.max(rect.top() - OVERHANG);
+        clip.max.y = clip.max.y.min(rect.bottom() + OVERHANG);
+        let painter = ui.painter().with_clip_rect(clip);
+        painter.galley(rect.min, galley, p.text_primary);
+        if row.starts_line {
+            let at = pos2(origin.x - GUTTER, rect.top());
+            let number = (row.line + 1).to_string();
+            let painter = ui.painter();
+            painter.text(at, Align2::RIGHT_TOP, number, font(), p.text_muted);
         }
-        Code { origin, changed }
-    };
-    frame.show(ui, show).inner
+        if rows.joins_next(i, &sql.text) {
+            rect = rect.union(cut_sign(ui, p, area.right(), rect));
+        }
+        if is_all_of_it && painted.is_whole(rect) {
+            painted.visible.push(painted.warnings.len() + i);
+        }
+    }
+    origin
+}
+
+/// In the margin, where the SQL never gets, and with a background that nothing in the SQL has.
+/// Without it, nobody could tell a row that ends in a space from one that does not.
+fn cut_sign(ui: &Ui, p: &Palette, right: f32, row: Rect) -> Rect {
+    let margin = right..=right + f32::from(MARGIN.right);
+    let rect = Rect::from_x_y_ranges(margin, row.y_range()).shrink2(vec2(1.0, 0.0));
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(2), p.warning);
+    let at = rect.center_top();
+    painter.text(at, Align2::CENTER_TOP, CUT_SIGN, font(), p.bg_input);
+    rect
 }
 
 /// Laying out the whole text says where each row starts. It is only done when the page changes.
@@ -258,6 +281,7 @@ fn rows_of(ui: &Ui, p: &Palette, sql: &ShownText, width: f32) -> CodeRows {
         at = whole.end + 1;
     }
     out.height = out.rows.len() as f32 * height;
+    out.has_joins = (0..out.rows.len()).any(|i| out.joins_next(i, &sql.text));
     match out.are_all_of(&sql.text) {
         true => out,
         false => CodeRows::broken(),

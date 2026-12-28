@@ -114,10 +114,13 @@ fn blanks_that_are_not_seen_are_marked_inside_quotes() {
         ("a\tb", "a[t]b"),
         ("a\t b", "a[t][s]b"),
         ("a \tb", "a [t]b"),
-        (" a", "[s]a"),
-        ("a ", "a[s]"),
-        (" ", "[s]"),
-        ("  ", "[s][s]"),
+        // The dialog says where a row is cut without a blank, so one alone needs nothing.
+        (" a", " a"),
+        ("a ", "a "),
+        (" ", " "),
+        ("  ", " [s]"),
+        ("a  ", "a [s]"),
+        ("  a", " [s]a"),
         ("año  ñ", "año [s]ñ"),
     ];
     let lines = [
@@ -163,29 +166,6 @@ fn blanks_that_are_not_seen_are_marked_inside_quotes() {
     }
 }
 
-/// A row can also be cut behind a sign, and then one space there is not seen either.
-#[test]
-fn one_space_after_a_sign_is_marked_in_a_long_piece() {
-    for (before, after, is_marked) in [
-        ("a,", "b".repeat(100), true),
-        ("https://", "b".repeat(100), true),
-        (&*format!("{}-", "a".repeat(50)), "b".repeat(20), true),
-        (&*format!("{},", "a".repeat(20)), "b".repeat(20), false),
-        // It would not be cut there without the space.
-        ("a", "b".repeat(100), false),
-    ] {
-        for (open, close) in [("\"", "\""), ("'", "'")] {
-            let (text, found) = sql(&format!("a = {open}{before} {after}{close}"));
-            assert_eq!(text.contains("⟦U+0020⟧"), is_marked, "{text}");
-            assert_eq!(found, counts(usize::from(is_marked), 0, 0));
-        }
-        // Outside the quotes it changes nothing.
-        assert_eq!(sql(&format!("{before} {after}")).1.total(), 0);
-    }
-    let text = "'Calle 5, n.º 12, 3.º - 1.ª; Bogotá (ana@ejemplo.com, eva@ejemplo.com)'";
-    assert_eq!(sql(text).1.total(), 0);
-}
-
 #[test]
 fn the_layout_of_ordinary_sql_has_no_marks() {
     for engine in [EngineKind::Postgres, EngineKind::Sqlite] {
@@ -194,6 +174,7 @@ fn the_layout_of_ordinary_sql_has_no_marks() {
             "INSERT INTO \"Número cuenta\"  (a,    b)\nVALUES ('x',  1),\n       ('yy', 2) ;  ",
             "/*  a\t\r\n  b */ DELETE FROM t WHERE a = '' AND \"b\" = 'it''s'  ",
             "a[1]  = 2",
+            "UPDATE t SET n = n || ' ' || a, sep = ', ', x = 'Sr. ' WHERE n LIKE '% Pérez'",
         ] {
             let found = visible_sql(text, engine, |_| true).counts;
             assert_eq!(found.total(), 0, "{text:?}");
@@ -217,14 +198,7 @@ fn what_is_not_latin_is_marked_only_in_code() {
             assert_eq!(text, format!("{before}{code}{after}"));
             assert_eq!(found, counts(0, 0, 1), "{code}");
         }
-        for text in [
-            "'?'",
-            "E'\\'?'",
-            "$$a ? b$$",
-            "$t$?$t$",
-            "-- ?",
-            "/* ? */ a",
-        ] {
+        for text in ["'?'", "E'\\'?'", "$$ ? $$", "$t$?$t$", "-- ?", "/* ? */ a"] {
             let text = text.replace('?', &c.to_string());
             assert_eq!(sql(&text), (text.clone(), counts(0, 0, 0)));
         }
@@ -370,7 +344,7 @@ fn control_characters_are_found_to_refuse_them() {
 fn a_long_text_is_read_once_and_nothing_is_lost() {
     let pieces = [
         "a", "\u{a0}", "а", "аa", "$", "$a", "$a-", "$a$", "'", "E'\\", "\"", "/*", "/**/",
-        "-- ñ\n", "ñ;", "\r", "' ", "\"  ", "'\n ", " ", ", ",
+        "-- ñ\n", "ñ;", "\r", "' ", "\"  ", "'\n ", " ",
     ];
     for piece in pieces {
         let text = piece.repeat(16_000 / piece.len());
@@ -407,7 +381,7 @@ fn time_grows_with_the_length() {
         println!("{piece:?}: {times:?}");
     }
     // One string with all the blanks, one that keeps its layout, and a name.
-    for (open, piece) in [("'", " "), ("'\n", " "), ("\"", "\t"), ("'", ", ")] {
+    for (open, piece) in [("'", " "), ("'\n", " "), ("\"", "\t")] {
         let times = [16_000, 160_000, 1_600_000].map(|size| {
             let text = format!("{open}{}{}", piece.repeat(size), &open[..1]);
             let start = std::time::Instant::now();
