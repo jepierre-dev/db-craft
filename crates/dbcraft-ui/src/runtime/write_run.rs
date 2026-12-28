@@ -37,6 +37,8 @@ pub struct Order {
     statements: Vec<Range<usize>>,
     max_rows: Option<u64>,
     target: WriteTarget,
+    /// The user was told that other tables could not be checked.
+    unchecked: bool,
 }
 
 impl Order {
@@ -49,6 +51,7 @@ impl Order {
             statements: ranges.collect(),
             max_rows: proposal.max_rows(),
             target: proposal.target().clone(),
+            unchecked: proposal.foresight().incomplete,
         }
     }
 }
@@ -282,9 +285,16 @@ pub async fn run(
         (result, _) => result,
     };
     let answer = match &result {
-        Ok(report) => ProposalAnswer::Done {
-            affected: report.affected.clone(),
-        },
+        Ok(report) => {
+            let has_others = report.elsewhere.iter().any(|rows| *rows > 0);
+            ProposalAnswer::Done {
+                affected: report.affected.clone(),
+                elsewhere: has_others
+                    .then(|| report.elsewhere.clone())
+                    .unwrap_or_default(),
+                unchecked: order.unchecked,
+            }
+        }
         Err(error) => answer(error, &config),
     };
     RunEnd {

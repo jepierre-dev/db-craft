@@ -184,11 +184,19 @@ fn an_approved_change_is_what_was_proposed_and_comes_back_with_its_rows() {
 
     assert!(scene.approver().claim(proposal.id).unwrap());
     let affected = vec![Some(3), None];
-    let done = ProposalAnswer::Done { affected };
+    let done = ProposalAnswer::Done {
+        affected,
+        elsewhere: vec![2, 0],
+        unchecked: true,
+    };
     assert!(scene.approver().settle(proposal.id, &done).unwrap());
     let answer = Answer::from(scene.client().receive()).ok();
     says(&answer, "done");
-    assert!(answer.notes.contains("Sentencia 1: filas afectadas, 3."));
+    let rows = "Sentencia 1: filas afectadas, 3. De ellas, 2 no son las que dice la sentencia.";
+    assert!(answer.notes.contains(rows), "{}", answer.notes);
+    assert!(answer
+        .notes
+        .contains("no pudo comprobar qué otras tablas cambian"));
     assert!(answer
         .notes
         .contains("Sentencia 2: el motor no cuenta filas."));
@@ -297,9 +305,7 @@ fn an_approved_change_is_not_stopped_by_the_agent() {
         .receive_within(Duration::from_millis(300))
         .is_none());
     assert!(scene.store.proposal_is_running(id).unwrap());
-    let done = ProposalAnswer::Done {
-        affected: vec![Some(1), None],
-    };
+    let done = ProposalAnswer::done(vec![Some(1), None]);
     assert!(scene.approver().settle(id, &done).unwrap());
     says(&scene.check(id).ok(), "done");
     assert_eq!(scene.outcomes("propose_write"), [AgentOutcome::Written]);

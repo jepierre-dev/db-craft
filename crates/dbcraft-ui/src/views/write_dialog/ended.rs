@@ -1,10 +1,10 @@
-use dbcraft_core::WriteError;
+use dbcraft_core::{EngineKind, WriteError, WriteReport, ELSEWHERE_ROWS, NEVER_UNDONE};
 use egui::{RichText, ScrollArea, Ui};
 
 use super::text::{font, wrapped};
 use super::{paragraph, safe_button, title, Choice, Moment};
 use crate::state::write_review::{ChangeSummary, WriteEnd};
-use crate::state::write_shown::{shown_line, shown_message};
+use crate::state::write_shown::{shown_line, shown_message, UNCHECKED};
 use crate::theme::{self, Palette};
 use crate::views::count;
 
@@ -44,7 +44,14 @@ pub fn ended(
         WriteEnd::Ran(Ok(report)) => {
             title(ui, p.success, "Cambios guardados");
             connection(ui, p, change);
-            rows(ui, p, change, &report.affected);
+            rows(ui, p, change, report);
+            ui.add_space(6.0);
+            if report.elsewhere.iter().any(|rows| *rows > 0) {
+                paragraph(ui, p.text_secondary, ELSEWHERE_ROWS);
+            }
+            if change.unchecked {
+                paragraph(ui, p.warning, UNCHECKED);
+            }
         }
         WriteEnd::Ran(Err(WriteError::Unknown(why))) => {
             title(
@@ -84,7 +91,7 @@ fn connection(ui: &mut Ui, p: &Palette, change: &ChangeSummary) {
     ui.add_space(6.0);
 }
 
-fn rows(ui: &mut Ui, p: &Palette, change: &ChangeSummary, affected: &[Option<u64>]) {
+fn rows(ui: &mut Ui, p: &Palette, change: &ChangeSummary, report: &WriteReport) {
     let height = ui.ctx().screen_rect().height() * 0.45;
     ScrollArea::vertical()
         .id_salt("affected")
@@ -92,14 +99,22 @@ fn rows(ui: &mut Ui, p: &Palette, change: &ChangeSummary, affected: &[Option<u64
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for (i, verb) in change.statements.iter().enumerate() {
-                let rows = match affected.get(i).copied().flatten() {
-                    Some(rows) => count(usize::try_from(rows).unwrap_or(usize::MAX), "fila"),
-                    None => "hecho (el motor no da un número de filas)".to_string(),
-                };
+                let rows = rows_of(report, i);
                 let text = format!("Sentencia {} · {verb}: {rows}", i + 1);
                 ui.label(RichText::new(text).color(p.text_primary));
             }
         });
+}
+
+fn rows_of(report: &WriteReport, statement: usize) -> String {
+    let Some(rows) = report.affected.get(statement).copied().flatten() else {
+        return "hecho (el motor no da un número de filas)".to_string();
+    };
+    let rows = count(usize::try_from(rows).unwrap_or(usize::MAX), "fila");
+    match report.elsewhere.get(statement) {
+        None | Some(0) => rows,
+        Some(n) => format!("{rows}, y de ellas {n} no son las que dice la sentencia"),
+    }
 }
 
 fn failed(ui: &mut Ui, p: &Palette, change: &ChangeSummary, error: &WriteError) {
@@ -125,6 +140,9 @@ fn failed(ui: &mut Ui, p: &Palette, change: &ChangeSummary, error: &WriteError) 
         WriteError::Unknown(_) => {}
     }
     paragraph(ui, p.text_secondary, "Se deshizo todo.");
+    if change.engine == EngineKind::Postgres {
+        paragraph(ui, p.text_secondary, NEVER_UNDONE);
+    }
 }
 
 /// What the engine says. It may repeat names and values written by the agent.

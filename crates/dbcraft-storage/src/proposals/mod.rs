@@ -65,9 +65,16 @@ pub struct ProposalContent {
 /// addresses: the agent reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProposalAnswer {
-    /// Rows affected by each statement, or `None` when the engine gives no number.
     Done {
+        /// Rows that each statement changed, or `None` when the engine gives no number.
         affected: Vec<Option<u64>>,
+        /// How many of those are not the ones that the statement speaks of. Empty if there are
+        /// none.
+        #[serde(default)]
+        elsewhere: Vec<u64>,
+        /// Before asking, it could not be known which other tables would change.
+        #[serde(default)]
+        unchecked: bool,
     },
     Rejected,
     /// The application did not even ask, for example because there are too many.
@@ -116,6 +123,15 @@ impl State {
 }
 
 impl ProposalAnswer {
+    /// Saved, without anything else to say.
+    pub fn done(affected: Vec<Option<u64>>) -> Self {
+        Self::Done {
+            affected,
+            elsewhere: Vec::new(),
+            unchecked: false,
+        }
+    }
+
     /// The only state it can come from, and the one it leads to.
     fn arrow(&self) -> (State, State) {
         match self {

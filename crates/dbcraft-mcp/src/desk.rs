@@ -100,7 +100,7 @@ impl Sent {
 
 /// All the statements together. `None` if the engine counted none.
 fn affected_rows(status: &ProposalStatus) -> Option<u64> {
-    let ProposalStatus::Answered(ProposalAnswer::Done { affected }) = status else {
+    let ProposalStatus::Answered(ProposalAnswer::Done { affected, .. }) = status else {
         return None;
     };
     affected

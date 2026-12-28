@@ -138,6 +138,12 @@ impl WriteReport {
     }
 }
 
+/// Where the rows of `WriteReport::elsewhere` are. Nobody knows which of these it was.
+pub const ELSEWHERE_ROWS: &str =
+    "Las que no dice la sentencia cambiaron en cascada, por triggers o \
+                                  reglas, al reemplazar otras, al cambiar de partición o en tablas \
+                                  internas del motor.";
+
 /// What nobody can put back, for whoever says that a change was undone.
 pub const NEVER_UNDONE: &str = "Los números que ya dio una secuencia no vuelven atrás, ni lo que \
                                 un trigger o una función haga fuera de la transacción.";

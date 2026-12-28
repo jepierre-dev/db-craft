@@ -56,7 +56,7 @@ fn window_process() {
                 continue;
             }
             let affected = vec![Some(1)];
-            let answer = ProposalAnswer::Done { affected };
+            let answer = ProposalAnswer::done(affected);
             assert!(approver.settle(proposal.id, &answer).unwrap());
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -200,9 +200,7 @@ impl Server {
 }
 
 fn done() -> ProposalStatus {
-    ProposalStatus::Answered(ProposalAnswer::Done {
-        affected: vec![Some(1)],
-    })
+    ProposalStatus::Answered(ProposalAnswer::done(vec![Some(1)]))
 }
 
 #[test]
