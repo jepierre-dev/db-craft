@@ -1,5 +1,5 @@
 //! With the real engines. Only PostgreSQL's requests to cancel travel on their own, and it needs
-//! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-ui -- --ignored saving_edits`
+//! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-ui -- --ignored postgres_saving`
 use std::time::Duration;
 
 use dbcraft_core::{DatabaseDriver, DatabaseSession, DbValue};
@@ -152,7 +152,7 @@ fn inserts(seconds: [f32; 3]) -> Vec<String> {
 /// It gets there when the edit it was for has ended and the next one has not started.
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
-async fn saving_edits_stops_although_the_request_finds_nothing_running() {
+async fn postgres_saving_edits_stops_although_the_request_finds_nothing_running() {
     let _turn = postgres_turn::Turn::take();
     let mut console = Console::open(slowly(Duration::from_millis(700)).await).await;
     // With the session already open, so that it is the first edit what is running.
@@ -181,7 +181,7 @@ async fn saving_edits_stops_although_the_request_finds_nothing_running() {
 /// Without anything in between, at any moment.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
-async fn saving_edits_tells_what_was_saved() {
+async fn postgres_saving_edits_tells_what_was_saved() {
     let _turn = postgres_turn::Turn::take();
     let mut console = Console::open(config()).await;
     console.run("SELECT 1").await;
