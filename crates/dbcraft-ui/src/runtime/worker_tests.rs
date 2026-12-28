@@ -132,6 +132,15 @@ impl Console {
         tokio::join!(saving, asking).0
     }
 
+    /// Without anybody who cancels it.
+    async fn save_whole(&self, edits: &[String]) -> Result<usize, DbError> {
+        let turn = self.sessions.start(self.tab_id).await;
+        let (epoch, tab_id) = (self.epoch, self.tab_id);
+        let (saved, _) = save_edits(epoch, tab_id, edits, &self.sessions, &turn).await;
+        self.sessions.finish(tab_id, &turn).await;
+        saved
+    }
+
     async fn saved(&mut self) -> usize {
         let sql = format!("SELECT count(*) FROM {}", self.table);
         let rows = self.other.execute(&sql, QueryOptions::default()).await;
@@ -396,26 +405,32 @@ async fn wait_exactly(time: Duration) {
     }
 }
 
-/// Also between two of them, when the engine has nothing to stop.
+/// Also between two of them, when the engine has nothing to stop, and just after the end.
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_the_edits_in_sqlite_tells_what_was_saved() {
     let (_folder, mut console) = Folder::new().await;
     console.run("SELECT 1").await;
     let edits = sqlite_inserts([5_000, 1, 5_000]);
-    // From the start to a while after the end, whatever this computer takes.
-    let begin = std::time::Instant::now();
-    let turn = console.sessions.start(console.tab_id).await;
-    let (epoch, tab_id) = (console.epoch, console.tab_id);
-    let (whole, _) = save_edits(epoch, tab_id, &edits, &console.sessions, &turn).await;
-    console.sessions.finish(tab_id, &turn).await;
-    let step = begin.elapsed() / 35;
-    let (mut expected, mut cancelled) = (whole.unwrap(), 0);
+    // How long a save takes, looked for all the time: other programs can make it change. A round
+    // that is cancelled was too short for it, and one that finishes was too long.
+    let mut end = Duration::from_millis(1);
+    let (mut expected, mut finished, mut cancelled) = (0, 0, 0);
     for i in 0..200 {
+        // Half of the rounds are around the end. The others go through all that comes before.
+        let is_at_the_end = i % 2 == 0;
+        let after = match is_at_the_end {
+            true => end,
+            false => end * (i * 37 % 100) / 100,
+        };
         // The timer is too coarse for what lasts a few milliseconds.
-        let after = step * (i % 50);
         let (result, tx_state) = console.save_with(&edits, wait_exactly(after)).await;
+        let is_saved = result.is_ok();
         match result {
-            Ok(count) => expected += count,
+            Ok(count) => {
+                assert_eq!(count, edits.len(), "{i}");
+                expected += count;
+                finished += 1;
+            }
             Err(err) => {
                 assert!(err.to_string().contains("ancel"), "{i}: {err}");
                 cancelled += 1;
@@ -423,10 +438,17 @@ async fn cancelling_the_edits_in_sqlite_tells_what_was_saved() {
         }
         assert_eq!(tx_state, Some(TxState::Idle), "{i}");
         assert_eq!(console.saved().await, expected, "{i}");
+        if is_at_the_end {
+            end = if is_saved { end * 4 / 5 } else { end * 5 / 4 };
+            assert!(end < Duration::from_secs(20), "no save ever finishes");
+        }
+        if !is_saved {
+            // Nothing is left over from the cancellation: the next one always finishes.
+            let saved = console.save_whole(&edits).await;
+            assert_eq!(saved.expect("nobody cancelled it"), edits.len(), "{i}");
+            expected += edits.len();
+        }
     }
     println!("{cancelled} of 200 were cancelled");
-    assert!(
-        cancelled > 0 && expected > edits.len(),
-        "{cancelled} {expected}"
-    );
+    assert!(cancelled > 0 && finished > 0, "{cancelled} {finished}");
 }
