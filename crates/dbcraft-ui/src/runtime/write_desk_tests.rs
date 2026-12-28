@@ -110,6 +110,16 @@ impl Scene {
         desk.events.recv_timeout(PROMPT).expect("nothing happened")
     }
 
+    /// On a very slow computer it may already have been busy for long enough to say so.
+    fn but_busy(&self) -> DeskEvent {
+        loop {
+            match self.event() {
+                DeskEvent::Failed(why) => assert!(why.contains("está ocupada"), "{why}"),
+                event => return event,
+            }
+        }
+    }
+
     fn received(&self) -> Box<WriteProposal> {
         match self.event() {
             DeskEvent::Received(proposal) => proposal,
@@ -552,15 +562,23 @@ fn a_busy_local_database_is_told_as_what_it_is() {
     let mut sent = scene.propose("DELETE FROM t WHERE a = 1", 1);
     let proposal = scene.received();
     let id = proposal.id();
+    scene.propose("DELETE FROM t WHERE a = 2", 1);
+    let refused = scene.received().id();
+    scene.propose("DELETE FROM t WHERE a = 3", 1);
+    let left = scene.received().id();
     let other = scene.local();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let waited = waits_for(&scene, 2);
     scene.approve(proposal);
     let why = why_not(scene.ended(id));
-    // Before writing down anything else, which would have to wait as well.
+    // Only the approval waits. The next thing that the user does is answered at once, with a lot
+    // still to write down.
+    let waited = waits_for(&scene, 1);
+    scene.reject(refused, true);
+    let gone = scene.but_busy();
     let is_late = waited.load(Ordering::SeqCst);
     other.execute_batch("ROLLBACK").unwrap();
-    assert!(!is_late, "the user waited for more than the answer");
+    assert!(matches!(gone, DeskEvent::Withdrawn { id, .. } if id == left));
+    assert!(!is_late, "it went on waiting after the approval");
     let ProposalAnswer::NotStarted { reason } = scene.answer(&mut sent) else {
         panic!("the agent has to know why");
     };
@@ -570,7 +588,8 @@ fn a_busy_local_database_is_told_as_what_it_is() {
         assert!(text.contains("volver a proponer"), "{text}");
     }
     assert_eq!(scene.values(), [1, 2, 3]);
-    scene.assert_recorded(&[AgentOutcome::Void]);
+    let [void, rejected] = [AgentOutcome::Void, AgentOutcome::Rejected];
+    scene.assert_recorded(&[void, rejected, void]);
 }
 
 /// The user knows how it ended at once, and the record in the end.
@@ -623,17 +642,10 @@ fn a_busy_local_database_does_not_delay_the_user() {
     let waited = waits_for(&scene, 1);
     scene.reject(refused_id, true);
     // The permission is gone from now on, even if it is not written yet.
-    // On a very slow computer it may already have been busy for long enough to say so.
-    let next = || loop {
-        match scene.event() {
-            DeskEvent::Failed(why) => assert!(why.contains("está ocupada"), "{why}"),
-            event => return event,
-        }
-    };
-    let gone = next();
+    let gone = scene.but_busy();
     assert!(matches!(gone, DeskEvent::Withdrawn { id, why } if id == left_id && why == CHANGED));
     scene.decide(WriteDecision::Stop(id));
-    let DeskEvent::Ended { end, .. } = next() else {
+    let DeskEvent::Ended { end, .. } = scene.but_busy() else {
         panic!("it did not end");
     };
     let is_late = waited.load(Ordering::SeqCst);
@@ -654,6 +666,41 @@ fn a_busy_local_database_does_not_delay_the_user() {
     let grant = scene.store.agent_grant(scene.config.id).unwrap();
     assert_eq!(grant.level, AgentAccess::Read);
     assert_eq!(scene.values(), [1, 2, 3]);
+}
+
+/// It is tried for as long as it takes. The user is told, and closing the window asks.
+#[test]
+fn taking_the_permission_away_does_not_give_up() {
+    let scene = Scene::new();
+    scene.propose("DELETE FROM t", 9);
+    let id = scene.received().id();
+    let desk = scene.desk.as_ref().unwrap();
+    assert!(!desk.is_taking_permission_away());
+    let other = scene.local();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    scene.reject(id, true);
+    assert!(desk.is_taking_permission_away());
+    // Only said when it has been busy for as long as it used to be tried.
+    let DeskEvent::Failed(why) = scene.event() else {
+        panic!("nobody was told");
+    };
+    assert!(why.contains("está ocupada por otro programa"), "{why}");
+    assert!(why.contains("dejen de escribir"), "{why}");
+    assert!(desk.is_taking_permission_away());
+    let level = || scene.store.agent_grant(scene.config.id).unwrap().level;
+    assert_eq!(level(), AgentAccess::Write);
+    other.execute_batch("ROLLBACK").unwrap();
+    let settled = || (!desk.is_taking_permission_away()).then_some(());
+    until("the permission to go", settled);
+    assert_eq!(level(), AgentAccess::Read);
+
+    // An answer to something that nobody remembers is not left without a word.
+    scene.reject(Uuid::new_v4(), true);
+    let DeskEvent::Failed(why) = scene.event() else {
+        panic!("nobody was told");
+    };
+    assert!(why.contains("Quítala en «Agentes de IA»"), "{why}");
+    until("nothing to ask when closing", settled);
 }
 
 #[test]

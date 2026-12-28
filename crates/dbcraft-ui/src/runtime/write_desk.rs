@@ -11,6 +11,7 @@
 //! instant at each look. Only an approval waits, because then there is nothing to stop. The user is
 //! always told before any of that.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -79,6 +80,7 @@ enum Message {
 pub struct WriteDesk {
     tx: Sender<Message>,
     events: Receiver<DeskEvent>,
+    unsaved: Arc<AtomicUsize>,
 }
 
 /// A reason can carry the name of a table, which must not look like more lines of the answer.
@@ -98,6 +100,8 @@ impl WriteDesk {
         let (event_tx, events) = channel();
         let from_runs = tx.clone();
         let tx_of_lookups = tx.clone();
+        let unsaved = Arc::new(AtomicUsize::new(0));
+        let unsaved_of_desk = Arc::clone(&unsaved);
         std::thread::Builder::new()
             .name("dbcraft-writes".to_string())
             .spawn(move || {
@@ -136,15 +140,33 @@ impl WriteDesk {
                         busy_since: None,
                         unwritten: Vec::new(),
                         lowering: Vec::new(),
+                        unsaved: unsaved_of_desk,
                     }
                     .attend(&messages),
                     Err(err) => emit(DeskEvent::Failed(err.to_string())),
                 }
             })?;
-        Ok(Self { tx, events })
+        Ok(Self {
+            tx,
+            events,
+            unsaved,
+        })
+    }
+
+    /// Whether the user has taken away a permission that is not written yet.
+    pub fn is_taking_permission_away(&self) -> bool {
+        self.unsaved.load(Ordering::SeqCst) > 0
     }
 
     pub fn decide(&self, decision: WriteDecision) {
+        // From this moment, even if the thread has not seen it.
+        if let WriteDecision::Reject {
+            withdraw_permission: true,
+            ..
+        } = decision
+        {
+            self.unsaved.fetch_add(1, Ordering::SeqCst);
+        }
         let _ = self.tx.send(Message::Decided(decision));
     }
 
@@ -242,7 +264,9 @@ struct Desk<E> {
     /// something was saved.
     unwritten: Vec<Unwritten>,
     /// Connections where the user has just taken away the permission to write.
-    lowering: Vec<(Uuid, Instant)>,
+    lowering: Vec<Uuid>,
+    /// How many times it was asked, and neither written nor told that it could not be.
+    unsaved: Arc<AtomicUsize>,
 }
 
 impl<E: Fn(DeskEvent)> Desk<E> {
@@ -291,8 +315,12 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             if since.elapsed() < PATIENCE {
                 return;
             }
+            let pending = match self.lowering.is_empty() {
+                true => "",
+                false => " Todavía no se ha guardado que los agentes dejen de escribir.",
+            };
             text = format!(
-                "{} DB Craft lo sigue intentando.",
+                "{}{pending} DB Craft lo sigue intentando.",
                 sentence(local_trouble(&err))
             );
         }
@@ -327,7 +355,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     }
 
     fn is_lowering(&self, connection: Uuid) -> bool {
-        self.lowering.iter().any(|(id, _)| *id == connection)
+        self.lowering.contains(&connection)
     }
 
     fn look_around(&mut self) -> Result<(), StorageError> {
@@ -654,22 +682,31 @@ impl<E: Fn(DeskEvent)> Desk<E> {
     }
 
     fn lower(&mut self) -> Result<(), StorageError> {
-        while let Some((connection, since)) = self.lowering.first() {
+        while let Some(connection) = self.lowering.first() {
             // Only downwards: another window may have left less than reading.
             let lowered = self
                 .store
                 .lower_agent_access(*connection, AgentAccess::Read);
             if let Err(err) = lowered {
-                if err.is_busy() && since.elapsed() < PATIENCE {
+                // Tried until it is done. Whoever closes before is told.
+                if err.is_busy() {
                     return Err(err);
                 }
-                (self.emit)(DeskEvent::Failed(format!(
-                    "No se pudo quitar la escritura a los agentes. Quítala en «Agentes de IA». {err}"
-                )));
+                self.lowering.remove(0);
+                self.not_lowered(&err.to_string());
+                continue;
             }
             self.lowering.remove(0);
+            self.unsaved.fetch_sub(1, Ordering::SeqCst);
         }
         Ok(())
+    }
+
+    /// The user has to do it in another place, and nothing else will.
+    fn not_lowered(&self, why: &str) {
+        let text = "No se pudo quitar la escritura a los agentes. Quítala en «Agentes de IA».";
+        (self.emit)(DeskEvent::Failed(format!("{text} {why}").trim_end().into()));
+        self.unsaved.fetch_sub(1, Ordering::SeqCst);
     }
 
     fn reject(&mut self, id: Uuid, withdraw_permission: bool) {
@@ -681,7 +718,12 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             }
             None => match self.over.iter().position(|(o, _)| o.received.id == id) {
                 Some(at) => self.over.remove(at).0,
-                None => return,
+                None => {
+                    if withdraw_permission {
+                        self.not_lowered("");
+                    }
+                    return;
+                }
             },
         };
         let connection = asked.target.connection_id;
@@ -698,7 +740,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         self.limits
             .reject(connection, asked.fingerprint, Instant::now());
         if withdraw_permission {
-            self.lowering.push((connection, Instant::now()));
+            self.lowering.push(connection);
         }
     }
 

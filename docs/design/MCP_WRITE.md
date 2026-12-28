@@ -203,7 +203,8 @@ approver is also the one that stops what is running:
   away the permission go to lists. Each look tries them for 50 ms, and what is left is for the next one, until
   DB Craft closes. Only then does the history go on saying that nobody knows. The user is told that the
   database is busy when it has been so for 5 s. A permission that the user took away is gone at once for the
-  proposals that wait, even if it is not written yet.
+  proposals that wait, even if it is not written yet. Writing it is tried until it is done, and closing the
+  window before that asks first: «Todavía no se ha guardado que los agentes dejen de escribir…».
 
 Only an approval waits the 5 s, to claim the proposal and to write its entry: nothing else runs then, so there
 is nothing to stop. If it does not get through, neither the user nor the agent is told to try again, because

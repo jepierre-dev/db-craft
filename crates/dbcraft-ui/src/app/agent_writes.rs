@@ -65,6 +65,17 @@ impl DbCraftApp {
         ))
     }
 
+    /// The desk goes on trying, so closing again later may not have to ask.
+    pub(super) fn permission_lost_on_exit(&self) -> Option<String> {
+        let desk = self.write_desk.as_ref()?;
+        desk.is_taking_permission_away().then(|| {
+            "Todavía no se ha guardado que los agentes dejen de escribir, porque otro programa \
+             está usando la base de datos local de DB Craft. Si cierras ahora, puede que conserven \
+             el permiso."
+                .to_string()
+        })
+    }
+
     fn write_desk_failed(&mut self, err: &str) {
         let text = format!("Problema con los cambios que proponen los agentes de IA: {err}");
         self.messages.notify(Level::Error, text);

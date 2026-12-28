@@ -8,6 +8,7 @@ use dbcraft_core::{AgentAccess, ConnectionConfig};
 use dbcraft_storage::{
     AppStore, MemorySecretStore, ProposalAnswer, ProposalContent, ProposalStatus, SentProposal,
 };
+use egui::{RawInput, ViewportCommand, ViewportEvent, ViewportId};
 use uuid::Uuid;
 
 use super::held_input_tests::{click, place};
@@ -18,7 +19,7 @@ struct World {
     window: Option<Harness>,
     store: AppStore,
     config: ConnectionConfig,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl World {
@@ -44,7 +45,7 @@ impl World {
             window: Some(window),
             store,
             config,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -114,6 +115,46 @@ fn a_change_goes_from_the_agent_to_the_database_through_the_button() {
     let affected = vec![Some(1)];
     let done = ProposalStatus::Answered(ProposalAnswer::done(affected));
     assert_eq!(answer.into_inner(), done);
+}
+
+/// Whether closing the window asks first, and why.
+fn asks_to_close(window: &mut Harness) -> Option<Vec<String>> {
+    window.app.confirmation = None;
+    let mut input = RawInput::default();
+    let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
+    viewport.events = vec![ViewportEvent::Close];
+    let output = window.frame_with(input);
+    let mut commands = output.viewport_output.values().flat_map(|v| &v.commands);
+    let is_kept = commands.any(|c| *c == ViewportCommand::CancelClose);
+    let question = window.app.confirmation.take();
+    assert_eq!(is_kept, question.is_some());
+    question.map(|question| question.reasons)
+}
+
+/// The user must not believe that a permission is gone if it could not be written.
+#[test]
+fn closing_asks_if_the_permission_is_still_there() {
+    let mut world = World::new();
+    world.propose("DELETE FROM t WHERE a = 1");
+    let other = rusqlite::Connection::open(world.dir.0.join("db.sqlite")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let window = world.window.as_mut().unwrap();
+    for label in ["Revisar", "Rechazar y quitar la escritura"] {
+        let button = place(window, label);
+        click(window, button);
+        for _ in 0..3 {
+            window.pause(1.0);
+        }
+    }
+    let reasons = asks_to_close(window).expect("it asks");
+    assert!(reasons.iter().any(|r| r.contains("conserven el permiso")));
+
+    // Staying is enough: it goes on trying.
+    other.execute_batch("ROLLBACK").unwrap();
+    window.wait_for("el permiso", |app| app.permission_lost_on_exit().is_none());
+    assert_eq!(asks_to_close(window), None);
+    let grant = world.store.agent_grant(world.config.id).unwrap();
+    assert_eq!(grant.level, AgentAccess::Read);
 }
 
 #[test]
