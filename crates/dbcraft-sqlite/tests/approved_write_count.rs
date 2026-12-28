@@ -114,6 +114,9 @@ async fn every_row_counts_whoever_changes_it() {
         INSERT INTO u VALUES (1, 1), (2, 2)";
     let no_rowid = "CREATE TABLE u (a PRIMARY KEY, b UNIQUE) WITHOUT ROWID;
         INSERT INTO u VALUES (1, 1), (2, 2)";
+    // A query in a `WITH` named like the verb must not hide the rows the real `REPLACE` takes out.
+    let named_replace = "CREATE TABLE au (k INTEGER UNIQUE, v TEXT);
+        INSERT INTO au VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e')";
     for (more, sql, own, elsewhere) in [
         // An order and its line for each of the hundred, and the note.
         ("", "DELETE FROM cliente WHERE id = 1", 1, 201),
@@ -145,6 +148,13 @@ async fn every_row_counts_whoever_changes_it() {
         (by_itself, "INSERT INTO u VALUES (1, 2)", 1, 2),
         (no_rowid, "INSERT OR REPLACE INTO u VALUES (1, 2)", 1, 2),
         (no_rowid, "UPDATE OR REPLACE u SET b = 1 WHERE a = 2", 1, 1),
+        (
+            named_replace,
+            "WITH replace(k) AS (VALUES (1), (2), (3), (4), (5)) \
+             INSERT OR REPLACE INTO au(k, v) SELECT k, 'z' FROM replace",
+            5,
+            5,
+        ),
     ] {
         let shop = Shop::new(more);
         let all = own + elsewhere;
