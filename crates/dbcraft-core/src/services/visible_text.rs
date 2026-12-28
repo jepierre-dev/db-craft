@@ -17,7 +17,8 @@ pub enum Mark {
     /// The font has no drawing for it, or the one it has means nothing outside this program.
     Undrawable,
     /// It may pass for another one: in SQL code, whatever is not an ordinary Latin letter. In the
-    /// rest, a letter drawn like a Latin one in the same word as Latin letters.
+    /// rest, a letter drawn like a Latin one in the same word as Latin letters, and a
+    /// sign drawn like an ordinary one.
     Foreign,
     /// An accent, or any other sign, written apart from the letter it goes on. Whether it is drawn
     /// depends on the font of that letter, and nobody would know that it is missing.
@@ -83,7 +84,7 @@ pub fn visible_sql(
         let is_disguised = words.is_disguised(at, c);
         match in_code {
             true => !c.is_ascii() && (!is_latin(c) || imitates_in_latin(c)),
-            false => is_disguised,
+            false => is_disguised || imitates_a_sign(c),
         }
     };
     mark(sql, true, can_draw, foreign)
@@ -95,7 +96,7 @@ pub fn visible_sql(
 pub fn visible_line(text: &str, can_draw: impl FnMut(char) -> bool) -> VisibleText<'_> {
     let mut words = Words::new(text);
     mark(text, false, can_draw, move |at, c| {
-        words.is_disguised(at, c)
+        words.is_disguised(at, c) || imitates_a_sign(c)
     })
 }
 
@@ -251,6 +252,8 @@ fn imitates_latin(c: char) -> bool {
         | 'α' | 'ε' | 'η' | 'ι' | 'κ' | 'ν' | 'ο' | 'ρ' | 'τ' | 'υ' | 'χ' | 'γ' | 'ϲ' | 'ϳ'
         | 'Α' | 'Β' | 'Ε' | 'Ζ' | 'Η' | 'Ι' | 'Κ' | 'Μ' | 'Ν' | 'Ο' | 'Ρ' | 'Τ' | 'Υ' | 'Χ' | 'Ϲ'
         | 'Ϳ'
+        // With the dots of a Latin vowel.
+        | '\u{4e6}' | '\u{4e7}' | '\u{3aa}' | '\u{3ab}' | '\u{3cb}'
         // One of phonetics, the Kelvin sign, full width, and mathematics.
         | 'ɑ' | 'ɡ' | 'ɩ' | '\u{212a}'
         | '\u{ff21}'..='\u{ff3a}'
@@ -258,11 +261,28 @@ fn imitates_latin(c: char) -> bool {
         | '\u{1d400}'..='\u{1d6a5}')
 }
 
+/// Signs that the font of the dialog draws exactly as an ordinary one: `,`, `-`, `.`, `:`, `;`, `{`,
+/// `}` and `~`. A comparison would not find the same rows. A test of the dialog looks for more.
+fn imitates_a_sign(c: char) -> bool {
+    matches!(
+        c,
+        '\u{375}'
+            | '\u{2010}'
+            | '\u{2212}'
+            | '\u{2024}'
+            | '\u{2236}'
+            | '\u{37e}'
+            | '\u{ff5b}'
+            | '\u{ff5d}'
+            | '\u{223c}'
+    )
+}
+
 /// Letters of the Latin alphabet itself that pass for another one, or for two. Where a name is
 /// expected it is better to say which one it is, though some languages do use them.
 fn imitates_in_latin(c: char) -> bool {
     matches!(c,
-        'ı' | 'ȷ' | 'ĸ' | 'ſ' | 'Ƅ' | 'ƅ' | 'Ɩ' | 'Ƨ' | 'ƨ' | 'Ƽ' | 'ƽ' | 'Ʌ'
+        'Ð' | '\u{110}' | 'ı' | 'ȷ' | 'ĸ' | 'ſ' | 'Ƅ' | 'ƅ' | 'Ɩ' | 'Ƨ' | 'ƨ' | 'Ƽ' | 'ƽ' | 'Ʌ'
         | 'Ĳ' | 'ĳ' | 'ŉ' | 'ƍ' | 'Ʒ' | 'ƶ' | 'Ƶ' | 'ƚ' | 'Ȣ' | 'ȣ'
         | '\u{1c4}'..='\u{1cc}'
         | '\u{1f1}'..='\u{1f3}')

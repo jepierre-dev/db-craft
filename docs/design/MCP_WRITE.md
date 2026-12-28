@@ -457,10 +457,13 @@ name, and the names of tables in warnings and errors are drawn like this. «Copi
   for the Vietnamese capitals.
 - In code, whatever is neither ASCII nor a Latin letter is marked too, also signs and the names between
   double quotes: a Cyrillic `а` in a table name looks like the Latin one, and `；` like `;`. So are the
-  Latin letters that pass for another one, such as `ı`, `ſ`, `Ɩ` or `ǉ`. `á`, `ñ` and the like are not marked.
+  Latin letters that pass for another one, such as `ı`, `ſ`, `Ɩ`, `ǉ`, `Ð` or `Đ`. `á`, `ñ` and the like are not marked.
 - In strings, comments, the reason and the names, other alphabets are normal. A letter of Cyrillic or
   Greek, full width or mathematics that looks like a Latin one is marked only if its word also has Latin
-  letters: `'аdmin'` is, `'Иван'` is not.
+  letters: `'аdmin'` is, `'Иван'` is not. A sign drawn exactly like an ASCII one, such as U+2010 for `-` or
+  U+037E for `;`, is always marked, because it changes what a comparison finds.
+- Limit: in strings, comments and names, other characters with the same drawing are not marked, such as the two
+  `µ`, `Γ` and the Cyrillic `Г`, `Ð` and `Đ`, or `ħ` and U+045B. `drawn_tests.rs` has the whole list, and fails if it grows.
 - Not marked, and it can go unnoticed: a word made only of look-alikes in a string; `ı` and the like in a
   string, because Turkish uses them; other alphabets (Armenian, Cherokee…) in strings; letters with dots
   or accents that are easy to miss; `l`/`1` and `O`/`0`; a space at the end of a quoted name; and the

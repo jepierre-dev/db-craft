@@ -103,9 +103,8 @@ fn only_a_return_without_its_line_break_is_marked() {
 
 #[test]
 fn what_is_not_latin_is_marked_only_in_code() {
-    // Cyrillic, Greek, a click, phonetic, full-width, mathematical, Kelvin, and signs that look
-    // like a semicolon and a minus.
-    for c in "аοǃɑａ𝐚\u{212a}\u{37e}\u{2212}".chars() {
+    // Cyrillic, Greek, a click, phonetic, full-width, mathematical, Kelvin, and a sign.
+    for c in "аοǃɑａ𝐚\u{212a}\u{2264}".chars() {
         let code = format!("⟦U+{:04X}⟧", u32::from(c));
         for (before, after) in [("p", "g"), ("\"p", "g\""), ("'x' ", " 'y'")] {
             let (text, found) = sql(&format!("{before}{c}{after}"));
@@ -130,6 +129,9 @@ fn a_word_of_two_alphabets_is_marked_wherever_it_is() {
         ("ａdmin", "⟦U+FF41⟧dmin"),
         ("𝐚dmin", "⟦U+1D41A⟧dmin"),
         ("ñо", "ñ⟦U+043E⟧"),
+        ("K\u{4e7}ln", "K⟦U+04E7⟧ln"),
+        ("M\u{3cb}nchen", "M⟦U+03CB⟧nchen"),
+        ("NA\u{3aa}F", "NA⟦U+03AA⟧F"),
     ] {
         for around in ["'?'", "'hola ? 1'", "-- ?", "/* ? */ a", "$$?$$"] {
             let (text, found) = sql(&around.replace('?', word));
@@ -152,9 +154,35 @@ fn a_word_of_two_alphabets_is_marked_wherever_it_is() {
     }
 }
 
+/// It would change which rows a comparison finds.
+#[test]
+fn a_sign_drawn_like_an_ordinary_one_is_marked_everywhere() {
+    for c in "\u{375}\u{2010}\u{2212}\u{2024}\u{2236}\u{37e}\u{ff5b}\u{ff5d}\u{223c}".chars() {
+        let code = format!("⟦U+{:04X}⟧", u32::from(c));
+        for around in [
+            "'a?b'",
+            "'? 1'",
+            "-- ?",
+            "/* ? */ a",
+            "$$?$$",
+            "a ? b",
+            "\"a?b\"",
+        ] {
+            let (text, found) = sql(&around.replace('?', &c.to_string()));
+            assert_eq!(text, around.replace('?', &code));
+            assert_eq!(found, counts(0, 0, 1), "{code}");
+        }
+        let line = format!("a {c}");
+        assert_eq!(painted(&visible_line(&line, |_| true)), format!("a {code}"));
+    }
+    for text in ["1939–1945 — «sí» “no” ‘ya’ …", "a-b; c: ~{d}, e."] {
+        assert_eq!(sql(&format!("-- {text}")).1.total(), 0, "{text}");
+    }
+}
+
 #[test]
 fn a_latin_letter_that_passes_for_another_is_marked_in_code() {
-    for c in "ıƖƅſǆ".chars() {
+    for c in "ıƖƅſǆÐ\u{110}".chars() {
         let code = format!("ped⟦U+{:04X}⟧do", u32::from(c));
         assert_eq!(sql(&format!("ped{c}do")), (code, counts(0, 0, 1)));
         // In a text it can be Turkish.

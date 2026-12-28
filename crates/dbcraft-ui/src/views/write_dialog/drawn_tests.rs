@@ -9,30 +9,14 @@ use egui::{Color32, Context};
 
 use super::text::{can_draw, font};
 
-/// Identical where a name is expected. Known, and not marked.
-const SAME_IN_CODE: [&str; 1] = ["Ð\u{110}"];
-
-/// The same inside of a string or a comment, even next to Latin letters. The ones that are only
-/// identical to a Latin letter in a word of their own alphabet are not here.
-const SAME_IN_TEXT: [&str; 31] = [
-    ",\u{375}",
-    "-\u{2010}\u{2212}",
-    ".\u{2024}",
-    ":\u{2236}",
-    ";\u{37e}",
-    "{\u{ff5b}",
-    "}\u{ff5d}",
-    "~\u{223c}",
+/// Identical inside of a string or a comment, even next to Latin letters. Known, and not marked.
+/// The ones that are only identical to a Latin letter in a word of their own alphabet are not here.
+const SAME_IN_TEXT: [&str; 18] = [
     "\u{af}\u{2c9}",
     "\u{b5}\u{3bc}",
     "\u{b7}\u{387}",
-    "Ï\u{3aa}",
     "Ð\u{110}",
-    "Ö\u{4e6}",
-    "ö\u{4e7}",
-    "ü\u{3cb}",
     "ħ\u{45b}",
-    "Ÿ\u{3ab}",
     "\u{190}\u{25b}",
     "\u{393}\u{413}",
     "\u{394}\u{2206}",
@@ -156,6 +140,6 @@ fn no_two_characters_look_the_same_without_a_mark() {
         groups.sort();
         groups
     };
-    assert_eq!(same(&in_code), SAME_IN_CODE);
+    assert_eq!(same(&in_code), Vec::<String>::new());
     assert_eq!(same(&in_text), SAME_IN_TEXT);
 }
