@@ -4,9 +4,10 @@
 use egui::{Modifiers, Shape};
 
 use super::tests::Harness;
-use super::write_dialog_tests::{is_painted, open, receive, review, try_to_approve};
+use super::write_dialog_tests::{is_painted, open, receive, review, stage, try_to_approve};
 use super::write_reading_tests::{read_all, sql_on_screen};
 use crate::state::write_review::samples::Sample;
+use crate::state::write_review::Stage;
 use crate::test_frames::run_hidden;
 use crate::views::write_dialog::{code_font, OVERHANG};
 
@@ -56,10 +57,10 @@ fn accents_do_not_hide_the_end() {
             accents(1)
         ),
         // Several rows of the same line.
-        format!("UPDATE t SET a = '{}' WHERE id = 1 OR id > 0", accents(400)),
+        format!("UPDATE t SET a = '{}' WHERE id = 1 OR id > 0", accents(90)),
         format!(
             "UPDATE t SET a = '{}' WHERE id = 1 OR id > 0",
-            format!("nin{} ", accents(3)).repeat(60)
+            format!("nin{} ", accents(3)).repeat(20)
         ),
     ] {
         assert_all_in_front(&sql);
@@ -128,6 +129,26 @@ fn overflow(sql: &str) -> f32 {
     most
 }
 
+/// Drawn, the second one was like the first, and it changes every row.
+#[test]
+fn an_accent_that_the_font_does_not_have_is_seen() {
+    let clean = "UPDATE cuentas AS c SET saldo = 0 FROM cuentas AS c WHERE c.id = 7";
+    let trick = clean.replace("AS c WHERE c.", "AS c\u{311} WHERE c\u{311}.");
+    let mut h = open(asks(&trick));
+    let output = h.frame(Vec::new(), NONE);
+    let rows = sql_on_screen(&output, h.screen).concat();
+    assert_eq!(rows.matches("c⟦U+0311⟧").count(), 2, "{rows}");
+    let warning = "Hay 2 acentos separados de su letra. Se muestran como códigos, en rojo.";
+    assert!(is_painted(&mut h, warning));
+    // It only marks: what is approved is what the agent sent.
+    read_all(&mut h);
+    let Stage::Asking(proposal) = stage(&h) else {
+        panic!("it asks");
+    };
+    assert_eq!(**proposal.sql(), *trick);
+    assert_eq!(try_to_approve(&mut h), 1);
+}
+
 #[test]
 fn accents_stay_in_their_row() {
     let pile = "\u{301}\u{327}\u{30a}".repeat(20);
@@ -135,7 +156,10 @@ fn accents_stay_in_their_row() {
     let most = overflow(&sql);
     assert!(most <= OVERHANG, "{most}");
     assert_all_in_front(&sql);
-    assert!(is_painted(&mut open(asks(&sql)), "acentos sobre otros"));
+    assert!(is_painted(
+        &mut open(asks(&sql)),
+        "acentos separados de su letra"
+    ));
 }
 
 /// Covered without losing the keyboard, there are no frames, and nobody sees anything.
@@ -158,7 +182,7 @@ fn the_time_without_frames_is_not_time_in_front() {
     assert!(is_read(&h));
 }
 
-/// The edge that keeps piled accents in their row must not cut letters that somebody writes.
+/// The edge that keeps each row in its place must not cut letters that somebody writes.
 #[test]
 fn the_letters_of_every_day_are_not_cut() {
     let ctx = egui::Context::default();
@@ -173,12 +197,8 @@ fn the_letters_of_every_day_are_not_cut() {
             .chain('\u{370}'..='\u{52f}')
             .chain('\u{1e00}'..='\u{1eff}');
         let alone = letters.map(String::from);
-        let accented = "aeiouncyAEIOUNCY".chars().flat_map(|c| {
-            let accents = "\u{300}\u{301}\u{302}\u{303}\u{308}\u{327}".chars();
-            accents.map(move |a| format!("{c}{a}"))
-        });
         let mut cut = Vec::new();
-        for text in alone.chain(accented).chain(["⟦U+202E⟧".to_string()]) {
+        for text in alone.chain(["⟦U+202E⟧".to_string()]) {
             if !ctx.fonts_mut(|f| text.chars().all(|c| f.has_glyph(&code_font(), c))) {
                 continue;
             }

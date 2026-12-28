@@ -14,13 +14,13 @@ fn counts(hidden: usize, undrawable: usize, foreign: usize) -> MarkCounts {
         hidden,
         undrawable,
         foreign,
-        piled: 0,
+        accents: 0,
     }
 }
 
 #[test]
 fn ordinary_sql_is_one_untouched_piece() {
-    let text = "SELECT \"año\", 'Ωmega €' FROM niño -- привет\r\nWHERE\tn\u{303} = 1;\n";
+    let text = "SELECT \"año\", 'Ωmega €' FROM niño -- привет\r\nWHERE\tñ = 1;\n";
     let visible = visible_sql(text, EngineKind::Postgres, |_| true);
     assert_eq!(visible.counts.total(), 0);
     let whole = VisibleSegment {
@@ -103,9 +103,8 @@ fn only_a_return_without_its_line_break_is_marked() {
 
 #[test]
 fn what_is_not_latin_is_marked_only_in_code() {
-    // Cyrillic, Greek, a click, phonetic, full-width, mathematical, Kelvin, and signs that look
-    // like a semicolon and a minus.
-    for c in "аοǃɑａ𝐚\u{212a}\u{37e}\u{2212}".chars() {
+    // Cyrillic, Greek, a click, phonetic, full-width, mathematical, Kelvin, and a sign.
+    for c in "аοǃɑａ𝐚\u{212a}\u{2264}".chars() {
         let code = format!("⟦U+{:04X}⟧", u32::from(c));
         for (before, after) in [("p", "g"), ("\"p", "g\""), ("'x' ", " 'y'")] {
             let (text, found) = sql(&format!("{before}{c}{after}"));
@@ -130,6 +129,9 @@ fn a_word_of_two_alphabets_is_marked_wherever_it_is() {
         ("ａdmin", "⟦U+FF41⟧dmin"),
         ("𝐚dmin", "⟦U+1D41A⟧dmin"),
         ("ñо", "ñ⟦U+043E⟧"),
+        ("K\u{4e7}ln", "K⟦U+04E7⟧ln"),
+        ("M\u{3cb}nchen", "M⟦U+03CB⟧nchen"),
+        ("NA\u{3aa}F", "NA⟦U+03AA⟧F"),
     ] {
         for around in ["'?'", "'hola ? 1'", "-- ?", "/* ? */ a", "$$?$$"] {
             let (text, found) = sql(&around.replace('?', word));
@@ -152,9 +154,35 @@ fn a_word_of_two_alphabets_is_marked_wherever_it_is() {
     }
 }
 
+/// It would change which rows a comparison finds.
+#[test]
+fn a_sign_drawn_like_an_ordinary_one_is_marked_everywhere() {
+    for c in "\u{375}\u{2010}\u{2212}\u{2024}\u{2236}\u{37e}\u{ff5b}\u{ff5d}\u{223c}".chars() {
+        let code = format!("⟦U+{:04X}⟧", u32::from(c));
+        for around in [
+            "'a?b'",
+            "'? 1'",
+            "-- ?",
+            "/* ? */ a",
+            "$$?$$",
+            "a ? b",
+            "\"a?b\"",
+        ] {
+            let (text, found) = sql(&around.replace('?', &c.to_string()));
+            assert_eq!(text, around.replace('?', &code));
+            assert_eq!(found, counts(0, 0, 1), "{code}");
+        }
+        let line = format!("a {c}");
+        assert_eq!(painted(&visible_line(&line, |_| true)), format!("a {code}"));
+    }
+    for text in ["1939–1945 — «sí» “no” ‘ya’ …", "a-b; c: ~{d}, e."] {
+        assert_eq!(sql(&format!("-- {text}")).1.total(), 0, "{text}");
+    }
+}
+
 #[test]
 fn a_latin_letter_that_passes_for_another_is_marked_in_code() {
-    for c in "ıƖƅſǆ".chars() {
+    for c in "ıƖƅſǆÐ\u{110}".chars() {
         let code = format!("ped⟦U+{:04X}⟧do", u32::from(c));
         assert_eq!(sql(&format!("ped{c}do")), (code, counts(0, 0, 1)));
         // In a text it can be Turkish.
@@ -163,32 +191,37 @@ fn a_latin_letter_that_passes_for_another_is_marked_in_code() {
     assert_eq!(sql("año, señal, größe, œuvre, łódź").1.total(), 0);
 }
 
+/// Alone, on a letter, on another accent, on a sign or on a letter of its alphabet.
 #[test]
-fn an_accent_needs_its_letter() {
-    assert_eq!(sql("ma\u{301}s e\u{302}s").1.total(), 0);
-    assert_eq!(sql("a =\u{301} 1").1, counts(0, 0, 1));
-    // This one crosses the letter out.
-    assert_eq!(sql("a\u{338}").1, counts(0, 0, 1));
-}
-
-/// Real languages put two on a letter, and there it is only shown apart.
-#[test]
-fn only_the_first_accent_of_a_letter_is_drawn_over_it() {
-    for (text, expected, piled) in [
-        ("e\u{302}\u{301}a", "e\u{302}⟦U+0301⟧a", 1),
-        ("x\u{301}\u{327}\u{489}y", "x\u{301}⟦U+0327⟧⟦U+0489⟧y", 2),
-        ("ش\u{64e}\u{651}", "ش\u{64e}⟦U+0651⟧", 1),
-        ("n\u{303}o\u{301}", "n\u{303}o\u{301}", 0),
-        ("\u{301}\u{301} \u{301}", "\u{301}⟦U+0301⟧ \u{301}", 1),
+fn an_accent_apart_from_its_letter_is_always_marked() {
+    for (text, expected) in [
+        ("c\u{311}.id", "c⟦U+0311⟧.id"),
+        ("ma\u{301}s", "ma⟦U+0301⟧s"),
+        ("e\u{302}\u{301}a", "e⟦U+0302⟧⟦U+0301⟧a"),
+        ("\u{301}", "⟦U+0301⟧"),
+        ("a =\u{338} 1", "a =⟦U+0338⟧ 1"),
+        ("ñ\u{489}", "ñ⟦U+0489⟧"),
     ] {
-        for around in ["'?'", "-- ?"] {
+        for around in ["?", "\"?\"", "'?'", "-- ?", "$$?$$"] {
             let (shown, found) = sql(&around.replace('?', text));
             assert_eq!(shown, around.replace('?', expected));
-            assert_eq!((found.piled, found.total()), (piled, piled), "{shown}");
+            let accents = expected.matches('⟦').count();
+            assert_eq!((found.accents, found.total()), (accents, accents));
         }
+        assert_eq!(painted(&visible_line(text, |_| true)), expected);
     }
-    let line = visible_line("e\u{302}\u{301}", |_| true);
-    assert_eq!(painted(&line), "e\u{302}⟦U+0301⟧");
+    // Of the three categories, in other alphabets. The font does not matter.
+    for c in "\u{5b8}\u{651}\u{93f}\u{94d}\u{e34}\u{20dd}\u{1d165}".chars() {
+        let text = format!("'क{c}'");
+        let found = visible_sql(&text, EngineKind::Postgres, |c| c != '\u{93f}').counts;
+        assert_eq!((found.accents, found.total()), (1, 1), "{c:?}");
+    }
+    // A letter that already has them is one character. These are other signs.
+    for text in ["á ñ ü ộ Å", "´ ^ ¨ ` ~"] {
+        assert_eq!(sql(&format!("'{text}'")).1.total(), 0, "{text}");
+    }
+    // It does not hide that the letters are of two alphabets.
+    assert_eq!(sql("'а\u{301}dmin'").0, "'⟦U+0430⟧⟦U+0301⟧dmin'");
 }
 
 #[test]

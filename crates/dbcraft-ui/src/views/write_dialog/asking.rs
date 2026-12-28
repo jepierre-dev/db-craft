@@ -5,7 +5,7 @@ use egui::{
 };
 
 use super::code::{self, Memory};
-use super::text::{countdown, font, wrapped};
+use super::text::{can_draw, countdown, font, wrapped};
 use super::{paragraph, pressed, safe_button, title, Choice, Moment};
 use crate::state::write_reading::Reading;
 use crate::state::write_review::{Stage, WriteDialog, WriteProposal};
@@ -54,7 +54,7 @@ fn question(dialog: &mut WriteDialog, ui: &mut Ui, p: &Palette, moment: Moment) 
         _ => return None,
     };
     let shown = shown.get_or_insert_with(|| {
-        Box::new(ui.fonts_mut(|f| ShownProposal::new(proposal, |c| f.has_glyph(&font(), c))))
+        Box::new(ui.fonts_mut(|f| ShownProposal::new(proposal, |c| can_draw(f, c))))
     });
 
     // Measured in the last frame. Its own height does not count, or it would never go away.

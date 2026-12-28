@@ -45,8 +45,7 @@ pub use sql_splitter::{split_statements, statement_at_offset, SqlStatement};
 pub use summary::{summarize, SelectionSummary};
 pub use table_query::{build_table_query, SortDirection, TableQuery};
 pub use visible_text::{
-    forbidden_control, is_combining, visible_line, visible_sql, Mark, MarkCounts, VisibleSegment,
-    VisibleText,
+    forbidden_control, visible_line, visible_sql, Mark, MarkCounts, VisibleSegment, VisibleText,
 };
 pub use write_review::{
     review_write, RefusalReason, ReviewedStatement, SqlRefusal, WriteFingerprint, WriteKind,

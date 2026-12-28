@@ -195,10 +195,15 @@ Se marcan en rojo, con su código, en el SQL, en el nombre de la conexión y en 
 - Lo que no se ve: caracteres de control, de dirección del texto y de ancho cero, y los espacios que no
   son el normal.
 - Lo que la fuente no puede dibujar.
+- Los acentos y otros signos escritos aparte de su letra, como hace macOS en los nombres de archivo. A veces
+  no se dibujan, y no se notaría. Se ven como códigos en todas partes. Las letras de un solo carácter, como
+  `á`, `ñ` o `ộ`, se ven normales.
 - En el código del SQL y en los nombres entre comillas dobles, todo lo que no sea una letra latina o un
-  signo corriente, y las letras latinas que pasan por otra, como `ı` o `ſ`. Las tildes y la `ñ` no.
+  signo corriente, y las letras latinas que pasan por otra, como `ı`, `ſ` o `Đ`. Las tildes y la `ñ` no.
 - En textos y comentarios, las letras de otro alfabeto que parecen latinas cuando comparten palabra con
   letras latinas, como `аdmin` con la primera en cirílico.
+- En todas partes, los signos que se dibujan igual que uno corriente, como el guion U+2010, que parece `-`, o
+  U+037E, que parece `;`. Las rayas (`–`, `—`) y las comillas tipográficas no.
 
 No se marcan una palabra escrita entera con letras parecidas de otro alfabeto dentro de un texto, `ı` y
 similares dentro de un texto, ni las parecidas de alfabetos que no sean el griego o el cirílico. Tampoco
