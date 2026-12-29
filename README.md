@@ -14,7 +14,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
 
 ## Highlights
 
-- **100% Native Rust (`eframe`/`egui` + `tokio`)**: zero JVM, zero Electron, reactive repainting, and virtualized data grids. Version 0.4.0, measured on a Windows laptop, starts in 182 ms, takes 66 MB of private memory and uses 0.0% CPU when idle (medians): see [how it is measured](./docs/PERFORMANCE.md).
+- **100% Native Rust (`eframe`/`egui` + `tokio`)**: zero JVM, zero Electron, reactive repainting, and virtualized data grids. The published `dbcraft.exe` of version 0.4.0 is 26.1 MB. A build of that version, measured on a Windows laptop, starts in 182 ms, takes 66 MB of private memory and uses 0.0% CPU when idle (medians): see [how it is measured](./docs/PERFORMANCE.md).
 - **Multi-Engine Architecture**: Clean/Hexagonal workspace where `dbcraft-ui` is completely decoupled from engine drivers via `DatabaseDriver`, `DatabaseSession`, and `EngineCapabilities`.
 - **PostgreSQL + SQLite out of the box**:
   - **PostgreSQL (`tokio-postgres` + `rustls`)**: connections to other computers encrypted and verified by default, type mapping by OID, lossless `NUMERIC`, native `CancelToken`, `pg_catalog` lazy introspection, and column metadata even on 0-row queries.
