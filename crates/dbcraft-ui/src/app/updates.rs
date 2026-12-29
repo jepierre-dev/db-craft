@@ -85,6 +85,11 @@ impl Updates {
             restart: false,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn notice_read_for(&self) -> Duration {
+        self.notice.read_for
+    }
 }
 
 pub(super) fn is_automatic(setting: Option<&str>) -> bool {

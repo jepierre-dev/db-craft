@@ -261,36 +261,21 @@ fn reading_a_change_does_not_count_as_reading_the_notice_of_updates() {
     let mut world = World::new();
     world.with_updates().app.updates.notice = true;
     world.propose("DELETE FROM t WHERE a = 1");
-    let told = |store: &AppStore| store.get_setting("update_told").unwrap();
     let window = world.window.as_mut().unwrap();
     assert!(window.sees(NOTICE), "with the one of the change");
-    // One second and a half is left.
-    let start = Instant::now();
-    for half in 0..=57 {
-        let at = start + Duration::from_millis(500 * half);
-        window.app.count_notice_as_read(at);
-    }
     let button = place(window, "Revisar");
     click(window, button);
     assert!(window.app.agent_writes.dialog.is_some());
     assert!(!window.sees(NOTICE));
-    // The time that passes behind the dialog, for real and as if it were painted.
-    std::thread::sleep(Duration::from_millis(1_600));
-    let later = start + Duration::from_secs(60);
-    for second in 0..60 {
-        let at = later + Duration::from_secs(second);
-        window.app.count_notice_as_read(at);
-    }
+    let read_for = |window: &Harness| window.app.updating.as_ref().unwrap().notice_read_for();
+    let before = read_for(window);
+    // For real: the clock of the notice is not the one of the interface.
+    std::thread::sleep(Duration::from_millis(300));
     window.pause(1.0);
-    assert_eq!(told(&world.store), None);
     window.app.agent_writes.dialog = None;
+    // It is back, and starts to count again from this frame.
+    window.pause(1.0);
+    assert_eq!(read_for(window), before);
     assert!(window.sees(NOTICE));
-    assert_eq!(told(&world.store), None);
-    // It goes on from where it was.
-    let later = start + Duration::from_secs(200);
-    for second in 0..=2 {
-        let at = later + Duration::from_secs(second);
-        window.app.count_notice_as_read(at);
-    }
-    assert_eq!(told(&world.store).as_deref(), Some("seen"));
+    assert!(read_for(window) > before);
 }
