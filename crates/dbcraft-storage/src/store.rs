@@ -10,6 +10,7 @@ mod tunnel_target;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use dbcraft_core::services::MigrationGuard;
@@ -23,10 +24,12 @@ use crate::consoles::{ConsoleSource, CONSOLES_SCHEMA};
 use crate::error::StorageError;
 use crate::host_keys::{SshHostKeys, HOST_KEYS_SCHEMA};
 use crate::models::QueryHistoryEntry;
+use crate::proposals::PROPOSALS_SCHEMA;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 use crate::ssh;
 
 pub use diagram_positions::DiagramPosition;
+pub(crate) use lock::ApproverLock;
 pub use saving::{ConnectionVersion, Saved, SavedAt};
 pub use source::StoreSource;
 
@@ -89,6 +92,12 @@ impl AppStore {
     /// Another connection to a database that the application already has open.
     pub fn open_as_guest(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, StorageError> {
         Self::open_as(path, secrets, Role::Guest)
+    }
+
+    /// How long to wait for another program that is writing, instead of the 5 s of SQLite. It is the
+    /// sum of the sleeps that it asks for, so on a slow computer it takes longer.
+    pub fn set_patience(&self, patience: Duration) -> Result<(), StorageError> {
+        Ok(self.conn.busy_timeout(patience)?)
     }
 
     fn open_as(
@@ -206,6 +215,7 @@ impl AppStore {
         tunnel_target::init(&self.conn)?;
         saving::init(&self.conn)?;
         self.init_agent_tables()?;
+        self.conn.execute_batch(PROPOSALS_SCHEMA)?;
         if role == Role::App {
             diagram_positions::create_table(&self.conn)?;
         }

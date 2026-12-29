@@ -374,23 +374,28 @@ impl ConsoleStore {
         let Some(cipher) = &self.cipher else {
             return Ok(());
         };
-        let tx = self.conn.unchecked_transaction()?;
-        let plain = tx
-            .prepare("SELECT id, payload FROM consoles WHERE format = ?1")?
-            .query_map(params![PLAIN_FORMAT], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<(String, Vec<u8>)>, _>>()?;
         let mut consoles = 0;
-        for (id, bytes) in plain {
-            let Ok(row) = Uuid::parse_str(&id) else {
-                continue;
-            };
-            // The revision stays: the text is the same one that other windows know.
-            consoles += tx.execute(
-                "UPDATE consoles SET format = ?1, payload = ?2 WHERE id = ?3",
-                params![ENCRYPTED_FORMAT, cipher.seal(row, &bytes)?, id],
-            )?;
+        // Without plain rows nobody has to stop writing.
+        if self.count(PLAIN_FORMAT)? > 0 {
+            // It takes the write lock first: SQLite does not wait for others in a transaction that
+            // has already read.
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            let plain = tx
+                .prepare("SELECT id, payload FROM consoles WHERE format = ?1")?
+                .query_map(params![PLAIN_FORMAT], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<(String, Vec<u8>)>, _>>()?;
+            for (id, bytes) in plain {
+                let Ok(row) = Uuid::parse_str(&id) else {
+                    continue;
+                };
+                // The revision stays: the text is the same one that other windows know.
+                consoles += tx.execute(
+                    "UPDATE consoles SET format = ?1, payload = ?2 WHERE id = ?3",
+                    params![ENCRYPTED_FORMAT, cipher.seal(row, &bytes)?, id],
+                )?;
+            }
+            tx.commit()?;
         }
-        tx.commit()?;
         if consoles > 0 {
             notices.push(ConsoleNotice::NowEncrypted { consoles });
         }

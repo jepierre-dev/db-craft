@@ -1,3 +1,8 @@
+#[cfg(test)]
+mod agent_process_tests;
+mod agent_writes;
+#[cfg(test)]
+mod agent_writes_tests;
 mod agents;
 #[cfg(test)]
 mod agents_tests;
@@ -22,6 +27,8 @@ mod diagrams;
 mod discard;
 pub(crate) mod editing;
 #[cfg(test)]
+mod editor_cursor_tests;
+#[cfg(test)]
 mod endless_read_tests;
 mod events;
 mod files;
@@ -29,11 +36,13 @@ mod held_input;
 #[cfg(test)]
 mod held_input_tests;
 #[cfg(test)]
+mod hidden_window_tests;
+#[cfg(test)]
 mod parameter_keys_tests;
 mod parameters;
 #[cfg(test)]
 #[path = "../../dbcraft-postgres/tests/turn/mod.rs"]
-mod postgres_turn;
+pub(crate) mod postgres_turn;
 mod protection;
 mod queries;
 pub(crate) mod results;
@@ -60,6 +69,14 @@ mod vault_changes_tests;
 #[cfg(test)]
 mod vault_flow_tests;
 mod window;
+#[cfg(test)]
+mod write_accents_tests;
+#[cfg(test)]
+mod write_cut_tests;
+#[cfg(test)]
+mod write_dialog_tests;
+#[cfg(test)]
+mod write_reading_tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -79,12 +96,13 @@ use crate::app::vault_changes::VaultChange;
 use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
 use crate::runtime::vault::Vault;
 use crate::runtime::vault_chain::Chain;
+use crate::runtime::write_desk::WriteDesk;
 use crate::runtime::{BackendWorker, Epoch};
 use crate::state::agents::AgentsState;
 use crate::state::{
-    BottomTab, CompletionState, Confirmation, Connecting, ConnectionForm, DiagramState,
-    DiscardPrompt, FindBar, Level, MessageLog, ParameterEntry, ParameterPrompt, QueryTab,
-    SchemaWatch, SshAttempt, SshPrompt, DEFAULT_SQL,
+    AgentWrites, BottomTab, CompletionState, Confirmation, Connecting, ConnectionForm,
+    DiagramState, DiscardPrompt, FindBar, Level, MessageLog, ParameterEntry, ParameterPrompt,
+    QueryTab, SchemaWatch, SshAttempt, SshPrompt, DEFAULT_SQL,
 };
 use crate::theme::{self, Palette, ThemeMode};
 use crate::views;
@@ -160,6 +178,10 @@ pub struct DbCraftApp {
 
     // AI agents: the panel, the thread that reads and writes for it, and where applications are
     pub(crate) agents: AgentsState,
+    /// Changes that agents propose, waiting for the user.
+    pub(crate) agent_writes: AgentWrites,
+    /// Receives them and runs the approved ones. The dialog only decides.
+    write_desk: Option<WriteDesk>,
     agents_worker: Option<AgentsWorker>,
     find_agent_apps: FindApps,
 
@@ -321,6 +343,8 @@ impl DbCraftApp {
             structure_error: None,
             diagram: None,
             agents: AgentsState::default(),
+            agent_writes: AgentWrites::default(),
+            write_desk: None,
             agents_worker: None,
             // Nothing by default, so that no test can reach the real applications.
             find_agent_apps: Arc::new(|| AgentApps {
@@ -390,6 +414,7 @@ impl DbCraftApp {
         self.confirmation.is_some()
             || self.ssh_prompt.is_some()
             || self.agents.detail.is_some()
+            || self.agent_writes.dialog.is_some()
             || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
@@ -425,28 +450,46 @@ impl DbCraftApp {
 
 impl eframe::App for DbCraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        self.filter_held_input(ctx, input);
+        // While hidden nobody uses it: it is kept, and comes back whole once there is a frame.
+        // Seen twice, a new press would pass for one that is held.
+        if input.viewport().visible().unwrap_or(true) {
+            self.filter_held_input(ctx, input);
+        }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    /// Shows for an instant where nothing is drawn yet.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
+    /// What does not depend on being seen. It is also called while the window is minimized or
+    /// covered, when `ui` is not.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events(ctx);
         self.process_console_events();
         self.process_agent_events();
+        self.process_write_events();
+        self.call_for_attention(ctx);
         self.close_when_saved();
         self.guard_window_close(ctx);
+        self.autosave_consoles();
+    }
+
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &root.ctx().clone();
         window::handle_resize_borders(ctx);
         views::diagram::handle_shortcuts(self, ctx);
         self.handle_shortcuts(ctx);
 
-        views::toolbar::render_top_bar(self, ctx);
-        views::status_bar::render_status_bar(self, ctx);
-        views::tool_stripe::render_tool_stripe(self, ctx);
+        views::toolbar::render_top_bar(self, root);
+        views::status_bar::render_status_bar(self, root);
+        views::tool_stripe::render_tool_stripe(self, root);
         if self.agents.open {
-            views::agents::render_agents_panel(self, ctx);
+            views::agents::render_agents_panel(self, root);
         } else if self.explorer_open {
-            views::explorer::render_explorer_panel(self, ctx);
+            views::explorer::render_explorer_panel(self, root);
         }
-        views::workspace::render_workspace_panel(self, ctx);
+        views::workspace::render_workspace_panel(self, root);
         self.run_completion(ctx);
         // A question hides whatever dialog was open, which would also hear its keys.
         if self.confirmation.is_none() && self.ssh_prompt.is_none() {
@@ -460,13 +503,22 @@ impl eframe::App for DbCraftApp {
         if self.confirmation.is_none() {
             views::ssh_dialog::render_ssh_dialog(self, ctx);
         }
+        if self.confirmation.is_none() && self.ssh_prompt.is_none() {
+            views::write_dialog::render_write_dialog(self, ctx);
+        }
+        self.send_write_decisions();
         views::agents::render_call_dialog(self, ctx);
         views::confirm_dialog::render_confirm_dialog(self, ctx);
-        views::toasts::render_toasts(self, ctx);
+        let notice = views::write_notice::render_write_notice(self, ctx);
+        views::toasts::render_toasts(self, ctx, notice);
+        // What was written in this frame. There may not be another one.
         self.autosave_consoles();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(desk) = self.write_desk.take() {
+            desk.finish();
+        }
         if let Some(worker) = self.agents_worker.take() {
             worker.finish();
         }

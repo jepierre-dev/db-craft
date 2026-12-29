@@ -9,7 +9,7 @@ use crate::app::DbCraftApp;
 use crate::state::completion::Typed;
 use crate::state::text_edit::{byte_offset, char_range, line_and_column};
 use crate::state::{CompletedField, RunScope};
-use crate::theme::{self, sql_highlight, Palette};
+use crate::theme::{self, exact_text, sql_highlight, Palette};
 use crate::views::completion_field::{self, Written};
 use crate::views::editor_input::{self, EditorAction};
 use crate::views::find_bar;
@@ -66,19 +66,25 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                         let gutter_size = Vec2::new(digits * 8.6 + 16.0, inner_height - 4.0);
                         let (gutter, _) = ui.allocate_exact_size(gutter_size, Sense::hover());
 
-                        let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
-                            let font = font_id.clone();
-                            let job = if large {
-                                LayoutJob::simple(text.to_owned(), font, p.text_primary, wrap_width)
-                            } else {
-                                sql_highlight::highlight_sql(text, font, p, wrap_width)
+                        let mut layouter =
+                            |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+                                let font = font_id.clone();
+                                let job = if large {
+                                    LayoutJob::simple(
+                                        text.as_str().to_owned(),
+                                        font,
+                                        p.text_primary,
+                                        wrap_width,
+                                    )
+                                } else {
+                                    sql_highlight::highlight_sql(text.as_str(), font, p, wrap_width)
+                                };
+                                exact_text::layout(ui, job)
                             };
-                            ui.fonts(|f| f.layout_job(job))
-                        };
                         let width = ui.available_width();
                         let output = TextEdit::multiline(&mut tab.sql)
                             .id(editor_id)
-                            .frame(false)
+                            .frame(theme::bare_text())
                             .font(font_id.clone())
                             .lock_focus(true)
                             .desired_width(width)
@@ -95,10 +101,11 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                         }
                         if let Some(range) = output.cursor_range {
                             let [from, to] = range.sorted_cursors();
-                            tab.selection = byte_offset(&tab.sql, from.ccursor.index)
-                                ..byte_offset(&tab.sql, to.ccursor.index);
-                            tab.cursor = byte_offset(&tab.sql, range.primary.ccursor.index);
+                            tab.selection = byte_offset(&tab.sql, from.index.0)
+                                ..byte_offset(&tab.sql, to.index.0);
+                            tab.cursor = byte_offset(&tab.sql, range.primary.index.0);
                         }
+                        tab.cursor_is_sure = exact_text::is_exact(&output.galley);
                         (tab.cursor_line, tab.cursor_col) = line_and_column(&tab.sql, tab.cursor);
 
                         if completes {
@@ -121,7 +128,7 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
 
                         if reveal_cursor {
                             let cursor = CCursor::new(char_range(&tab.sql, 0..tab.cursor).end);
-                            let rect = output.galley.pos_from_ccursor(cursor);
+                            let rect = output.galley.pos_from_cursor(cursor);
                             ui.scroll_to_rect(
                                 rect.translate(output.galley_pos.to_vec2()).expand(4.0),
                                 None,
@@ -145,7 +152,7 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                             &output.galley,
                             output.galley_pos,
                             tab.cursor_line,
-                            (!large)
+                            (!large && tab.cursor_is_sure)
                                 .then(|| tab.current_statement(engine))
                                 .flatten()
                                 .filter(|r| r.len() < tab.sql.trim().len())
@@ -156,15 +163,15 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                             ui.add_enabled_ui(can_run, |ui| {
                                 if ui.button("Ejecutar sentencia (Ctrl+Enter)").clicked() {
                                     action = Some(EditorAction::Run(RunScope::Current));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button("Ejecutar todo (Ctrl+Shift+Enter)").clicked() {
                                     action = Some(EditorAction::Run(RunScope::All));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button("Ver plan (EXPLAIN)").clicked() {
                                     action = Some(EditorAction::Explain);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                             ui.separator();
@@ -175,17 +182,17 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                             ] {
                                 if ui.button(label).clicked() {
                                     action = Some(EditorAction::Edit(command));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                             if ui.button("Buscar (Ctrl+F)").clicked() {
                                 action = Some(EditorAction::Find { replace: false });
-                                ui.close_menu();
+                                ui.close();
                             }
                             ui.separator();
                             if ui.button("Copiar todo el SQL").clicked() {
                                 ui.ctx().copy_text(tab.sql.clone());
-                                ui.close_menu();
+                                ui.close();
                             }
                         });
                     });
@@ -257,12 +264,12 @@ fn paint_gutter(
     let mut starts_line = true;
     let clip = ui.clip_rect();
     for row in &galley.rows {
-        let top = galley_pos.y + row.rect.top();
+        let top = galley_pos.y + row.rect().top();
         if top > clip.bottom() {
             break;
         }
         // Only what is on screen is painted: a long script has thousands of numbers.
-        let visible = galley_pos.y + row.rect.bottom() >= clip.top();
+        let visible = galley_pos.y + row.rect().bottom() >= clip.top();
         if starts_line && visible {
             let color = if line == cursor_line {
                 p.text_primary
@@ -284,8 +291,8 @@ fn paint_gutter(
     let x = gutter.right() - 3.0;
     let y_range = match statement {
         Some(range) => {
-            let first = galley.pos_from_ccursor(CCursor::new(range.start));
-            let last = galley.pos_from_ccursor(CCursor::new(range.end));
+            let first = galley.pos_from_cursor(CCursor::new(range.start));
+            let last = galley.pos_from_cursor(CCursor::new(range.end));
             Some((first.top(), last.bottom()))
         }
         None => None,

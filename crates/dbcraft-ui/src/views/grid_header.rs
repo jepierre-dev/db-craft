@@ -61,11 +61,11 @@ pub fn render(
             response.context_menu(|ui| {
                 if ui.button("Cambiar el orden").clicked() {
                     requests.sort = Some((col, false));
-                    ui.close_menu();
+                    ui.close();
                 }
                 if ui.button("Añadir al orden actual").clicked() {
                     requests.sort = Some((col, true));
-                    ui.close_menu();
+                    ui.close();
                 }
             });
         } else if response.clicked() {

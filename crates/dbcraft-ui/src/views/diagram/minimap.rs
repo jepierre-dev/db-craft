@@ -36,7 +36,7 @@ pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, canvas: Rect
     let frame = Rect::from_min_size(canvas.max - SIZE - Vec2::splat(MARGIN), SIZE);
     let response = ui.interact(
         frame,
-        ui.id().with("diagram_minimap"),
+        ui.scope_id().with("diagram_minimap"),
         Sense::click_and_drag(),
     );
     let room = frame.shrink(INSET);

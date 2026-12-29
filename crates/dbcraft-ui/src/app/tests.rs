@@ -18,14 +18,16 @@ use super::DbCraftApp;
 use crate::app::editing::editor_id;
 use crate::state::large_text::LARGE_TEXT_BYTES;
 use crate::state::text_edit::Edited;
+use crate::state::write_reading::LONGEST_FRAME;
 use crate::state::{ParameterKind, RunScope};
+use crate::test_frames::{draw_app, with_modifiers};
 use crate::theme::sql_highlight::highlight_sql;
 
 pub(super) struct Harness {
     pub ctx: egui::Context,
     pub app: DbCraftApp,
     pub screen: Vec2,
-    time: f64,
+    pub time: f64,
 }
 
 impl Harness {
@@ -56,8 +58,7 @@ impl Harness {
 
     pub fn frame(&mut self, events: Vec<Event>, modifiers: Modifiers) -> egui::FullOutput {
         self.frame_with(egui::RawInput {
-            modifiers,
-            events,
+            events: with_modifiers(modifiers, events),
             ..egui::RawInput::default()
         })
     }
@@ -72,15 +73,13 @@ impl Harness {
             focused: true,
             ..input
         };
-        let mut frame = eframe::Frame::_new_kittest();
-        let app = &mut self.app;
-        app.raw_input_hook(&self.ctx, &mut input);
-        self.ctx.run(input, |ctx| app.update(ctx, &mut frame))
+        self.app.raw_input_hook(&self.ctx, &mut input);
+        draw_app(&self.ctx, &mut self.app, input)
     }
 
     /// Whether the dialog with that name was drawn in the last frame.
     pub fn is_visible(&self, dialog: &str) -> bool {
-        let id = egui::Id::new(dialog);
+        let id = egui::Id::unique(dialog);
         let layers = self.ctx.memory(|m| m.areas().visible_layer_ids());
         layers.iter().any(|layer| layer.id == id)
     }
@@ -108,7 +107,15 @@ impl Harness {
 
     /// Lets time pass, for what depends on the clock of the interface.
     pub fn pause(&mut self, seconds: f64) {
-        self.time += seconds;
+        // What is read only counts the time of its frames.
+        let mut left = seconds;
+        while left > LONGEST_FRAME && self.app.agent_writes.dialog.is_some() {
+            // The frame adds its own.
+            self.time += LONGEST_FRAME - 1.0 / 60.0;
+            left -= LONGEST_FRAME;
+            self.frame(Vec::new(), Modifiers::NONE);
+        }
+        self.time += left;
         self.frame(Vec::new(), Modifiers::NONE);
     }
 

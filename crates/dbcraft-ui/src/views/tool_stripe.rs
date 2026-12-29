@@ -5,17 +5,18 @@ use crate::state::BottomTab;
 use crate::theme::{self, icons, Icon, Palette, ThemeMode};
 
 /// JetBrains New UI leftmost 38px Tool Window rail.
-pub fn render_tool_stripe(app: &mut DbCraftApp, ctx: &egui::Context) {
+pub fn render_tool_stripe(app: &mut DbCraftApp, root: &mut egui::Ui) {
     let p = app.palette();
     let frame = egui::Frame::new()
         .fill(p.bg_panel)
         .inner_margin(Margin::symmetric(4, 8));
 
-    egui::SidePanel::left("tool_window_stripe")
+    egui::Panel::left("tool_window_stripe")
         .resizable(false)
-        .exact_width(38.0)
+        .exact_size(38.0)
+        .show_separator_line(false)
         .frame(frame)
-        .show(ctx, |ui| {
+        .show(root, |ui| {
             // Paint crisp 1px right divider
             let panel_rect = ui.max_rect();
             ui.painter().line_segment(
@@ -85,7 +86,7 @@ pub fn render_tool_stripe(app: &mut DbCraftApp, ctx: &egui::Context) {
                 };
                 let color = p.text_secondary;
                 if theme::icon_switch(ui, &p, "tema", (icon, color), tip).clicked() {
-                    app.toggle_theme(ctx);
+                    app.toggle_theme(ui.ctx());
                 }
             });
         });

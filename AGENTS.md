@@ -53,7 +53,7 @@ crates/
 - `dbcraft-schema-diagram` une `dbcraft-core`, `dbcraft-design` y `dbcraft-diagram`. Es la única conversión de esquema a diagrama: la usan la interfaz y el servidor MCP.
 - Los adaptadores (`dbcraft-sqlite`, `dbcraft-postgres`, `dbcraft-ssh`, `dbcraft-storage`) solo dependen de `dbcraft-core`.
 - `dbcraft-ui` solo registra drivers concretos y el proveedor de túneles en el *composition root* (`src/main.rs`). El resto de `dbcraft-ui` (`app.rs`, `state/`, `runtime/`, `views/`) **solo importa `dbcraft-core`, `dbcraft-complete`, `dbcraft-schema`, `dbcraft-design`, `dbcraft-diagram`, `dbcraft-schema-diagram`, `dbcraft-storage` y el módulo `dbcraft_mcp::clients`**, jamás lógica específica de Postgres o SQLite.
-- `dbcraft-mcp` es otro proceso y registra sus propios drivers. Nunca escribe en las bases del usuario ni aplica migraciones: `tests/no_way_to_write.rs` lo comprueba. Abre los datos locales con `AppStore::open_default_as_guest`: protegerlos y compactarlos es cosa de la aplicación. Por SSH solo llega a servidores en los que el usuario ya confía: nunca acepta una huella ni pide una frase.
+- `dbcraft-mcp` es otro proceso y registra sus propios drivers. Nunca escribe en las bases del usuario ni aplica migraciones: `tests/no_way_to_write.rs` lo comprueba. Solo entrega propuestas selladas. Las ejecuta la aplicación, y **una aprobación solo existe en su memoria**: nunca se lee del disco ni de un mensaje, y ninguna herramienta aprueba. Ver [docs/design/MCP_WRITE.md](docs/design/MCP_WRITE.md). Abre los datos locales con `AppStore::open_default_as_guest`: protegerlos y compactarlos es cosa de la aplicación. Por SSH solo llega a servidores en los que el usuario ya confía: nunca acepta una huella ni pide una frase.
 
 ## 3. Convención de Organización de Archivos por Crate
 
@@ -75,6 +75,7 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 - `introspection.rs` — Consultas *lazy* de metadatos (`list_children`, `table_details`).
 - `schema_reader.rs` — Lectura del esquema completo (`read_schema`).
 - `migrator.rs` — Ejecución de un plan de migración ya autorizado (`apply_migration`).
+- `approved_write.rs` — Ejecución de un cambio que el usuario ha aprobado: una transacción propia, todo o nada.
 - `type_mapper.rs` — Mapeo exacto de tipos nativos del motor a `DbValue` (cuando aplica, ej. Postgres OIDs).
 - `lib.rs` — Punto de entrada y re-exportación del driver.
 
@@ -84,6 +85,7 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 - `ssh.rs`, `host_keys.rs` — Ajustes y secretos de los túneles, y servidores SSH aceptados.
 - `secrets.rs` — Puerto `SecretStore`, adaptador `KeyringSecretStore` y `MemorySecretStore` para tests.
 - `consoles.rs`, `consoles/`, `console_cipher.rs` — Consolas guardadas y su cifrado.
+- `proposals/` — Cambios que propone un agente: sellado, estados y qué ventana los atiende.
 - `spill.rs` — Archivos temporales para las filas que no caben en memoria.
 - `models.rs` — Modelos persistidos (`QueryHistoryEntry`, etc.).
 - `error.rs` — `StorageError`.
@@ -93,6 +95,7 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 - `app.rs` — Coordinador delgado (`eframe::App`) que procesa eventos y delega el render a `views/`.
 - `app/` — Acciones del coordinador por tema (`completion.rs`, `connections.rs`, `consoles.rs`, `diagrams.rs`, `events.rs`, `files.rs`, `parameters.rs`, `queries.rs`, `results.rs`, `ssh.rs`, `tabs.rs`, `shortcuts.rs`, `window.rs`).
 - `state/` — Estado puro de UI (`tab.rs`, `connection_form.rs`, `completion.rs`, `schema_watch.rs`, etc.).
+- `runtime/write_desk.rs`, `write_run.rs`, `write_limits.rs` — Recibir, comprobar y ejecutar los cambios de un agente, en un hilo propio.
 - `runtime/` — Puente asíncrono (`commands.rs`, `completion.rs`, `consoles.rs`, `events.rs`, `host_keys.rs`, `results.rs`, `sessions.rs`, `sql_files.rs`, `worker.rs`).
 - `views/` — Componentes visuales enfocados (`toolbar.rs`, `explorer/`, `workspace.rs`, `console_toolbar.rs`, `sql_editor.rs`, `results.rs`, `results_grid.rs`, `cell_inspector.rs`, `history.rs`, `messages.rs`, `ssh_dialog.rs`, `connection_modal/`, etc.).
 
@@ -100,5 +103,6 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 
 - **Cero warnings**: todo cambio debe compilar limpio con `cargo test --workspace` sin warnings de compilador ni dependencias sin usar.
 - **Tests obligatorios en `core`, `storage` y `sqlite`**: toda nueva funcionalidad pura (splitters, exportadores, repositorios, drivers locales) debe incluir tests unitarios o de integración en memoria (`:memory:` / `MemorySecretStore`) sin tocar archivos ni credenciales reales del usuario.
+- **Cambios de un agente**: `app/agent_process_tests.rs` los prueba de extremo a extremo con dos procesos, y `app/ssh_tests/writes.rs` a través de un túnel (necesita `DBCRAFT_TEST_PG_URL`).
 - **Idioma**: código, identificadores y comentarios técnicos en inglés; textos visibles al usuario en la UI y mensajes de error orientados al usuario en español (hasta introducir i18n).
 - **Toolchain en Windows**: el proyecto se compila con `x86_64-pc-windows-gnu` + MinGW-w64 (MSVCRT), evitando dependencias que exijan Visual Studio Build Tools.

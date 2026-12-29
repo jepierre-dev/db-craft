@@ -111,6 +111,7 @@ fn rows_reply(result: GuardedRows, max_bytes: usize) -> Result<Reply, CallError>
         data: Some(data),
         rows: Some(count as u64),
         truncated: is_cut,
+        ..Reply::default()
     })
 }
 
@@ -144,6 +145,7 @@ fn plan_reply(result: GuardedRows, max_bytes: usize) -> Reply {
         data: Some(json!({ "plan": steps })),
         rows: None,
         truncated,
+        ..Reply::default()
     }
 }
 

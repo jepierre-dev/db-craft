@@ -129,7 +129,7 @@ fn null_box(
     let check = ui.add_enabled_ui(!by_key, |ui| theme::checkbox(ui, p, &mut nullable, ""));
     let check = check.inner;
     check.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, !by_key, nullable, &label)
+        egui::WidgetInfo::selected(egui::Role::CheckBox, !by_key, nullable, &label)
     });
     if check.changed() {
         changes.edits.push(Edit::SetNullable {
@@ -229,7 +229,7 @@ fn details(
                         column: column.id.clone(),
                         native,
                     });
-                    ui.close_menu();
+                    ui.close();
                 }
             }
         });

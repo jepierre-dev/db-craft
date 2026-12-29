@@ -20,11 +20,11 @@ pub enum EditorCommand {
 }
 
 pub fn editor_id(tab: Uuid) -> egui::Id {
-    egui::Id::new(("sql_editor", tab))
+    egui::Id::unique(("sql_editor", tab))
 }
 
 pub fn filter_id(tab: Uuid) -> egui::Id {
-    egui::Id::new(("result_filter", tab))
+    egui::Id::unique(("result_filter", tab))
 }
 
 /// Applies an edit made by us, so that a single Ctrl+Z reverts exactly that.
@@ -178,6 +178,7 @@ fn same_place(sql: &str, range: &Range<usize>, cursor: usize, formatted: &str) -
 mod tests {
     use super::*;
     use crate::state::text_edit::byte_offset;
+    use crate::test_frames::{draw, with_modifiers};
     use egui::{Event, Key, Modifiers};
 
     /// Draws one frame of a focused text box over the tab, as the real editor does.
@@ -191,17 +192,16 @@ mod tests {
             modifiers,
         });
         let input = egui::RawInput {
-            events: events.into_iter().collect(),
-            modifiers,
+            events: with_modifiers(modifiers, events.into_iter().collect()),
             ..egui::RawInput::default()
         };
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        draw(ctx, input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let id = editor_id(tab.id);
                 ui.memory_mut(|m| m.request_focus(id));
                 let output = egui::TextEdit::multiline(&mut tab.sql).id(id).show(ui);
                 if let Some(range) = output.cursor_range {
-                    let at = byte_offset(&tab.sql, range.primary.ccursor.index);
+                    let at = byte_offset(&tab.sql, range.primary.index.0);
                     tab.selection = at..at;
                 }
             });

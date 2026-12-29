@@ -23,11 +23,9 @@ pub fn resize(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) 
     let width = width(diagram, rect);
     let border = rect.right() - width;
     let handle = Rect::from_x_y_ranges(border..=border + 7.0, rect.y_range());
-    let id = ui.id().with("design_panel_border");
+    let id = ui.scope_id().with("design_panel_border");
     let response = ui.interact(handle, id, Sense::click_and_drag());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Ancho del panel")
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Ancho del panel"));
 
     let mut wanted = width;
     if let (true, Some(pointer)) = (response.dragged(), response.interact_pointer_pos()) {

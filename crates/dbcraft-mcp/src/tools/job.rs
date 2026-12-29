@@ -2,10 +2,12 @@ use dbcraft_core::domain::schema::SchemaModel;
 use dbcraft_core::{
     AgentAccess, ConnectionConfig, GuardedAction, GuardedRequest, GuardedRows, ReadLimits,
 };
-use dbcraft_storage::AgentCall;
+use dbcraft_storage::{AgentCall, ProposalContent, ProposalStatus};
 use tokio::sync::SemaphorePermit;
 use tokio::time::{timeout, Instant};
+use uuid::Uuid;
 
+use crate::desk::{Delivery, Outgoing};
 use crate::gate::{CallError, Gate};
 use crate::limits::Limits;
 use crate::server::Server;
@@ -17,8 +19,10 @@ pub(super) struct Job<'a> {
     server: &'a Server,
     signal: CancelSignal,
     template: AgentCall,
-    /// Entries of the activity record that have to be closed at the end.
-    entries: Vec<i64>,
+    started: Instant,
+    /// Entries of the activity record that have to be closed at the end. `None` once a proposal
+    /// has taken its own, which stays open until the user answers.
+    entries: Option<Vec<i64>>,
 }
 
 /// Proof that the connection was allowed, and for what. It has no password yet.
@@ -28,16 +32,22 @@ pub(super) struct Granted {
 }
 
 impl<'a> Job<'a> {
-    pub fn new(server: &'a Server, signal: CancelSignal, template: AgentCall) -> Self {
+    pub fn new(
+        server: &'a Server,
+        signal: CancelSignal,
+        template: AgentCall,
+        started: Instant,
+    ) -> Self {
         Self {
             server,
             signal,
             template,
-            entries: Vec::new(),
+            started,
+            entries: Some(Vec::new()),
         }
     }
 
-    pub fn into_entries(self) -> Vec<i64> {
+    pub fn into_entries(self) -> Option<Vec<i64>> {
         self.entries
     }
 
@@ -56,13 +66,81 @@ impl<'a> Job<'a> {
         access: AgentAccess,
     ) -> Result<Granted, CallError> {
         let config = self.server.gate.find(reference, access).await?;
-        let call = AgentCall {
-            connection: Some((config.id, config.name.clone())),
-            ..self.template.clone()
-        };
-        self.entries.push(self.server.gate.begin(call).await?);
+        self.record((config.id, config.name.clone())).await?;
         Gate::check_path(&config)?;
         Ok(Granted { config, access })
+    }
+
+    async fn record(&mut self, connection: (Uuid, String)) -> Result<(), CallError> {
+        let call = AgentCall {
+            connection: Some(connection),
+            ..self.template.clone()
+        };
+        let entry = self.server.gate.begin(call).await?;
+        self.entries.get_or_insert_default().push(entry);
+        Ok(())
+    }
+
+    /// Records the call and tells what the connection allows. It opens nothing.
+    pub async fn admit(
+        &mut self,
+        reference: &str,
+    ) -> Result<(ConnectionConfig, AgentAccess), CallError> {
+        let (config, access) = self.server.gate.look_up(reference).await?;
+        self.record((config.id, config.name.clone())).await?;
+        Ok((config, access))
+    }
+
+    /// The same for a question about a proposal. `false` if this process did not make it.
+    pub async fn admit_proposal(&mut self, id: Uuid) -> Result<bool, CallError> {
+        let Some(connection) = self.server.gate.proposed_for(id).await? else {
+            return Ok(false);
+        };
+        self.record(connection).await?;
+        Ok(true)
+    }
+
+    /// Leaves a change for the user to decide, in a connection already admitted.
+    pub async fn deliver(
+        &mut self,
+        content: ProposalContent,
+        config: &ConnectionConfig,
+    ) -> Result<Delivery, CallError> {
+        Gate::check_path(config)?;
+        let recorded = self.entries.as_ref().and_then(|entries| entries.last());
+        let outgoing = Outgoing {
+            content,
+            connection_name: config.name.clone(),
+            entry: *recorded.ok_or(CallError::Storage)?,
+            started: self.started,
+        };
+        let max = self.limits().max_proposals;
+        let delivery = self.server.gate.deliver(outgoing, max).await?;
+        if matches!(delivery, Delivery::Sent(_)) {
+            self.entries = None;
+        }
+        Ok(delivery)
+    }
+
+    pub async fn proposal(&self, id: Uuid) -> Result<Option<ProposalStatus>, CallError> {
+        self.server.gate.proposal(id).await
+    }
+
+    pub async fn withdraw(&self, id: Uuid) -> Result<Option<ProposalStatus>, CallError> {
+        self.server.gate.withdraw(id).await
+    }
+
+    /// Name the client gives to itself.
+    pub fn client(&self) -> Option<String> {
+        self.template.client.clone()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.signal.borrow()
+    }
+
+    pub async fn cancelled(&self) {
+        cancelled(self.signal.clone()).await;
     }
 
     pub async fn read_schema(&self, granted: &Granted) -> Result<SchemaModel, CallError> {

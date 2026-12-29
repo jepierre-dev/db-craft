@@ -371,6 +371,8 @@ fn cancelling_a_console_stops_what_it_is_doing_and_nothing_after() {
             sessions.cancel_tab(tab).await.unwrap().unwrap();
         };
         assert_eq!(tokio::join!(working, cancel).0, (true, true));
+        // It has let go of the session, but it is still there: the engine is not told.
+        sessions.cancel_tab(tab).await.unwrap().unwrap();
         sessions.finish(tab, &turn).await;
         assert!(sessions.cancel_tab(tab).await.is_none());
         assert_eq!(engine.cancels(), 1);

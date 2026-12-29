@@ -122,7 +122,7 @@ const SQL_KEYWORDS: &[&str] = &[
     "WITH",
 ];
 
-fn is_keyword(word: &str) -> bool {
+pub fn is_keyword(word: &str) -> bool {
     if word.len() > 24 {
         return false;
     }
@@ -138,7 +138,7 @@ fn append_span(job: &mut LayoutJob, text: &str, font_id: &FontId, color: Color32
     if let Some(last) = job.sections.last_mut() {
         if last.format.color == color {
             job.text.push_str(text);
-            last.byte_range.end = job.text.len();
+            last.byte_range.end = job.text.len().into();
             return;
         }
     }
@@ -309,8 +309,8 @@ mod tests {
         assert_eq!(job.text, sql);
         let mut covered = 0;
         for section in &job.sections {
-            assert_eq!(section.byte_range.start, covered);
-            covered = section.byte_range.end;
+            assert_eq!(section.byte_range.start.0, covered);
+            covered = section.byte_range.end.0;
         }
         assert_eq!(covered, sql.len());
         assert!(job

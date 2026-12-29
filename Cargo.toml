@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.3"
+version = "0.4.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -26,11 +26,11 @@ async-trait = "0.1"
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 chrono = { version = "0.4", features = ["serde"] }
 directories = "5"
-eframe = "0.31"
-egui = "0.31"
-egui_extras = { version = "0.31", default-features = false }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
+egui = "0.38"
+egui_extras = { version = "0.38", default-features = false }
 futures-util = "0.3"
-rfd = "0.15"
+rfd = "0.18"
 rusqlite = { version = "0.41", features = ["backup", "bundled", "chrono", "column_decltype", "serde_json"] }
 russh = { version = "0.67", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -45,8 +45,14 @@ tokio-postgres-rustls = { version = "0.14", default-features = false, features =
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+# Same version that egui already brings in: it cuts the text where egui does.
+unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 webpki-roots = "1"
+# Only to load the Wayland libraries while running, as eframe did by default: without this feature
+# the program would not start on a Linux that lacks them.
+winit = { version = "0.30", default-features = false, features = ["wayland-dlopen"] }
 
 dbcraft-complete = { path = "crates/dbcraft-complete" }
 dbcraft-core = { path = "crates/dbcraft-core" }

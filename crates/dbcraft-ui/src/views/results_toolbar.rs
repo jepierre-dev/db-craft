@@ -7,7 +7,7 @@ use crate::runtime::CopyFormat;
 use crate::state::completion::Typed;
 use crate::state::text_edit::byte_offset;
 use crate::state::{CompletedField, CompletionState, QueryTab};
-use crate::theme::{self, Palette};
+use crate::theme::{self, exact_text, Palette};
 use crate::views::completion_field::{self, Written};
 use crate::views::count;
 
@@ -67,7 +67,7 @@ fn export_menu(ui: &mut egui::Ui, p: &Palette, action: &mut Option<ResultAction>
                 );
             }
             if item.clicked() {
-                ui.close_menu();
+                ui.close();
                 *action = Some(ResultAction::Export(format));
             }
         }
@@ -85,7 +85,7 @@ fn copy_menu(ui: &mut egui::Ui, p: &Palette, action: &mut Option<ResultAction>) 
         ] {
             if ui.button(label).clicked() {
                 *action = Some(ResultAction::CopyAll(format));
-                ui.close_menu();
+                ui.close();
             }
         }
     });
@@ -253,17 +253,19 @@ fn filter_box(
         }
     }
     let output = TextEdit::singleline(&mut tab.view.filter_draft)
+        .layouter(&mut exact_text::line_in(FontId::monospace(13.0)))
         .id(id)
         .font(FontId::monospace(13.0))
         .hint_text(theme::placeholder("condición, y pulsa Enter", p))
-        .desired_width(width)
+        .margin(theme::FIELD_MARGIN)
+        .desired_width(width + 8.0)
         .show(ui);
     let text = &tab.view.filter_draft;
     let mut selection = tab.view.filter_cursor..tab.view.filter_cursor;
     if let Some(range) = output.cursor_range {
         let [from, to] = range.sorted_cursors();
-        selection = byte_offset(text, from.ccursor.index)..byte_offset(text, to.ccursor.index);
-        tab.view.filter_cursor = byte_offset(text, range.primary.ccursor.index);
+        selection = byte_offset(text, from.index.0)..byte_offset(text, to.index.0);
+        tab.view.filter_cursor = byte_offset(text, range.primary.index.0);
     }
     // Something else may have changed the text while it did not have the keyboard.
     if let Some(state) = completion.filter(|_| text.is_char_boundary(selection.end)) {
@@ -276,5 +278,5 @@ fn filter_box(
         let galley = (&*output.galley, output.galley_pos);
         completion_field::after(ui, state, &output.response, &written, typed, galley);
     }
-    output.response
+    output.response.response
 }

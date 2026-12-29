@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::*;
+use crate::busy_tests::{has_ended, write_until_waited_for};
 use crate::secrets::MemorySecretStore;
 use crate::store::AppStore;
 
@@ -276,6 +277,42 @@ fn without_a_vault_a_console_with_a_password_keeps_its_last_clean_version() {
     assert!(!fixture.on_disk("hunter2"));
     let restored = fixture.open().restore().unwrap();
     assert_eq!(restored.consoles[0].sql, "ALTER ROLE app");
+}
+
+/// It reads the rows and then writes them. If it failed, the consoles would not be restored.
+#[test]
+fn encrypting_plain_rows_waits_for_another_program() {
+    let fixture = Fixture::new();
+    fixture.vault_down(true);
+    let tab = console("SELECT 1");
+    let mut store = fixture.open();
+    store.save(&batch(std::slice::from_ref(&tab))).unwrap();
+    drop(store);
+
+    fixture.vault_down(false);
+    let mut store = fixture.open();
+    write_until_waited_for(&fixture.dir.join("db.sqlite"), &mut store.conn);
+    let restored = store.restore().unwrap();
+    assert!(has_ended());
+    assert_eq!(restored.consoles, [tab]);
+    let encrypted = ConsoleNotice::NowEncrypted { consoles: 1 };
+    assert_eq!(restored.notices, [encrypted]);
+}
+
+/// Restoring only reads if there is nothing to encrypt.
+#[test]
+fn restoring_does_not_need_others_to_stop_writing() {
+    let fixture = Fixture::new();
+    let tab = console("SELECT 1");
+    let mut store = fixture.open();
+    store.save(&batch(std::slice::from_ref(&tab))).unwrap();
+    drop(store);
+
+    let mut store = fixture.open();
+    store.conn.busy_timeout(Duration::ZERO).unwrap();
+    let writer = Connection::open(fixture.dir.join("db.sqlite")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(store.restore().unwrap().consoles, [tab]);
 }
 
 #[test]

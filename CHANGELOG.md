@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+### Added
+- AI agents can propose changes, and DB Craft runs them only if you approve them. The new level "Escritura" is off by default, asks before it is turned on, and cannot be chosen in connections that are production, read-only or without an environment. The app shows all the SQL, the connection, the limit of rows and warnings about what deletes or changes whole tables. What you approve runs once, in one transaction: if it fails or changes more rows than announced, everything is undone, except the numbers that a sequence has already given and what a trigger does outside the database. An approval protects from the mistakes of an agent, not from other programs on your computer. See [docs/MCP.md](./docs/MCP.md#cambios-que-propone-un-agente).
+- To approve a change of an agent, each line must have been on screen. The dialog says how many are left and takes you to them. It cannot prove that somebody read them.
+- Rows changed in cascade, by triggers and by rules, and the ones that a `REPLACE` removes, also count for the limit of an approved change. At the end, you and the agent are told how many were not the ones of the statement. `TRUNCATE` and `DROP` have no limit of rows, and the dialog says so.
+- A change whose rows cannot be counted is refused or undone. In PostgreSQL, for example, when a trigger empties a whole table; in SQLite, a `DROP TABLE` that would change rows of other tables. There is one exception, which needs a superuser. See [docs/MCP.md](./docs/MCP.md#qué-cuenta-para-el-máximo-de-filas).
+- Before asking, the dialog names the other tables that would lose or change rows because of their foreign keys, in PostgreSQL and in SQLite. It does not foresee what triggers do. If it could not check it, for example because it took too long, the dialog and the agent are told.
+- Changes of rows hidden inside something that is created, changes of tables in other servers or of the internal tables of PostgreSQL, and `setval`, are refused.
+- The dialog shows the server, the encryption, the tunnel, the database and the user that will really be used, and warns if the same change is repeated or was approved a short time ago.
+- The activity of the agents says how each proposed change ended: saved, rejected, expired, cancelled, failed or, if the connection was lost at the last moment, that it is not known.
+- The last 500 approved changes are kept apart in the activity, so that other calls of the agents do not push them out.
+
+### Security
+- On Linux, a message with a field that the app does not know could cut it off from the accessibility service, so a screen reader stopped reading it (RUSTSEC-2026-0724). Another program of the same session would have to send it. It gave no access to your data. The parts that read XML with known flaws (RUSTSEC-2026-0194 and 0195) are gone too: they were only used while compiling. All earlier versions are affected.
+
+### Changed
+- The interface is drawn with egui 0.38, instead of 0.31. Letters are sharper, and a little thinner in the light theme. Writing in long scripts is faster. The app takes 23.7 MB on Windows, instead of the 20.0 MB of 0.3.0, mostly because of how letters are drawn; it takes about the same memory, and starting may take a few hundredths of a second more. Everything else is meant to look and work as before: signs such as `!=` and `->` are still shown letter by letter, and nothing fades at the edges of a list.
+- On Windows, the window has a shadow, which tells it apart from what is behind.
+- Dragging the inside of a list with the mouse no longer moves it, only on touch screens. The wheel, the scroll bars and the keyboard work as before.
+
+### Fixed
+- Accepting a question about AI agents reading production that had been open for a while no longer gives back an access that you had taken away in another window, nor gives it to a connection that has changed. The app says why nothing was given. Versions 0.3.0 to 0.3.3 are affected.
+- If another program held the local data while an agent asked for something, the activity could keep an entry that never ended for a call that did not run. Versions 0.3.0 to 0.3.3 are affected.
+- If another program held the local data just when consoles saved without encryption were going to be encrypted, the app could start without your consoles, and did not save new ones until you opened it again. Now it waits. Versions 0.2.0 to 0.3.3 are affected.
+- Cancelling a query can no longer stop the next one.
+- If a query keeps running after you cancel it, pressing the button again now asks the server again. Until now only the first press reached it, and PostgreSQL can miss one that arrives just as the query starts.
+- In a read-only PostgreSQL connection, cancelling a query at the very end no longer leaves the console unable to run anything else. Versions 0.3.1 and later are affected.
+- If it is not known whether a request to cancel reached PostgreSQL, the console opens a new session instead of risking the next statement. If there was an open transaction, the app says clearly that it was lost and undone, whatever you run next.
+- Cancelling while several edited rows are being saved no longer lets them all be saved: they are undone and the app says so.
+- In SQLite, cancelling the saving of edited rows no longer says that they could not be undone. If it also loses the transaction you had open, which SQLite can do, the app says so.
+- In SQLite, cancelling when nothing is running no longer closes a result that is only half read.
+- If a diagram cannot be refreshed, the app says so until a later read ends well, for as long as the earlier version stays on screen. It is told apart from not being able to arrange the drawing.
+
 ## [0.3.3] - 2026-12-24
 
 ### Security

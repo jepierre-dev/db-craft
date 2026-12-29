@@ -8,6 +8,7 @@ use thiserror::Error;
 use tokio::time::{sleep, timeout, Instant};
 use uuid::Uuid;
 
+use crate::desk::Desk;
 use crate::ssh_errors::explain;
 use crate::vault::Vault;
 
@@ -120,6 +121,8 @@ pub(crate) struct Gate {
     store: Arc<Mutex<AppStore>>,
     /// Apart from the store, which everybody needs.
     vault: Vault,
+    /// Always locked after the store.
+    desk: Arc<Mutex<Desk>>,
 }
 
 impl Gate {
@@ -127,12 +130,17 @@ impl Gate {
         Self {
             vault: Vault::new(store.secret_reader()),
             store: Arc::new(Mutex::new(store)),
+            desk: Arc::new(Mutex::new(Desk::new())),
         }
+    }
+
+    pub fn desk(&self) -> Arc<Mutex<Desk>> {
+        Arc::clone(&self.desk)
     }
 
     /// The store reads files: never on the async thread. It must not ask the vault here, because
     /// everybody else would have to wait for its answer.
-    async fn with<T: Send + 'static>(
+    pub async fn with<T: Send + 'static>(
         &self,
         action: impl FnOnce(&AppStore) -> Result<T, StorageError> + Send + 'static,
     ) -> Result<T, CallError> {
@@ -161,12 +169,11 @@ impl Gate {
         }
     }
 
-    /// Finds a connection by identifier or by exact name, if it allows what is needed.
-    pub async fn find(
+    /// Finds a connection by identifier or by exact name, with what it allows.
+    pub async fn look_up(
         &self,
         reference: &str,
-        needed: AgentAccess,
-    ) -> Result<ConnectionConfig, CallError> {
+    ) -> Result<(ConnectionConfig, AgentAccess), CallError> {
         let connections = self.connections().await?;
         let id = Uuid::parse_str(reference.trim()).ok();
         let mut matches: Vec<_> = connections
@@ -179,7 +186,16 @@ impl Gate {
                 return Err(CallError::AmbiguousConnection);
             }
         }
-        let (config, access) = matches.pop().ok_or(CallError::UnknownConnection)?;
+        matches.pop().ok_or(CallError::UnknownConnection)
+    }
+
+    /// The same, only if it allows what is needed.
+    pub async fn find(
+        &self,
+        reference: &str,
+        needed: AgentAccess,
+    ) -> Result<ConnectionConfig, CallError> {
+        let (config, access) = self.look_up(reference).await?;
         if access >= needed {
             return Ok(config);
         }
@@ -280,7 +296,6 @@ impl Gate {
     }
 }
 
-#[cfg(test)]
 #[cfg(test)]
 // Out of `src`, where nothing may open the local data as the application does.
 #[path = "../tests/unit/gate.rs"]

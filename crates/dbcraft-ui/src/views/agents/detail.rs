@@ -4,7 +4,7 @@ use egui::{FontId, Key, RichText, ScrollArea, TextEdit};
 use super::activity::{detail, outcome_color, title};
 use super::wrapped;
 use crate::app::DbCraftApp;
-use crate::theme::{self, sql_highlight};
+use crate::theme::{self, exact_text, sql_highlight};
 use crate::views::count;
 
 /// One call of an agent with its whole statement, to read it and copy it.
@@ -14,7 +14,7 @@ pub fn render_call_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     };
     let p = app.palette();
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::new("agent_call_dialog"))
+    let modal = egui::Modal::new(egui::Id::unique("agent_call_dialog"))
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
             ui.set_width(560.0);
@@ -35,13 +35,16 @@ pub fn render_call_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     .id_salt("agent_call_sql")
                     .max_height(320.0)
                     .show(ui, |ui| {
-                        let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
+                        let mut layouter = |ui: &egui::Ui,
+                                            text: &dyn egui::TextBuffer,
+                                            wrap: f32| {
                             let font = FontId::monospace(12.5);
-                            let job = sql_highlight::highlight_sql(text, font, &p, wrap);
-                            ui.fonts(|f| f.layout_job(job))
+                            let job = sql_highlight::highlight_sql(text.as_str(), font, &p, wrap);
+                            exact_text::layout(ui, job)
                         };
                         ui.add(
                             TextEdit::multiline(&mut sql.as_str())
+                                .margin(theme::TEXT_MARGIN)
                                 .desired_width(ui.available_width())
                                 .desired_rows(1)
                                 .layouter(&mut layouter),

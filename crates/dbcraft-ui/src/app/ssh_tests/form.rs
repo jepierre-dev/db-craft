@@ -1,10 +1,13 @@
 //! The connection form after something failed: what has to be corrected is in view and ready.
 
+use std::time::{Duration, Instant};
+
 use dbcraft_core::ConnectionConfig;
 use egui::{Event, Modifiers, Rect, Vec2};
 
 use super::support::server::Setup;
 use super::World;
+use crate::runtime::AppEvent;
 
 /// The smallest window there can be.
 const SMALL: Vec2 = Vec2::new(860.0, 540.0);
@@ -198,19 +201,92 @@ fn the_editor_behind_does_not_keep_the_keyboard() {
     assert_eq!(w.h.app.conn_form.ssh.secret, "nueva");
 }
 
+/// Tests the connection and keeps the answer, so that it arrives when the test says and not when the
+/// network does.
+fn test_and_hold(w: &mut World) -> impl FnOnce(&mut World) {
+    w.h.app.test_connection();
+    let start = Instant::now();
+    let (test_id, result) = loop {
+        assert!(start.elapsed() < Duration::from_secs(20), "no answer");
+        std::thread::sleep(Duration::from_millis(5));
+        // Without drawing, which would show the answer.
+        w.h.app.process_vault_events();
+        let mut events = w.h.app.worker.drain_events().into_iter();
+        let answer = events.find_map(|event| match event {
+            AppEvent::TestConnectionResult { test_id, result } => Some((test_id, result)),
+            _ => None,
+        });
+        if let Some(answer) = answer {
+            break answer;
+        }
+    };
+    move |w| {
+        w.h.app.finish_test(test_id, result);
+        let form = &w.h.app.conn_form;
+        assert!(matches!(form.test_status, Some(Err(_))));
+        assert!(form.ssh.fix.is_some(), "it wants the keyboard");
+    }
+}
+
+/// The form moves when the answer arrives, so nobody can look for the name before it and press
+/// after it: the click would fall outside.
 #[test]
 fn who_is_already_writing_elsewhere_is_not_interrupted() {
-    let mut w = World::new(Setup::default());
-    w.trust();
-    let config = wrong_password(&w);
-    w.h.app.conn_form.open_edit(&config);
-    w.h.app.conn_form.ssh.secret = "hunter2".to_string();
-    w.settle();
-    w.click("Probar conexión");
-    w.click("remota");
-    let name = w.h.ctx.memory(|m| m.focused());
-    w.h.wait_for("prueba", |app| app.conn_form.test_status.is_some());
-    w.settle();
-    assert!(name.is_some());
-    assert_eq!(w.h.ctx.memory(|m| m.focused()), name);
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Arrives {
+        BeforeLooking,
+        WithTheButtonDown,
+        AfterTheClick,
+        BetweenLetters,
+        AfterWriting,
+    }
+    use Arrives::*;
+    for moment in [
+        BeforeLooking,
+        WithTheButtonDown,
+        AfterTheClick,
+        BetweenLetters,
+        AfterWriting,
+    ] {
+        let mut w = World::new(Setup::default());
+        w.trust();
+        let config = wrong_password(&w);
+        w.h.app.conn_form.open_edit(&config);
+        w.h.app.conn_form.ssh.secret = "hunter2".to_string();
+        w.settle();
+        // The form opens with the keyboard in the name.
+        w.click("Editar conexión");
+        assert_eq!(w.h.ctx.memory(|m| m.focused()), None);
+        let mut answer = Some(test_and_hold(&mut w));
+        w.settle();
+        assert!(w.shows("Probando conexión..."));
+
+        let mut now = |w: &mut World, at: Arrives| {
+            if at == moment {
+                answer.take().unwrap()(w);
+            }
+        };
+        now(&mut w, BeforeLooking);
+        let pos = w.place("remota");
+        w.h.frame(vec![Event::PointerMoved(pos)], Modifiers::NONE);
+        w.button(pos, true);
+        now(&mut w, WithTheButtonDown);
+        w.button(pos, false);
+        let name = w.h.ctx.memory(|m| m.focused());
+        assert!(name.is_some(), "{moment:?}");
+        now(&mut w, AfterTheClick);
+        w.h.type_text("X");
+        now(&mut w, BetweenLetters);
+        w.h.type_text("Y");
+        now(&mut w, AfterWriting);
+        w.settle();
+        w.h.type_text("Z");
+
+        assert_eq!(w.h.ctx.memory(|m| m.focused()), name, "{moment:?}");
+        let form = &w.h.app.conn_form;
+        assert!(form.name.contains("XYZ"), "{moment:?}: {}", form.name);
+        assert_eq!(form.ssh.secret, "hunter2", "{moment:?}");
+        assert!(form.ssh.fix.is_none(), "{moment:?}: it did ask for it");
+        assert!(w.shows("se detuvo en el servidor SSH"), "{moment:?}");
+    }
 }

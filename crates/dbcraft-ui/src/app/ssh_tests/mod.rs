@@ -9,6 +9,7 @@ mod form;
 #[path = "../../../../dbcraft-ssh/tests/tunnel/support/mod.rs"]
 #[allow(dead_code)]
 mod support;
+mod writes;
 
 use std::sync::Arc;
 
@@ -169,19 +170,29 @@ impl World {
     }
 
     fn click(&mut self, label: &str) {
-        let place = self.texts().into_iter().rev().find(|(t, _)| t == label);
-        let (_, pos) = place.unwrap_or_else(|| panic!("«{label}» is not on screen"));
+        let pos = self.place(label);
         self.h
             .frame(vec![Event::PointerMoved(pos)], Modifiers::NONE);
-        for pressed in [true, false] {
-            let event = Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            self.h.frame(vec![event], Modifiers::NONE);
-        }
+        self.button(pos, true);
+        self.button(pos, false);
         self.h.frame(vec![Event::PointerGone], Modifiers::NONE);
+    }
+
+    /// Where that text is now.
+    fn place(&mut self, label: &str) -> Pos2 {
+        let place = self.texts().into_iter().rev().find(|(t, _)| t == label);
+        let (_, pos) = place.unwrap_or_else(|| panic!("«{label}» is not on screen"));
+        pos
+    }
+
+    /// Presses the button of the mouse there, or lets it go.
+    fn button(&mut self, pos: Pos2, pressed: bool) {
+        let event = Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.h.frame(vec![event], Modifiers::NONE);
     }
 }

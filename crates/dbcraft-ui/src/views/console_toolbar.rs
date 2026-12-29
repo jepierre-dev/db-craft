@@ -165,7 +165,7 @@ fn console_menu(
         let mut entry = |ui: &mut egui::Ui, label: &str, chosen: Action| {
             if ui.button(label).clicked() {
                 *action = Some(chosen);
-                ui.close_menu();
+                ui.close();
             }
         };
         entry(ui, "Abrir archivo... (Ctrl+O)", Action::OpenFile);
@@ -187,7 +187,7 @@ fn console_menu(
         let choice = theme::checkbox(ui, p, &mut checked, "Sugerir al escribir");
         if theme::clicked_once(&choice.on_hover_text(tip)) {
             *action = Some(Action::ToggleCompletion);
-            ui.close_menu();
+            ui.close();
         }
     });
 }

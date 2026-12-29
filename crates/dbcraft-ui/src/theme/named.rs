@@ -9,7 +9,7 @@ use egui::{Button, Id, Response, Ui, Widget};
 /// What `add` draws gets an identity that depends on `name`. The widgets that come after keep
 /// theirs, and nothing is laid out in another way.
 pub fn with_name<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let ahead = Id::new(name).value() as usize;
+    let ahead = Id::unique(name).value() as usize;
     ui.skip_ahead_auto_ids(ahead);
     let added = add(ui);
     ui.skip_ahead_auto_ids(ahead.wrapping_neg());

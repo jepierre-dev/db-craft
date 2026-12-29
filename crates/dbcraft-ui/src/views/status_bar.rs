@@ -7,17 +7,18 @@ use crate::state::{BottomTab, QueryTab};
 use crate::theme;
 use crate::views::{count, database_label, transport_warning, LOST_HINT};
 
-pub fn render_status_bar(app: &DbCraftApp, ctx: &egui::Context) {
+pub fn render_status_bar(app: &DbCraftApp, root: &mut egui::Ui) {
     let p = app.palette();
     let frame = egui::Frame::new()
         .fill(p.bg_panel)
         .stroke(Stroke::new(1.0_f32, p.border_subtle))
         .inner_margin(Margin::symmetric(10, 3));
 
-    egui::TopBottomPanel::bottom("status_bar")
-        .exact_height(24.0)
+    egui::Panel::bottom("status_bar")
+        .exact_size(24.0)
+        .show_separator_line(false)
         .frame(frame)
-        .show(ctx, |ui| {
+        .show(root, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let font = FontId::proportional(11.5);

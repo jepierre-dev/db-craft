@@ -159,10 +159,10 @@ mod tests {
     }
 
     fn database(folder: &Folder) -> (Connection, Arc<Cancellation>) {
-        let conn = Connection::open(folder.0.join("a.db")).unwrap();
+        let mut conn = Connection::open(folder.0.join("a.db")).unwrap();
         conn.execute_batch("CREATE TABLE t (n int); INSERT INTO t VALUES (7)")
             .unwrap();
-        let cancellation = Arc::new(Cancellation::new(conn.get_interrupt_handle()));
+        let cancellation = Arc::new(Cancellation::new(&mut conn).unwrap());
         (conn, cancellation)
     }
 

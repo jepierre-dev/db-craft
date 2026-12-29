@@ -3,7 +3,7 @@ use egui::{FontId, Key, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
 use crate::state::ScriptCopy;
-use crate::theme::{self, sql_highlight};
+use crate::theme::{self, exact_text, sql_highlight};
 use crate::views::question;
 
 /// Asks before something that cannot be undone. Escape always means "no".
@@ -25,9 +25,9 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
         &confirmation.reasons,
         &confirmation.sql,
     );
-    let id = egui::Id::new("confirm_dialog").with((app.answered, content));
+    let id = egui::Id::unique("confirm_dialog").with((app.answered, content));
     let is_new = question::is_new(ctx, id);
-    let modal = egui::Modal::new(egui::Id::new("confirm_dialog"))
+    let modal = egui::Modal::new(egui::Id::unique("confirm_dialog"))
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
             ui.push_id(id, |ui| {
@@ -51,17 +51,24 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                         .show(ui, |ui| {
                             let font = FontId::monospace(12.5);
                             let is_sql = confirmation.action.shows_sql();
-                            let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
-                                let (font, text_color) = (font.clone(), p.text_primary);
-                                let job = if is_sql {
-                                    sql_highlight::highlight_sql(text, font, &p, wrap)
-                                } else {
-                                    LayoutJob::simple(text.to_owned(), font, text_color, wrap)
+                            let mut layouter =
+                                |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                                    let (font, text_color) = (font.clone(), p.text_primary);
+                                    let job = if is_sql {
+                                        sql_highlight::highlight_sql(text.as_str(), font, &p, wrap)
+                                    } else {
+                                        LayoutJob::simple(
+                                            text.as_str().to_owned(),
+                                            font,
+                                            text_color,
+                                            wrap,
+                                        )
+                                    };
+                                    exact_text::layout(ui, job)
                                 };
-                                ui.fonts(|f| f.layout_job(job))
-                            };
                             ui.add(
                                 TextEdit::multiline(&mut sql.as_str())
+                                    .margin(theme::TEXT_MARGIN)
                                     .desired_width(ui.available_width())
                                     .desired_rows(1)
                                     .layouter(&mut layouter),

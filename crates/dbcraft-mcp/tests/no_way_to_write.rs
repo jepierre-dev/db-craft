@@ -27,6 +27,23 @@ const FORBIDDEN: &[&str] = &[
     "rusqlite",
     "tokio_postgres",
     "forget",
+    // What only the window of DB Craft may do with a proposal, and the permission for it.
+    "become_approver",
+    "Approver",
+    "ReceivedProposal",
+    "claim",
+    "settle",
+    "open_writer",
+    "open_writer_through",
+    "ApprovedWrite",
+    "CommitPermit",
+    "WriteSession",
+    "begin_agent_write",
+    "allow_agent_writes",
+    "allow_production_read",
+    "change_agent_access",
+    "set_agent_access",
+    "set_agents_enabled",
 ];
 
 /// The wrapper that hides a complete session, and the two names it needs for it.

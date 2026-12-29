@@ -21,6 +21,11 @@ pub mod ssh_form;
 pub mod ssh_prompt;
 pub mod tab;
 pub mod text_edit;
+pub mod write_place;
+pub mod write_reading;
+pub mod write_repeats;
+pub mod write_review;
+pub mod write_shown;
 
 pub use completion::{CompletedField, CompletionState, ListKey};
 pub use confirm::{Confirmation, ConfirmedAction};
@@ -41,3 +46,4 @@ pub use script::Script;
 pub use ssh_form::{SshField, SshFix, SshForm, SshMethod};
 pub use ssh_prompt::{SshAttempt, SshPrompt, SshQuestion, SshRetry};
 pub use tab::{BottomTab, CellPos, ConnectionRef, QueryTab, Run, RunScope, TabMark, DEFAULT_SQL};
+pub use write_review::AgentWrites;

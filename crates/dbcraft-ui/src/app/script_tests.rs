@@ -1,9 +1,12 @@
 //! What is told about the statements before the one that fails in a script, against the real
 //! engines.
 
-use dbcraft_core::{ConnectionConfig, DbValue, TxState};
+use dbcraft_core::{ConnectionConfig, DatabaseDriver, DbValue, QueryOptions, TxState};
+use dbcraft_postgres::PostgresDriver;
 
+use super::held_input_tests::click;
 use super::tests::Harness;
+use crate::runtime::worker::tests::losing;
 
 const TABLE: &str = "dbc_test_script";
 
@@ -15,10 +18,14 @@ fn connected(config: ConnectionConfig) -> Harness {
 }
 
 fn postgres() -> Harness {
+    connected(server())
+}
+
+fn server() -> ConnectionConfig {
     let mut config = ConnectionConfig::postgres("live", "", 0, "", "", None);
     config.url = Some(std::env::var("DBCRAFT_TEST_PG_URL").expect("DBCRAFT_TEST_PG_URL"));
     config.move_url_password_to_secret();
-    connected(config)
+    config
 }
 
 /// Runs the statements in the console, and returns what it says if one fails.
@@ -166,4 +173,55 @@ fn postgres_tells_what_is_saved_undone_or_lost_with_its_transaction() {
     ];
     assert_eq!(told(&mut h, &script), expected);
     assert_eq!(saved_rows(&mut h), DbValue::Int(3));
+}
+
+/// The button is the only way to cancel, and it has to be there until the query has ended.
+#[test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+fn postgres_can_be_told_to_stop_again_with_the_same_button() {
+    const STOP: &str = "Cancelar la consulta en ejecución";
+    let _turn = crate::app::postgres_turn::Turn::take();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let config = runtime.block_on(losing(2, std::time::Duration::ZERO));
+    let mut h = Harness::in_memory();
+    h.app.connect_now(config);
+    h.wait_for("conexión", |app| app.active_connection.is_some());
+    let id = h.app.active_tab().unwrap().id;
+    let sql = "SELECT pg_sleep(15)".to_string();
+    h.app.start_statements(id, vec![sql], None);
+    // Before it gets to the server there is nothing to ask twice: it is just not sent.
+    runtime.block_on(async {
+        let mut other = PostgresDriver::new().open_session(&server()).await.unwrap();
+        // Fails with a division by zero while it is not running. It is read through a cursor.
+        let is_there = "SELECT 1 / count(*) FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event = 'PgSleep'
+            AND starts_with(query, 'FETCH')";
+        let begin = std::time::Instant::now();
+        while let Err(error) = other.execute(is_there, QueryOptions::default()).await {
+            assert!(begin.elapsed().as_secs() < 10, "{error}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    });
+    for _ in 0..3 {
+        h.pause(1.0);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(h.app.active_tab().unwrap().is_running());
+        h.ctx.enable_accesskit();
+        let output = h.frame(Vec::new(), egui::Modifiers::NONE);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let mut nodes = tree.nodes.iter();
+        let (_, node) = nodes.find(|(_, n)| n.label() == Some(STOP)).unwrap();
+        assert!(!node.is_disabled(), "{node:?}");
+        let bounds = node.bounds().unwrap();
+        let button = egui::pos2(
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        click(&mut h, button);
+    }
+    let begin = std::time::Instant::now();
+    h.wait_for("cancelada", |app| !app.active_tab().unwrap().is_running());
+    assert!(begin.elapsed() < std::time::Duration::from_secs(8));
+    let error = h.app.active_tab().unwrap().last_error.clone().unwrap();
+    assert!(error.contains("cancel"), "{error}");
 }

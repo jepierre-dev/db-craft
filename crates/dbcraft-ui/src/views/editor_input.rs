@@ -1,4 +1,4 @@
-use egui::{Event, ImeEvent, Key, Modifiers};
+use egui::{Event, Key, Modifiers};
 
 use crate::app::editing::{apply_edit, EditorCommand};
 use crate::state::line_ops::Direction;
@@ -82,7 +82,7 @@ pub fn pair_as_typed(ui: &egui::Ui, tab: &mut QueryTab) {
                     ..
                 } => others |= modifiers.command || moves_or_edits(*key),
                 Event::Paste(_) | Event::Cut | Event::PointerButton { .. } => others = true,
-                Event::Ime(ime) => others |= !matches!(ime, ImeEvent::Disabled),
+                Event::Ime(_) => others = true,
                 _ => {}
             }
         }

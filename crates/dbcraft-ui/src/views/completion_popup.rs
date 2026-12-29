@@ -47,7 +47,7 @@ pub fn render(
         width(ctx, &list.found.items),
         height + feet as f32 * FOOT + 8.0,
     );
-    let screen = ctx.screen_rect().shrink(4.0);
+    let screen = ctx.content_rect().shrink(4.0);
     let fits_below = anchor.bottom() + 3.0 + size.y <= screen.bottom();
     let top = if fits_below || anchor.top() - screen.top() < screen.bottom() - anchor.bottom() {
         anchor.bottom() + 3.0
@@ -58,7 +58,7 @@ pub fn render(
     let at = Pos2::new(left.max(screen.left()), top);
 
     let mut action = None;
-    let area = egui::Area::new(egui::Id::new(POPUP))
+    let area = egui::Area::new(egui::Id::unique(POPUP))
         .order(Order::Foreground)
         .fixed_pos(at)
         .constrain(false)
@@ -99,7 +99,7 @@ fn absorb_second_click(ctx: &Context, state: &mut CompletionState) {
     let recent = |at: &Instant| at.elapsed() < DOUBLE_CLICK;
     state.clicked.take_if(|(at, _)| !recent(at));
     if let Some((_, area)) = state.clicked {
-        egui::Area::new(egui::Id::new("completion_clicked"))
+        egui::Area::new(egui::Id::unique("completion_clicked"))
             .order(Order::Foreground)
             .fixed_pos(area.min)
             .constrain(false)
@@ -111,7 +111,8 @@ fn absorb_second_click(ctx: &Context, state: &mut CompletionState) {
 
 /// Enough for the longest of all the rows, so that it does not change while scrolling.
 fn width(ctx: &Context, items: &[Proposal]) -> f32 {
-    let (label, detail) = ctx.fonts(|f| (f.glyph_width(&LABEL, 'n'), f.glyph_width(&DETAIL, 'n')));
+    let (label, detail) =
+        ctx.fonts_mut(|f| (f.glyph_width(&LABEL, 'n'), f.glyph_width(&DETAIL, 'n')));
     let row = |item: &Proposal| {
         item.label.chars().count() as f32 * label + item.detail.chars().count() as f32 * detail
     };
@@ -162,7 +163,7 @@ fn render_row(
     item: &Proposal,
     selected: bool,
 ) -> bool {
-    let response = ui.interact(rect, ui.id().with(row), Sense::click());
+    let response = ui.interact(rect, ui.scope_id().with(row), Sense::click());
     let fill = match (selected, response.hovered()) {
         (true, _) => Some(p.bg_selected),
         (false, true) => Some(p.bg_hover),
@@ -194,12 +195,7 @@ fn render_row(
         ui.painter().galley(at, detail, p.text_secondary);
     }
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            true,
-            selected,
-            &item.label,
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, &item.label)
     });
     theme::clicked_once(&response)
 }

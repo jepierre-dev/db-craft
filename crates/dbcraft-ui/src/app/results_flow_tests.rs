@@ -9,10 +9,10 @@ use dbcraft_core::{
 use dbcraft_postgres::PostgresDriver;
 use dbcraft_sqlite::SqliteDriver;
 use dbcraft_storage::{AppStore, SpillDir};
-use eframe::App;
 
 use super::*;
 use crate::state::CellPos;
+use crate::test_frames::{draw_app, with_modifiers};
 
 struct Program {
     ctx: egui::Context,
@@ -43,7 +43,6 @@ impl Program {
 
     /// Shows a frame and returns every text painted in it.
     fn frame_with(&mut self, events: Vec<egui::Event>) -> Vec<String> {
-        let mut frame = eframe::Frame::_new_kittest();
         let modifiers = events.iter().find_map(|event| match event {
             egui::Event::Key { modifiers, .. } => Some(*modifiers),
             _ => None,
@@ -53,12 +52,10 @@ impl Program {
                 egui::Pos2::ZERO,
                 egui::vec2(1280.0, 800.0),
             )),
-            modifiers: modifiers.unwrap_or_default(),
-            events,
+            events: with_modifiers(modifiers.unwrap_or_default(), events),
             ..egui::RawInput::default()
         };
-        let app = &mut self.app;
-        let output = self.ctx.run(input, |ctx| app.update(ctx, &mut frame));
+        let output = draw_app(&self.ctx, &mut self.app, input);
         let mut texts = Vec::new();
         for clipped in &output.shapes {
             collect_texts(&clipped.shape, &mut texts);

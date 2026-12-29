@@ -189,9 +189,10 @@ async fn cancelling_reaches_the_database() {
     // A transaction locks what it reads until it ends.
     let running = "SELECT 1 / count(*) FROM pg_locks WHERE relation = 'dbc_test_cancel'::regclass
         AND pid <> pg_backend_pid()";
-    let deadline = Instant::now() + Duration::from_secs(10);
     // Fails with a division by zero while there is nothing running.
     let mut wait_until = async |expected: bool| {
+        // Of its own: a server that has just been built can take seconds to start.
+        let deadline = Instant::now() + Duration::from_secs(10);
         while session
             .execute(running, QueryOptions::default())
             .await

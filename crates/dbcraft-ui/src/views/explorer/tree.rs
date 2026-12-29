@@ -168,11 +168,11 @@ impl Tree<'_> {
         resp.context_menu(|ui| {
             if ui.button("Insertar en el editor (doble clic)").clicked() {
                 self.actions.push(ExplorerAction::InsertText(snippet));
-                ui.close_menu();
+                ui.close();
             }
             if ui.button("Copiar nombre").clicked() {
                 ui.ctx().copy_text(node.label.clone());
-                ui.close_menu();
+                ui.close();
             }
         });
     }
@@ -190,7 +190,7 @@ impl Tree<'_> {
             let mut item = |ui: &mut egui::Ui, label: &str, action: ExplorerAction| {
                 if ui.button(label).clicked() {
                     self.actions.push(action);
-                    ui.close_menu();
+                    ui.close();
                 }
             };
             let path = || node.path.clone();
@@ -225,7 +225,7 @@ impl Tree<'_> {
             }
             if ui.button("Copiar nombre").clicked() {
                 ui.ctx().copy_text(node.path.quoted(self.quote));
-                ui.close_menu();
+                ui.close();
             }
         });
     }
