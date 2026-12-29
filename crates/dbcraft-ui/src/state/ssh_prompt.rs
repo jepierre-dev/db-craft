@@ -39,7 +39,8 @@ pub struct SshPrompt {
     pub error: Option<String>,
     /// What to show if the user does not answer.
     pub unsolved: Option<DbError>,
-    /// When it appeared. A click already on its way must not accept anything.
+    /// When it appeared, or when somebody stopped writing somewhere else after that. A click or a
+    /// key already on its way must not accept anything.
     pub shown_at: Option<f64>,
 }
 

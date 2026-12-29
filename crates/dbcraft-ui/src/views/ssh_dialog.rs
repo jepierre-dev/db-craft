@@ -1,5 +1,5 @@
 use dbcraft_core::{HostFingerprint, SshAuthMethod};
-use egui::{Key, Label, RichText, TextEdit};
+use egui::{Event, Key, Label, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
 use crate::state::{SshPrompt, SshQuestion, SshRetry};
@@ -21,7 +21,16 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     };
     let now = ctx.input(|i| i.time);
     let appearing = prompt.shown_at.is_none();
-    let settled = now - *prompt.shown_at.get_or_insert(now) >= SETTLE_SECONDS;
+    let shown_at = prompt.shown_at.get_or_insert(now);
+    if now - *shown_at < SETTLE_SECONDS && ctx.input(|i| i.events.iter().any(is_letter)) {
+        // Somebody is still writing where they were, without looking.
+        *shown_at = now;
+    }
+    let settled = now - *shown_at >= SETTLE_SECONDS;
+    if !settled {
+        // What was meant for something else neither answers nor ends up in the passphrase.
+        ctx.input_mut(|i| i.events.retain(|event| !is_from_keyboard(event)));
+    }
     let mut choice = None;
 
     let modal = egui::Modal::new(egui::Id::unique("ssh_dialog"))
@@ -39,12 +48,21 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
         choice = Some(Choice::Close);
     }
 
-    match choice {
+    match choice.filter(|_| settled) {
         Some(Choice::Trust) => app.trust_ssh_host(),
         Some(Choice::UsePassphrase) => app.accept_passphrase(),
         Some(Choice::Close) => app.close_ssh_prompt(),
         None => {}
     }
+}
+
+fn is_letter(event: &Event) -> bool {
+    matches!(event, Event::Text(_) | Event::Ime(_))
+}
+
+fn is_from_keyboard(event: &Event) -> bool {
+    let is_key = matches!(event, Event::Key { pressed: true, .. } | Event::Paste(_));
+    is_key || is_letter(event)
 }
 
 fn unknown_host(

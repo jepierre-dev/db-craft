@@ -27,9 +27,11 @@ enum Action {
 
 pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
     if !app.conn_form.open {
+        in_view::forget_keyboard(ctx);
         return;
     }
     answer::go_to_what_failed(&mut app.conn_form, ctx);
+    in_view::return_keyboard(ctx, app.conn_form.focus_first_field);
     let p = app.palette();
     let mut action = None;
 
@@ -88,6 +90,8 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
                 action = Some(chosen);
             }
         });
+
+    in_view::remember_keyboard(ctx);
 
     // Clicking outside is ignored on purpose: it would throw away what was typed.
     let escape = ctx.input(|i| i.key_pressed(Key::Escape));

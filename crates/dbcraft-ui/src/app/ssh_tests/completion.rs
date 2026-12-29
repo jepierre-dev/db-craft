@@ -134,6 +134,10 @@ fn interrupted_by_a_question(w: &mut World, config: dbcraft_core::ConnectionConf
         assert!(w.h.app.ssh_prompt.is_some());
     };
     nothing(w);
+    // The end of a word that was on its way to the console is not for the question.
+    w.h.type_text("x");
+    w.settle();
+    nothing(w);
     w.h.type_text("m");
     for key in [Key::ArrowDown, Key::Tab] {
         w.h.key(NONE, key);
