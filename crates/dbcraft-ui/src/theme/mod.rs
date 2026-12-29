@@ -1,4 +1,5 @@
 mod brand;
+pub mod exact_text;
 pub mod fonts;
 pub mod icons;
 mod named;
@@ -35,6 +36,23 @@ pub fn modal_frame(p: &Palette, mode: ThemeMode) -> egui::Frame {
         .shadow(modal_shadow(mode))
 }
 
+/// Between a text box of one line and its text, which fills the height of a button. The width of
+/// the box includes it.
+pub const FIELD_MARGIN: Margin = Margin::symmetric(4, 4);
+
+/// The same for several lines.
+pub const TEXT_MARGIN: Margin = Margin::symmetric(4, 2);
+
+/// For a line to write in without borders or background.
+pub fn bare_field() -> egui::Frame {
+    egui::Frame::NONE.inner_margin(FIELD_MARGIN)
+}
+
+/// For a text of several lines without borders or background.
+pub fn bare_text() -> egui::Frame {
+    egui::Frame::NONE.inner_margin(TEXT_MARGIN)
+}
+
 /// Applies DB Craft's JetBrains New UI design tokens (colors, corners, spacing, typography)
 /// to the given `egui::Context`, locking the theme preference so OS theme never mixes in.
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
@@ -54,14 +72,23 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     };
 
     ctx.set_theme(pref);
+    ctx.options_mut(|options| {
+        // Closing has its button. Ctrl+Q would do it from the middle of a text.
+        options.quit_shortcuts.clear();
+        // A field finishes as soon as something else is pressed, not when it is released: the cell
+        // being edited is saved before the click arrives, and a list over the text keeps it.
+        options.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses;
+    });
 
     visuals.dark_mode = mode.is_dark();
     visuals.override_text_color = Some(p.text_primary);
     visuals.panel_fill = p.bg_panel;
     visuals.window_fill = p.bg_panel;
     visuals.extreme_bg_color = p.bg_input;
+    // The example text of an empty field, whatever color it asks for.
+    visuals.weak_text_color = Some(p.text_muted);
     visuals.faint_bg_color = p.row_stripe;
-    visuals.code_bg_color = p.bg_elevated;
+    visuals.code.bg_color = p.bg_elevated;
 
     visuals.window_corner_radius = CornerRadius::same(10);
     visuals.menu_corner_radius = CornerRadius::same(6);
@@ -129,6 +156,14 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     // Errors, messages and DDL opt back in.
     style.interaction.selectable_labels = false;
 
+    // What egui 0.38 paints or does in another way than this interface was drawn for.
+    // A shade over the edges of what is scrolled would cover rows, also those to be approved.
+    style.spacing.scroll.fade.strength = 0.0;
+    style.interaction.resize_grab_radius_side = 5.0;
+    style.animation_time = 1.0 / 12.0;
+    style.visuals.table.cell_margin = Margin::symmetric(3, 2);
+    style.visuals.table.striped = false;
+
     style.text_styles.insert(
         TextStyle::Heading,
         FontId::new(14.5, FontFamily::Proportional),
@@ -150,5 +185,35 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     );
 
     ctx.set_style_of(egui_theme, style.clone());
-    ctx.set_style(style);
+    ctx.set_global_style(style);
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, Key, Modifiers, RawInput, ViewportCommand};
+
+    use super::{apply_theme, ThemeMode};
+    use crate::test_frames::draw;
+
+    #[test]
+    fn control_q_does_not_close() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, ThemeMode::Dark);
+        let input = RawInput {
+            events: vec![
+                Event::ModifiersChanged(Modifiers::COMMAND),
+                Event::Key {
+                    key: Key::Q,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+            ],
+            ..RawInput::default()
+        };
+        let output = draw(&ctx, input, |_| {});
+        let mut commands = output.viewport_output.values().flat_map(|v| &v.commands);
+        assert!(!commands.any(|c| *c == ViewportCommand::Close));
+    }
 }

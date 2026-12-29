@@ -196,7 +196,7 @@ fn it_fits_in_the_smallest_window_even_when_the_browser_fails() {
     desk.h.click(SUPPORT);
     desk.wait_for_the_browser();
     desk.h.frame(Vec::new(), Modifiers::NONE);
-    let id = egui::Id::new(DIALOG);
+    let id = egui::Id::unique(DIALOG);
     let rect = desk.h.ctx.memory(|m| m.area_rect(id)).unwrap();
     assert!(rect.top() >= 0.0 && rect.bottom() <= 540.0, "{rect:?}");
     assert!(rect.left() >= 0.0 && rect.right() <= 860.0, "{rect:?}");

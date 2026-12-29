@@ -232,7 +232,8 @@ fn a_saved_script_only_answers_questions_about_the_diagram() {
     };
     // Letting agents read has nothing to do with it, however the script ended.
     h.app.confirmation = Some(question(ConfirmedAction::AllowAgentRead {
-        id: uuid::Uuid::new_v4(),
+        shown: Box::new(crate::state::write_review::samples::target()),
+        level_shown: AgentAccess::None,
         current: AgentAccess::None,
     }));
     h.app.diagram.as_mut().unwrap().script = ScriptCopy::Saved;

@@ -99,6 +99,8 @@ pub struct QueryTab {
     pub selection: Range<usize>,
     pub cursor_line: usize,
     pub cursor_col: usize,
+    /// Whether the cursor is where it is seen. Without that, nothing that depends on it is run.
+    pub cursor_is_sure: bool,
 
     pub run: Option<Run>,
     pub queue: VecDeque<String>,
@@ -141,6 +143,7 @@ impl QueryTab {
             selection: 0..0,
             cursor_line: 1,
             cursor_col: 1,
+            cursor_is_sure: true,
             run: None,
             queue: VecDeque::new(),
             script: Script::start(TxState::Idle),

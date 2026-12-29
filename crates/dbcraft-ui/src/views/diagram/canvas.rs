@@ -62,9 +62,8 @@ impl Highlight {
 pub fn render(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, rect: Rect) -> Option<Request> {
     let size = Point::new(rect.width(), rect.height());
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, description(diagram))
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, description(diagram)));
 
     if std::mem::take(&mut diagram.fit_pending) {
         if let Some(scene) = &diagram.scene {
@@ -148,11 +147,11 @@ fn context_menu(diagram: &mut DiagramState, response: &egui::Response) -> Option
                 table: key.clone(),
                 levels: 1,
             }));
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Copiar nombre").clicked() {
             ui.ctx().copy_text(key.name.clone());
-            ui.close_menu();
+            ui.close();
         }
     });
     request
@@ -170,7 +169,7 @@ fn editing_menu(diagram: &mut DiagramState, response: &egui::Response) {
         let item = |ui: &mut Ui, text: String| {
             let clicked = ui.button(text).clicked();
             if clicked {
-                ui.close_menu();
+                ui.close();
             }
             clicked
         };

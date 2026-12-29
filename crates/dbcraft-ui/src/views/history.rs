@@ -2,16 +2,19 @@ use chrono::{DateTime, Local, Utc};
 use egui::{CornerRadius, FontId, Pos2, RichText, Sense, TextEdit, Vec2};
 
 use crate::app::DbCraftApp;
-use crate::theme;
+use crate::theme::{self, exact_text};
 
 const ROW_HEIGHT: f32 = 44.0;
 
 pub fn render_history_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
     let p = app.palette();
     ui.horizontal(|ui| {
+        let mut exact = exact_text::line();
         let search = TextEdit::singleline(&mut app.history_filter)
+            .layouter(&mut exact)
             .hint_text(theme::placeholder("Buscar en el historial...", &p))
-            .desired_width(280.0);
+            .margin(theme::FIELD_MARGIN)
+            .desired_width(288.0);
         if ui.add(search).changed() {
             app.reload_history();
         }
@@ -81,11 +84,11 @@ pub fn render_history_panel(app: &mut DbCraftApp, ui: &mut egui::Ui) {
                 resp.context_menu(|ui| {
                     if ui.button("Abrir en una consola").clicked() {
                         open_sql = Some(entry.sql.clone());
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button("Copiar SQL").clicked() {
                         ui.ctx().copy_text(entry.sql.clone());
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 resp.on_hover_ui(|ui| {

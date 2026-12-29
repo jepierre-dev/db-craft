@@ -145,6 +145,7 @@ fn diagram(model: SchemaModel, asked: &Arguments, max_bytes: usize) -> Result<Re
         })),
         rows: None,
         truncated: !left_out.is_empty(),
+        ..Reply::default()
     })
 }
 

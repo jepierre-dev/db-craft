@@ -1,16 +1,17 @@
 //! Thread behind the «Agentes de IA» panel. It has its own connection to the local database and
 //! is the only one that reads or writes the files of other applications.
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::AgentAccess;
+use dbcraft_core::{AgentAccess, WriteTarget};
 use dbcraft_mcp::clients::{
     self, AppliedChange, ClientConfigError, ClientKind, ClientPaths, ConfigChange, ServerEntry,
 };
-use dbcraft_storage::{AgentActivityEntry, AppStore, ConsoleSource, StorageError};
-use uuid::Uuid;
+use dbcraft_storage::{AgentActivityEntry, AppStore, ConsoleSource, GrantAnswer, StorageError};
 
 use crate::state::agents::{
     AccessView, AgentConnection, AppChange, AppProposal, AppView, AppsView,
@@ -36,11 +37,20 @@ pub enum AgentRequest {
     Watch(bool),
     SetEnabled(bool),
     SetAccess {
-        id: Uuid,
+        shown: Box<WriteTarget>,
+        level_shown: AgentAccess,
         level: AgentAccess,
     },
     /// Sent only after the user accepts, in its own dialog, that agents read this production.
-    AllowProductionRead(Uuid),
+    AllowProductionRead {
+        shown: Box<WriteTarget>,
+        level_shown: AgentAccess,
+    },
+    /// The same, that agents propose changes in the connection as it was in the question.
+    AllowWrites {
+        shown: Box<WriteTarget>,
+        level_shown: AgentAccess,
+    },
     ClearActivity,
     ReadApps,
     /// Calculates a change and keeps it until it is applied, forgotten or replaced.
@@ -58,14 +68,30 @@ pub enum AgentEvent {
     Proposed(ClientKind, Result<Option<AppProposal>, String>),
     Applied(ClientKind, AppChange, Result<(), String>),
     Undone(ClientKind, Result<(), String>),
-    /// The connection is no longer the one the user accepted.
-    NotConfirmed,
+    /// Nothing was given: it is no longer what the user accepted. With the reason.
+    NotConfirmed(&'static str),
     Failed(String),
 }
 
 pub struct AgentsWorker {
     tx: Sender<AgentRequest>,
     events: Receiver<AgentEvent>,
+    /// Changes of permissions that were asked for, and neither written nor told that they could
+    /// not be.
+    unsaved: Arc<AtomicUsize>,
+    thread: JoinHandle<()>,
+}
+
+impl AgentRequest {
+    fn changes_access(&self) -> bool {
+        matches!(
+            self,
+            Self::SetEnabled(_)
+                | Self::SetAccess { .. }
+                | Self::AllowProductionRead { .. }
+                | Self::AllowWrites { .. }
+        )
+    }
 }
 
 impl AgentsWorker {
@@ -76,7 +102,9 @@ impl AgentsWorker {
     ) -> std::io::Result<Self> {
         let (tx, requests) = channel();
         let (event_tx, events) = channel();
-        std::thread::Builder::new()
+        let unsaved = Arc::new(AtomicUsize::new(0));
+        let unsaved_of_desk = Arc::clone(&unsaved);
+        let thread = std::thread::Builder::new()
             .name("dbcraft-agents".to_string())
             .spawn(move || {
                 let emit = move |event| {
@@ -84,14 +112,26 @@ impl AgentsWorker {
                     ctx.request_repaint();
                 };
                 match AppStore::open_as_guest(&source.path, source.secrets) {
-                    Ok(store) => Desk::new(store, find_apps, emit).run(&requests),
+                    Ok(store) => Desk::new(store, find_apps, emit).run(&requests, &unsaved_of_desk),
                     Err(err) => emit(AgentEvent::Access(Err(err.to_string()))),
                 }
             })?;
-        Ok(Self { tx, events })
+        Ok(Self {
+            tx,
+            events,
+            unsaved,
+            thread,
+        })
+    }
+
+    pub fn is_saving_access(&self) -> bool {
+        self.unsaved.load(Ordering::SeqCst) > 0 && !self.thread.is_finished()
     }
 
     pub fn send(&self, request: AgentRequest) {
+        if request.changes_access() {
+            self.unsaved.fetch_add(1, Ordering::SeqCst);
+        }
         let _ = self.tx.send(request);
     }
 
@@ -135,7 +175,7 @@ impl<E: Fn(AgentEvent)> Desk<E> {
         }
     }
 
-    fn run(mut self, requests: &Receiver<AgentRequest>) {
+    fn run(mut self, requests: &Receiver<AgentRequest>, unsaved: &AtomicUsize) {
         let mut in_view = false;
         loop {
             let request = if in_view {
@@ -145,7 +185,13 @@ impl<E: Fn(AgentEvent)> Desk<E> {
             };
             match request {
                 Ok(AgentRequest::Watch(watch)) => in_view = watch,
-                Ok(request) => self.handle(request),
+                Ok(request) => {
+                    let changes_access = request.changes_access();
+                    self.handle(request);
+                    if changes_access {
+                        unsaved.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -161,7 +207,7 @@ impl<E: Fn(AgentEvent)> Desk<E> {
             self.access = Some(access.clone());
             (self.emit)(AgentEvent::Access(access));
         }
-        let activity = self.store.list_agent_activity(MAX_ACTIVITY);
+        let activity = self.store.list_agent_activity_and_approved(MAX_ACTIVITY);
         let activity = activity.map_err(|e| e.to_string());
         if self.activity.as_ref() != Some(&activity) {
             self.activity = Some(activity.clone());
@@ -173,8 +219,22 @@ impl<E: Fn(AgentEvent)> Desk<E> {
         let result = match request {
             AgentRequest::Watch(_) => Ok(()),
             AgentRequest::SetEnabled(enabled) => self.store.set_agents_enabled(enabled),
-            AgentRequest::SetAccess { id, level } => self.store.set_agent_access(id, level),
-            AgentRequest::AllowProductionRead(id) => self.allow_production_read(id),
+            AgentRequest::SetAccess {
+                shown,
+                level_shown,
+                level,
+            } => {
+                let done = self.store.change_agent_access(&shown, level_shown, level);
+                self.tell_if_not(done)
+            }
+            AgentRequest::AllowProductionRead { shown, level_shown } => {
+                let allowed = self.store.allow_production_read(&shown, level_shown);
+                self.tell_if_not(allowed)
+            }
+            AgentRequest::AllowWrites { shown, level_shown } => {
+                let allowed = self.store.allow_agent_writes(&shown, level_shown);
+                self.tell_if_not(allowed)
+            }
             AgentRequest::ClearActivity => self.store.clear_agent_activity(),
             AgentRequest::ReadApps => {
                 self.read_apps();
@@ -207,10 +267,16 @@ impl<E: Fn(AgentEvent)> Desk<E> {
         }
     }
 
-    fn allow_production_read(&self, id: Uuid) -> Result<(), StorageError> {
-        if !self.store.allow_production_read(id)? {
-            (self.emit)(AgentEvent::NotConfirmed);
-        }
+    fn tell_if_not(&self, answer: Result<GrantAnswer, StorageError>) -> Result<(), StorageError> {
+        let why = match answer? {
+            GrantAnswer::Done => return Ok(()),
+            GrantAnswer::ConnectionChanged => "La conexión ha cambiado. Revisa su permiso.",
+            GrantAnswer::LevelChanged => {
+                "El permiso de esta conexión cambió mientras tanto, así que se queda como está. \
+                 Revísalo antes de cambiarlo."
+            }
+        };
+        (self.emit)(AgentEvent::NotConfirmed(why));
         Ok(())
     }
 

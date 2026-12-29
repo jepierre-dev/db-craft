@@ -12,6 +12,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 # Only its stream traits: no features, so no runtime.
 tokio = { version = "1", default-features = false }
+unicode-properties.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

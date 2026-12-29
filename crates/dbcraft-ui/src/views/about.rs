@@ -19,7 +19,7 @@ pub fn render_about_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     }
     app.about.attend();
     let p = app.palette();
-    let id = egui::Id::new("about_dialog");
+    let id = egui::Id::unique("about_dialog");
     let is_new = question::is_new(ctx, id);
     let current = app.current_version();
     let about = &app.about;

@@ -71,7 +71,14 @@ impl DbCraftApp {
 
     /// Asks before closing the window when there is work that would be lost.
     pub(super) fn guard_window_close(&mut self, ctx: &egui::Context) {
-        if self.close_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        if self.holds_restart() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            return;
+        }
+        if self.close_confirmed {
             return;
         }
         if !self.knows_what_is_saved() {
@@ -88,6 +95,8 @@ impl DbCraftApp {
         reasons.extend(self.design_lost_on_exit());
         reasons.extend(self.text_lost_on_exit());
         reasons.extend(self.vault_lost_on_exit());
+        reasons.extend(self.write_lost_on_exit());
+        reasons.extend(self.permission_lost_on_exit());
         if reasons.is_empty() {
             return;
         }
@@ -123,8 +132,13 @@ impl DbCraftApp {
             ConfirmedAction::DeleteConnection(id) => self.delete_connection_now(id),
             ConfirmedAction::ForgetSshHost { host, port } => self.forget_ssh_host_now(host, port),
             ConfirmedAction::ClearHistory => self.clear_history_now(),
-            ConfirmedAction::AllowAgentRead { id, .. } => {
-                self.ask_agents(AgentRequest::AllowProductionRead(id));
+            ConfirmedAction::AllowAgentRead {
+                shown, level_shown, ..
+            } => {
+                self.ask_agents(AgentRequest::AllowProductionRead { shown, level_shown });
+            }
+            ConfirmedAction::AllowAgentWrite { shown, level_shown } => {
+                self.ask_agents(AgentRequest::AllowWrites { shown, level_shown });
             }
             ConfirmedAction::ClearAgentActivity => {
                 self.ask_agents(AgentRequest::ClearActivity);

@@ -21,7 +21,7 @@ pub(super) fn is_typing(ui: &Ui) -> bool {
 /// To be called at the end of what scrolls. The buttons take the keyboard away from the field
 /// that was being filled in, so the last one is remembered.
 pub(super) fn keep_last_field(ui: &Ui) {
-    let id = ui.id().with("last_field");
+    let id = ui.scope_id().with("last_field");
     // What is really seen: the dialog takes a few frames to get its final size.
     let room = ui.clip_rect().height();
     let (last, before) = ui

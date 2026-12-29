@@ -105,6 +105,8 @@ async fn a_whole_session_without_ever_showing_the_password() {
         "SELECT set_config('transaction_read_only', 'off', false)",
         "COPY dbc_test_mcp.t TO PROGRAM 'true'",
         "SELECT pg_read_file('postgresql.conf')",
+        "SELECT ts_rewrite('a'::tsquery, 'SELECT ''a''::tsquery, ''b''::tsquery')::text",
+        "SELECT s.pg_terminate_backend FROM generate_series(0, 0) AS s",
         "CREATE TABLE dbc_test_mcp.u ()",
         "SELECT no_existe",
     ] {
@@ -187,9 +189,10 @@ async fn cancelling_reaches_the_database() {
     // A transaction locks what it reads until it ends.
     let running = "SELECT 1 / count(*) FROM pg_locks WHERE relation = 'dbc_test_cancel'::regclass
         AND pid <> pg_backend_pid()";
-    let deadline = Instant::now() + Duration::from_secs(10);
     // Fails with a division by zero while there is nothing running.
     let mut wait_until = async |expected: bool| {
+        // Of its own: a server that has just been built can take seconds to start.
+        let deadline = Instant::now() + Duration::from_secs(10);
         while session
             .execute(running, QueryOptions::default())
             .await

@@ -442,11 +442,35 @@ fn the_button_of_the_explorer_opens_the_diagram_and_goes_back_to_it() {
 fn the_buttons_of_the_explorer_fit_in_its_narrowest_width() {
     let mut h = Harness::in_memory();
     h.connect();
-    // The narrowest window, and the explorer squeezed to its minimum.
-    let id = egui::Id::new("explorer_panel");
-    let rect = egui::Rect::from_min_size(egui::pos2(40.0, 48.0), egui::vec2(205.0, 700.0));
-    let state = egui::containers::panel::PanelState { rect };
-    h.ctx.data_mut(|d| d.insert_persisted(id, state));
+    // The narrowest window, and the explorer squeezed to its minimum by its edge.
+    buttons(&mut h, 860.0);
+    let edge = |x: f32, pressed: Option<bool>| {
+        let pos = egui::pos2(x, 400.0);
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }));
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(860.0, 800.0),
+            )),
+            events,
+            ..egui::RawInput::default()
+        }
+    };
+    let steps = [
+        (310.0, None),
+        (310.0, Some(true)),
+        (100.0, None),
+        (100.0, Some(false)),
+    ];
+    for (x, pressed) in steps {
+        h.frame_with(edge(x, pressed));
+    }
     let all = buttons(&mut h, 860.0);
     let row = |start: &str| {
         // The bar above has a button for new connections too.
@@ -462,5 +486,6 @@ fn the_buttons_of_the_explorer_fit_in_its_narrowest_width() {
     // The word "Explorador" and the margin of the panel.
     let title = 40.0 + 8.0 + 68.0;
     assert!(diagram.min.x >= title, "over the title: {diagram:?}");
-    assert!(refresh.max.x <= 40.0 + 205.0 + 8.0);
+    let edge = refresh.max.x - 40.0;
+    assert!((180.0..=205.0).contains(&edge), "squeezed to 205: {edge}");
 }

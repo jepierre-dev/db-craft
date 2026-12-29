@@ -3,7 +3,7 @@ use egui::{Color32, CornerRadius, FontId, Key, Modifiers, Pos2, RichText, Sense,
 
 use crate::app::DbCraftApp;
 use crate::state::{BottomTab, DiagramView};
-use crate::theme::{self, icons, Icon, Palette};
+use crate::theme::{self, exact_text, icons, Icon, Palette};
 use crate::views::engine_tag;
 
 const MAX_TABLES: usize = 30;
@@ -51,9 +51,9 @@ pub fn render_command_palette(app: &mut DbCraftApp, ctx: &egui::Context) {
         )
     });
 
-    let modal = egui::Modal::new(egui::Id::new("command_palette"))
+    let modal = egui::Modal::new(egui::Id::unique("command_palette"))
         .area(
-            egui::Modal::default_area(egui::Id::new("command_palette"))
+            egui::Modal::default_area(egui::Id::unique("command_palette"))
                 .anchor(egui::Align2::CENTER_TOP, [0.0, 72.0]),
         )
         .frame(theme::modal_frame(&p, app.theme_mode))
@@ -64,7 +64,8 @@ pub fn render_command_palette(app: &mut DbCraftApp, ctx: &egui::Context) {
                 let hint = "Buscar conexiones, tablas, vistas o acciones...";
                 let input = ui.add(
                     TextEdit::singleline(&mut app.command_palette_query)
-                        .frame(false)
+                        .layouter(&mut exact_text::line())
+                        .frame(theme::bare_field())
                         .hint_text(theme::placeholder(hint, &p))
                         .desired_width(ui.available_width()),
                 );

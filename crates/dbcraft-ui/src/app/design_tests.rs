@@ -322,7 +322,7 @@ fn a_failed_check_leaves_what_was_kept_in_view() {
     let read_id = app.diagram.as_ref().unwrap().reading.unwrap();
     app.finish_diagram_read(1, read_id, Err("se cayó".into()));
     let diagram = app.diagram.as_ref().unwrap();
-    assert!(diagram.error.is_none() && diagram.scene.is_some());
+    assert!(diagram.error.is_some() && diagram.scene.is_some());
     assert!(diagram.read_at.unwrap().elapsed() >= Duration::from_secs(180));
 }
 

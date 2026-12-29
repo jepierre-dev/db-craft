@@ -21,12 +21,14 @@ pub struct Message {
     pub at: DateTime<Local>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Toast {
     pub id: u64,
+    lifetime: Duration,
     pub level: Level,
     pub text: String,
     pub expires_at: Instant,
+    was_shown: bool,
 }
 
 /// Session log plus the short-lived notifications shown over the workspace.
@@ -35,6 +37,8 @@ pub struct MessageLog {
     entries: VecDeque<Message>,
     toasts: Vec<Toast>,
     next_toast_id: u64,
+    /// Left out before anybody could see them, since the last time there were none.
+    missed: usize,
 }
 
 impl MessageLog {
@@ -59,14 +63,17 @@ impl MessageLog {
             Level::Warning | Level::Error => 9,
         };
         if self.toasts.len() == MAX_TOASTS {
-            self.toasts.remove(0);
+            let oldest = self.toasts.remove(0);
+            self.missed += usize::from(!oldest.was_shown);
         }
         self.next_toast_id += 1;
         self.toasts.push(Toast {
             id: self.next_toast_id,
             level,
             text,
+            lifetime: Duration::from_secs(seconds),
             expires_at: Instant::now() + Duration::from_secs(seconds),
+            was_shown: false,
         });
     }
 
@@ -82,10 +89,28 @@ impl MessageLog {
         self.toasts.retain(|t| t.id != toast_id);
     }
 
+    /// While they cannot be shown, their time does not pass.
+    pub fn hold_toasts(&mut self, now: Instant) {
+        for toast in &mut self.toasts {
+            toast.expires_at = now + toast.lifetime;
+        }
+    }
+
     /// Drops expired toasts and returns the ones still visible.
     pub fn active_toasts(&mut self, now: Instant) -> &[Toast] {
         self.toasts.retain(|t| t.expires_at > now);
+        for toast in &mut self.toasts {
+            toast.was_shown = true;
+        }
+        if self.toasts.is_empty() {
+            self.missed = 0;
+        }
         &self.toasts
+    }
+
+    /// How many more there are, only in the log, while the last ones are on screen.
+    pub fn missed_toasts(&self) -> usize {
+        self.missed
     }
 }
 
@@ -107,5 +132,10 @@ mod tests {
         let now = Instant::now();
         assert_eq!(log.active_toasts(now).len(), 2);
         assert_eq!(log.active_toasts(now + Duration::from_secs(5)).len(), 1);
+
+        let later = now + Duration::from_secs(60);
+        log.hold_toasts(later);
+        assert_eq!(log.active_toasts(later + Duration::from_secs(8)).len(), 1);
+        assert_eq!(log.active_toasts(later + Duration::from_secs(9)).len(), 0);
     }
 }

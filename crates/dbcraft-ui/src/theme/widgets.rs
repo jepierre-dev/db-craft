@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Color32, CornerRadius, FontId, Galley, Label, Margin, Pos2, Rect, RichText, Sense, Stroke,
-    Vec2, WidgetInfo, WidgetType,
+    Color32, CornerRadius, FontId, Galley, Label, Margin, Pos2, Rect, RichText, Role, Sense,
+    Stroke, Vec2, WidgetInfo,
 };
 
 use crate::theme::{icons, with_name, Icon, NamedButton, Palette};
@@ -18,7 +18,7 @@ fn disabled(p: &Palette) -> Color32 {
 
 /// Gives a custom-painted control the name screen readers announce and a visible focus ring.
 pub fn as_button(ui: &egui::Ui, p: &Palette, response: &egui::Response, enabled: bool, name: &str) {
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, name));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
     if response.has_focus() {
         ui.painter().rect_stroke(
             response.rect,
@@ -44,7 +44,7 @@ pub fn elided(
 ) -> Arc<Galley> {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = TextWrapping::truncate_at_width(max_width.max(0.0));
-    ui.fonts(|f| f.layout_job(job))
+    ui.fonts_mut(|f| f.layout_job(job))
 }
 
 /// Single-line label that never grows past `max_width`; the full text shows on hover.
@@ -502,7 +502,7 @@ pub fn status_banner(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32, bo
 }
 
 fn second_click_id() -> egui::Id {
-    egui::Id::new("second_click")
+    egui::Id::unique("second_click")
 }
 
 /// Notes whether the last press of the mouse is the second one of a double click.

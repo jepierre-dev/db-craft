@@ -3,7 +3,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{FontId, Id, Key, Margin, Modifiers, TextEdit, Ui};
 
 use crate::state::{Draft, Editing, Field};
-use crate::theme::{self, Palette};
+use crate::theme::{self, exact_text, Palette};
 
 /// What the panel leaves for the diagram to do once it is drawn.
 #[derive(Default)]
@@ -32,7 +32,7 @@ impl TextField<'_> {
         editing: &mut Editing,
         changes: &mut Changes,
     ) -> egui::Response {
-        let id = Id::new(("design_field", &self.field));
+        let id = Id::unique(("design_field", &self.field));
         let own = |d: &&mut Draft| d.field == self.field;
         let draft = editing.draft.as_mut().filter(own);
         let had_draft = draft.is_some();
@@ -44,11 +44,12 @@ impl TextField<'_> {
         let response = ui.add_enabled(
             self.enabled,
             TextEdit::singleline(&mut text)
+                .layouter(&mut exact_text::line_in(font.clone()))
                 .id(id)
                 .font(font.clone())
                 .hint_text(theme::placeholder(self.hint, p))
                 .margin(Margin::symmetric(5, 3))
-                .desired_width(self.width - 10.0),
+                .desired_width(self.width),
         );
         show_whole(ui, &response, &text, font, self.width - 10.0);
         if editing.focus.as_ref() == Some(&self.field) {
@@ -94,7 +95,7 @@ pub fn take_ending_key(ui: &Ui) -> bool {
 /// The whole text when it does not fit, with the mouse over it and with the keyboard on it.
 fn show_whole(ui: &Ui, response: &egui::Response, text: &str, font: FontId, width: f32) {
     let color = egui::Color32::PLACEHOLDER;
-    let galley = ui.fonts(|f| f.layout_no_wrap(text.to_string(), font, color));
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, color));
     if galley.size().x <= width {
         return;
     }

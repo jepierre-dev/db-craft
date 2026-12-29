@@ -106,7 +106,7 @@ pub(crate) async fn spawn_sqlite_session(
     std::thread::Builder::new()
         .name(format!("dbcraft-sqlite-{}", cfg.name))
         .spawn(move || {
-            let conn = match open_sqlite_connection(&cfg) {
+            let mut conn = match open_sqlite_connection(&cfg) {
                 Ok(c) => c,
                 Err(err) => {
                     let _ = init_tx.send(Err(err));
@@ -122,23 +122,30 @@ pub(crate) async fn spawn_sqlite_session(
                 }
             };
 
-            let interrupt_handle = conn.get_interrupt_handle();
-            if init_tx.send(Ok((server_info, interrupt_handle))).is_err() {
+            let cancellation = match Cancellation::new(&mut conn) {
+                Ok(cancellation) => Arc::new(cancellation),
+                Err(err) => {
+                    let _ = init_tx.send(Err(map_sqlite_err(err)));
+                    return;
+                }
+            };
+            let shared = Arc::clone(&cancellation);
+            if init_tx.send(Ok((server_info, shared))).is_err() {
                 return;
             }
 
-            run_worker(conn, &guard, &cmd_rx, &worker_tx_state);
+            run_worker(conn, &guard, &cmd_rx, &worker_tx_state, &cancellation);
         })
         .map_err(|e| DbError::Internal(format!("No se pudo iniciar hilo SQLite: {e}")))?;
 
-    let (server_info, interrupt_handle) = init_rx
+    let (server_info, cancellation) = init_rx
         .await
         .map_err(|_| DbError::Internal("Hilo SQLite terminó inesperadamente".to_string()))??;
 
     Ok(Box::new(SqliteSession {
         server_info,
         tx_state: tx_state_flag,
-        cancellation: Arc::new(Cancellation::new(interrupt_handle)),
+        cancellation,
         cmd_tx,
     }))
 }
@@ -149,9 +156,15 @@ impl SqliteSession {
         command: impl FnOnce(oneshot::Sender<Result<T, DbError>>) -> WorkerCommand,
     ) -> Result<T, DbError> {
         let closed = || DbError::Connection("Sesión SQLite cerrada".to_string());
+        // From now on, and not when its turn comes: it can already be cancelled.
+        let operation = self.cancellation.begin();
         let (reply, answer) = oneshot::channel();
         self.cmd_tx.send(command(reply)).map_err(|_| closed())?;
-        answer.await.map_err(|_| closed())?
+        match answer.await.map_err(|_| closed())? {
+            // SQLite does not always say it with its code.
+            Err(DbError::Query(_)) if operation.is_cancelled() => Err(DbError::Cancelled),
+            result => result,
+        }
     }
 }
 
@@ -264,6 +277,7 @@ fn run_worker(
     guard: &MigrationGuard,
     commands: &mpsc::Receiver<WorkerCommand>,
     tx_state: &AtomicU8,
+    cancellation: &Cancellation,
 ) {
     let mut paused: Option<PausedRead> = None;
     let mut next = None;
@@ -272,6 +286,10 @@ fn run_worker(
             continue;
         };
         let end = match command {
+            WorkerCommand::Execute { reply, .. } if cancellation.is_requested() => {
+                let _ = reply.send(Err(DbError::Cancelled));
+                ReadEnd::default()
+            }
             WorkerCommand::Execute {
                 sql,
                 options,

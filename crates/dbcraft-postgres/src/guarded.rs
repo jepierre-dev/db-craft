@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use dbcraft_core::services::postgres_functions::forbidden_in_read;
 use dbcraft_core::{
     split_statements, CancelHandle, ConnectionConfig, DbError, EngineKind, GuardedAction,
     GuardedDriver, GuardedRequest, GuardedRows, GuardedSession, ReadLimits, StreamConnector,
@@ -17,10 +18,9 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Row, Statement, Transaction};
 
+use crate::cancelling::PostgresCancelHandle;
 use crate::driver::{connect_client, map_pg_err, PostgresDriver};
-use crate::guarded_functions::forbidden_call;
 use crate::guarded_values::{bounded_columns, read_cell};
-use crate::session::PostgresCancelHandle;
 
 /// Waiting for the lock of a migration would hold a connection for nothing.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(3);
@@ -165,7 +165,7 @@ fn single_query(sql: &str) -> Result<&str, DbError> {
     let [statement] = statements.as_slice() else {
         return Err(rejected("hay que enviar exactamente una sentencia"));
     };
-    if let Some(name) = forbidden_call(statement.sql) {
+    if let Some(name) = forbidden_in_read(statement.sql) {
         return Err(blocked(&format!(
             "«{name}» no está permitido a los agentes"
         )));

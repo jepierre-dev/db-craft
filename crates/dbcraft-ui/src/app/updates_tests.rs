@@ -12,6 +12,7 @@ use super::tests::{Harness, TempDir};
 use super::updates::Updates;
 use crate::state::updates::UpdateStep;
 use crate::state::ConfirmedAction;
+use crate::test_frames::draw_app;
 
 #[path = "../../../dbcraft-update/tests/common/mod.rs"]
 mod common;
@@ -620,8 +621,7 @@ fn frame_behind(h: &mut Harness) {
         ..egui::RawInput::default()
     };
     let (app, ctx) = (&mut h.app, h.ctx.clone());
-    let mut frame = eframe::Frame::_new_kittest();
-    let _ = ctx.run(input, |ctx| eframe::App::update(app, ctx, &mut frame));
+    let _ = draw_app(&ctx, app, input);
 }
 
 #[test]

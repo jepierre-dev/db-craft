@@ -1,8 +1,9 @@
 //! The shared lexer against the server: what PostgreSQL runs is what the warnings have read.
 //! Ignored by default, like the rest of the live tests: see `live.rs`.
 use dbcraft_core::{
-    assess_risk, split_statements, tokenize_for, tries_to_write, ConnectionConfig, DatabaseDriver,
-    DatabaseSession, DbError, EngineKind, ExecutionOutcome, QueryOptions, ResultSet,
+    assess_risk, review_write, split_statements, tokenize_for, tries_to_write, ConnectionConfig,
+    DatabaseDriver, DatabaseSession, DbError, EngineKind, ExecutionOutcome, QueryOptions,
+    RefusalReason, ResultSet,
 };
 use dbcraft_postgres::PostgresDriver;
 
@@ -103,4 +104,64 @@ async fn both_see_the_same_columns_in_any_text() {
         assert_eq!(found.columns.len(), commas.count() + 1, "{sql:?}");
     }
     assert!(accepted > 500, "{accepted}");
+}
+
+/// What the review of a proposal admits has to fit in the transaction that DB Craft opens.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn what_the_review_admits_runs_in_one_transaction() {
+    const SCRIPT: &str = "
+        CREATE SCHEMA review_live;
+        CREATE TYPE review_live.mood AS ENUM ('ok');
+        ALTER TYPE review_live.mood ADD VALUE 'mal';
+        CREATE SEQUENCE review_live.s;
+        CREATE TABLE review_live.t (id int PRIMARY KEY, a int, owner text);
+        CREATE TABLE review_live.u (id int REFERENCES review_live.t ON DELETE CASCADE);
+        CREATE UNIQUE INDEX i ON review_live.t (lower(owner));
+        CREATE VIEW review_live.v AS SELECT * FROM review_live.t;
+        CREATE MATERIALIZED VIEW review_live.m AS SELECT 1 AS a;
+        COMMENT ON TABLE review_live.t IS 'x';
+        INSERT INTO review_live.t VALUES (nextval('review_live.s'), 1, 'a') ON CONFLICT DO NOTHING;
+        WITH d AS (UPDATE review_live.t SET a = 2 RETURNING *) SELECT * FROM d;
+        MERGE INTO review_live.t USING (SELECT 1 AS id) x ON t.id = x.id
+            WHEN MATCHED THEN UPDATE SET a = 3;
+        DELETE FROM ONLY (review_live.t) WHERE a = 9;
+        TRUNCATE review_live.t CASCADE;
+        ALTER TABLE review_live.t DROP COLUMN a CASCADE;
+        DROP SCHEMA review_live CASCADE";
+    let mut session = open(&config()).await;
+    let s = session.as_mut();
+    run(s, "BEGIN").await.unwrap();
+    let review = review_write(SCRIPT, ENGINE).unwrap();
+    assert_eq!(review.statements.len(), 17);
+    for statement in review.statements {
+        let sql = &SCRIPT[statement.range];
+        run(s, sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    run(s, "ROLLBACK").await.unwrap();
+}
+
+/// Those that cannot run inside a transaction, according to the server.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn what_does_not_fit_in_a_transaction_is_refused_before() {
+    let mut session = open(&config()).await;
+    let s = session.as_mut();
+    for sql in [
+        "VACUUM",
+        "CREATE DATABASE review_never",
+        "ALTER SYSTEM SET work_mem = '4MB'",
+        "CREATE INDEX CONCURRENTLY i ON pg_temp.review_t (a)",
+        "DROP INDEX CONCURRENTLY pg_temp.review_i",
+    ] {
+        let refusal = review_write(sql, ENGINE).unwrap_err();
+        assert_eq!(refusal.reason, RefusalReason::OutsideTransaction, "{sql}");
+        run(s, "BEGIN").await.unwrap();
+        run(s, "CREATE TEMP TABLE review_t (a int)").await.unwrap();
+        run(s, "CREATE INDEX review_i ON pg_temp.review_t (a)")
+            .await
+            .unwrap();
+        assert!(run(s, sql).await.is_err(), "{sql}");
+        run(s, "ROLLBACK").await.unwrap();
+    }
 }

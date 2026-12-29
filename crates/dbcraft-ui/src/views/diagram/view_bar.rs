@@ -116,13 +116,25 @@ fn age(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
             "La base cambió: se actualizará cuando termines".to_string(),
             p.warning,
         ),
+        _ if diagram.layout_error.is_some() => {
+            ("No se pudo ordenar el diagrama".to_string(), p.danger)
+        }
+        // It stays until another read ends well: what is drawn may no longer be true.
+        read if diagram.error.is_some() && !is_checking => {
+            let age = read.map(|age| format!(": esto se leyó {age}"));
+            let text = format!("No se pudo actualizar{}", age.unwrap_or_default());
+            (text, p.danger)
+        }
         Some(age) if is_checking => (format!("Leído {age}, comprobando..."), p.text_muted),
         Some(age) => (format!("Leído {age}"), p.text_muted),
         None if is_checking => ("Leyendo...".to_string(), p.text_muted),
         None => return,
     };
     ui.add_space(4.0);
-    ui.label(RichText::new(text).color(color).size(12.0));
+    let label = ui.label(RichText::new(text).color(color).size(12.0));
+    if let Some(error) = diagram.layout_error.as_ref().or(diagram.error.as_ref()) {
+        label.on_hover_text(error);
+    }
     if is_checking {
         ui.add(egui::Spinner::new().size(14.0));
     }
@@ -142,7 +154,7 @@ fn view_menu(diagram: &DiagramState, ui: &mut Ui, p: &Palette) -> Option<Request
             let current = same_place(&diagram.view, &view);
             if ui.selectable_label(current, text).clicked() {
                 chosen = Some(view);
-                ui.close_menu();
+                ui.close();
             }
         };
         let all = format!("Todas las tablas ({})", source.keys.len());
@@ -250,8 +262,7 @@ fn left_out(diagram: &DiagramState, ui: &mut Ui, p: &Palette) {
     let label = theme::elided(ui, &text, FontId::proportional(12.0), p.warning, room);
     let (rect, response) = ui.allocate_exact_size(label.size(), egui::Sense::hover());
     ui.painter().galley(rect.min, label, p.warning);
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str()));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.as_str()));
     response.on_hover_ui(|ui| {
         ui.set_max_width(420.0);
         if left_out.total > 0 {

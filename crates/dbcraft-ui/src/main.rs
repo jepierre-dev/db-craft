@@ -5,8 +5,12 @@ mod app;
 #[cfg(test)]
 #[path = "../../dbcraft-schema/tests/common/full_speed.rs"]
 mod full_speed;
+#[cfg(test)]
+mod live_names_tests;
 mod runtime;
 mod state;
+#[cfg(test)]
+mod test_frames;
 mod theme;
 mod views;
 
@@ -84,6 +88,7 @@ fn main() -> eframe::Result<()> {
             let app = DbCraftApp::new(cc, registry, store, pool);
             let app = app.with_updates(updater);
             let app = app.with_browser(Arc::new(webbrowser::open));
+            let app = app.with_agent_writes();
             Ok(Box::new(app.with_agent_apps(std::sync::Arc::new(|| {
                 AgentApps {
                     paths: ClientPaths::from_system(),

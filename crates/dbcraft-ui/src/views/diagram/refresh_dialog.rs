@@ -20,9 +20,9 @@ pub fn render_refresh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let p = app.palette();
     let mut choice = None;
     let has_conflicts = !conflicts.is_empty();
-    let id = egui::Id::new("refresh_dialog").with(&conflicts);
+    let id = egui::Id::unique("refresh_dialog").with(&conflicts);
     let is_new = question::is_new(ctx, id);
-    let modal = egui::Modal::new(egui::Id::new("refresh_dialog"))
+    let modal = egui::Modal::new(egui::Id::unique("refresh_dialog"))
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
             ui.push_id(id, |ui| {

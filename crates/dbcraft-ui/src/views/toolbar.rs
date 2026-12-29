@@ -7,7 +7,8 @@ use crate::views::{database_label, engine_tag};
 
 /// Integrated 38px frameless JetBrains New UI Titlebar + Main Header Bar.
 /// Supports window drag, double-click maximize/restore, and custom vector window controls.
-pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
+pub fn render_top_bar(app: &mut DbCraftApp, root: &mut egui::Ui) {
+    let ctx = &root.ctx().clone();
     let p = app.palette();
     let frame = egui::Frame::new().fill(p.bg_panel).inner_margin(Margin {
         left: 10,
@@ -16,16 +17,17 @@ pub fn render_top_bar(app: &mut DbCraftApp, ctx: &egui::Context) {
         bottom: 0,
     });
 
-    egui::TopBottomPanel::top("top_toolbar")
-        .exact_height(38.0)
+    egui::Panel::top("top_toolbar")
+        .exact_size(38.0)
+        .show_separator_line(false)
         .frame(frame)
-        .show(ctx, |ui| {
+        .show(root, |ui| {
             let full_rect = ui.max_rect();
 
             // Background drag / double-click maximize interaction on empty titlebar space
             let drag_resp = ui.interact(
                 full_rect,
-                egui::Id::new("custom_titlebar_drag"),
+                egui::Id::unique("custom_titlebar_drag"),
                 Sense::click_and_drag(),
             );
             if drag_resp.drag_started_by(egui::PointerButton::Primary) {
@@ -274,7 +276,7 @@ fn brand(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
         ui.label(name.size(13.5).strong());
     });
     let rect = content.response.rect.expand2(Vec2::new(4.0, 2.0));
-    let response = ui.interact(rect, egui::Id::new("brand"), Sense::click());
+    let response = ui.interact(rect, egui::Id::unique("brand"), Sense::click());
     if response.hovered() {
         let fill = egui::Shape::rect_filled(rect, CornerRadius::same(6), p.bg_hover);
         ui.painter().set(background, fill);

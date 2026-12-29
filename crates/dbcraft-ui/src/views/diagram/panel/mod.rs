@@ -125,7 +125,7 @@ fn mark(ui: &mut Ui, p: &Palette, status: Option<dbcraft_design::Status>) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(10.0, 22.0), egui::Sense::hover());
     super::marks::paint(ui.painter(), p, rect.center(), 9.0, mark);
     if !tip.is_empty() {
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, tip));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tip));
         response.on_hover_text(tip);
     }
 }

@@ -4,7 +4,9 @@ use std::sync::Arc;
 use crate::domain::{
     ConnectionConfig, DbError, EngineCapabilities, EngineKind, ServerInfo, SshError,
 };
-use crate::ports::{DatabaseDriver, DatabaseSession, StreamConnector, TunnelProvider};
+use crate::ports::{
+    DatabaseDriver, DatabaseSession, Foresight, StreamConnector, TunnelProvider, WriteSession,
+};
 
 /// Multi-engine registry mapping `EngineKind` to its concrete `DatabaseDriver` adapter.
 #[derive(Default, Clone)]
@@ -59,6 +61,52 @@ impl DriverRegistry {
         match self.tunnel(config).await? {
             Some(tunnel) => driver.open_session_through(config, tunnel).await,
             None => driver.open_session(config).await,
+        }
+    }
+
+    /// For a change that an agent proposed and the user approved. The connections where agents may
+    /// not write are refused here, before going anywhere, so no caller can forget it.
+    pub async fn open_writer(
+        &self,
+        config: &ConnectionConfig,
+    ) -> Result<Box<dyn WriteSession>, DbError> {
+        if let Some(refusal) = config.refuses_agent_writes() {
+            return Err(DbError::Blocked(refusal.to_string()));
+        }
+        let driver = self.driver(config)?;
+        match self.tunnel(config).await? {
+            Some(tunnel) => driver.open_writer_through(config, tunnel).await,
+            None => driver.open_writer(config).await,
+        }
+    }
+
+    /// Whether `foresee` needs the secrets of the connection.
+    pub fn connects_to_foresee(&self, config: &ConnectionConfig, statements: &[&str]) -> bool {
+        self.driver(config)
+            .is_ok_and(|driver| driver.connects_to_foresee(statements))
+    }
+
+    /// Before asking the user about a change. Nobody has asked for it yet, so it never logs in to
+    /// an SSH server: it only uses a tunnel that is already open.
+    pub async fn foresee(
+        &self,
+        config: &ConnectionConfig,
+        statements: &[&str],
+    ) -> Result<Foresight, DbError> {
+        if let Some(refusal) = config.refuses_agent_writes() {
+            return Err(DbError::Blocked(refusal.to_string()));
+        }
+        let driver = self.driver(config)?;
+        let Some(ssh) = config
+            .ssh
+            .as_ref()
+            .filter(|_| driver.connects_to_foresee(statements))
+        else {
+            return driver.foresee(config, statements).await;
+        };
+        match self.tunnels()?.existing(ssh).await {
+            Some(tunnel) => driver.foresee_through(config, tunnel, statements).await,
+            None => Err(SshError::ConnectionLost.into()),
         }
     }
 

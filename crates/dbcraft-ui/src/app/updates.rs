@@ -13,8 +13,8 @@ use crate::runtime::updates::{UpdateEvent, UpdateJob};
 use crate::state::updates::{plain_notes, Found, UpdateStep};
 use crate::state::Level;
 
-/// Whether to look for versions if the user has said nothing. Pending the decision of the maintainer:
-/// see `docs/design/SELF_UPDATE.md`.
+/// Whether to look for versions if the user has said nothing. Decided by the maintainer: see
+/// `docs/design/SELF_UPDATE.md`.
 const AUTOMATIC_BY_DEFAULT: bool = true;
 
 pub(super) const AUTOMATIC: &str = "update_check";
@@ -241,6 +241,30 @@ impl DbCraftApp {
         }
     }
 
+    /// An update can wait. What was approved, or a permission that is being saved, cannot be lost
+    /// because of it, not even after asking. Whether the window has to stay.
+    pub(super) fn holds_restart(&mut self) -> bool {
+        if !self.is_restarting() {
+            return false;
+        }
+        let why = if self.write_lost_on_exit().is_some() {
+            "todavía se está ejecutando un cambio que aprobaste"
+        } else if self.permission_lost_on_exit().is_some() || self.is_saving_agent_access() {
+            "todavía se está guardando un permiso de los agentes de IA"
+        } else {
+            return false;
+        };
+        self.close_confirmed = false;
+        // Also the question of closing, if it was the way here.
+        self.cancel_confirmation();
+        self.forget_restart();
+        let text = format!(
+            "DB Craft no se ha reiniciado: {why}. Cuando termine, reinicia desde «Actualizaciones»."
+        );
+        self.messages.notify(Level::Warning, text);
+        true
+    }
+
     pub(super) fn is_restarting(&self) -> bool {
         self.updating.as_ref().is_some_and(|u| u.restart)
     }
@@ -407,6 +431,13 @@ impl DbCraftApp {
         *asked_at = Some(now);
         if self.told().as_deref() == Some(ANSWERED) && self.read_update_settings() {
             self.updates.notice = false;
+        }
+    }
+
+    /// Something is painted instead of the notice, so that time is not of reading it.
+    pub(crate) fn stop_reading_notice(&mut self) {
+        if let Some(updating) = &mut self.updating {
+            updating.notice.seen_at = None;
         }
     }
 

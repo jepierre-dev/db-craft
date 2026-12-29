@@ -44,7 +44,8 @@ impl DbCraftApp {
         self.diagram.as_ref().is_some_and(|diagram| {
             // A read brings the whole database, whatever the view.
             let has_view = diagram.view == *view || diagram.reading.is_some();
-            same && diagram.error.is_none() && has_view
+            let has_failed = diagram.error.is_some() && diagram.source.is_none();
+            same && !has_failed && has_view
         })
     }
 
@@ -120,7 +121,9 @@ impl DbCraftApp {
         let read_id = self.next_run_id;
         self.next_run_id += 1;
         diagram.reading = Some(read_id);
-        diagram.error = None;
+        if diagram.source.is_none() {
+            diagram.error = None;
+        }
         self.worker.send(UiCommand::ReadDiagram {
             epoch: active.epoch,
             read_id,
@@ -167,19 +170,21 @@ impl DbCraftApp {
         diagram.reading = None;
         match result {
             Ok(DiagramRead::Changed(source)) => {
+                diagram.error = None;
                 self.show_read(source, Some(Instant::now()));
                 // It is already in memory: the suggestions only have to know.
                 self.refresh_completion_schema();
             }
             Ok(DiagramRead::Unchanged | DiagramRead::Kept { .. }) => {
+                diagram.error = None;
                 diagram.keeps_changes = false;
                 diagram.read_at = Some(Instant::now());
             }
             Err(err) => {
                 diagram.keeps_changes = false;
                 let text = format!("No se pudo leer la base de datos para el diagrama: {err}");
+                diagram.error = Some(text.clone());
                 if diagram.source.is_none() {
-                    diagram.error = Some(text.clone());
                     self.messages.log(Level::Error, text);
                 } else {
                     self.messages.notify(Level::Error, text);

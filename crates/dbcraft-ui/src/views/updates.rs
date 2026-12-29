@@ -23,7 +23,7 @@ pub fn render_updates_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
         return;
     }
     let p = app.palette();
-    let id = egui::Id::new("updates_dialog");
+    let id = egui::Id::unique("updates_dialog");
     let is_new = question::is_new(ctx, id);
     let current = app.current_version();
     let updates = &app.updates;

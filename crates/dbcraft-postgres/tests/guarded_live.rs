@@ -222,6 +222,33 @@ async fn every_attempt_to_write_or_escape_is_rejected() {
     );
 }
 
+/// The engine would run all of these in a read-only transaction.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn functions_that_go_beyond_the_transaction_are_not_called() {
+    let _turn = Turn::take();
+    for sql in [
+        "SELECT ts_rewrite('a'::tsquery, 'SELECT ''a''::tsquery, ''b''::tsquery')::text",
+        "SELECT ('SELECT ''a''::tsvector'::text).ts_stat::text",
+        "SELECT (0).pg_terminate_backend",
+        "SELECT s.pg_terminate_backend FROM generate_series(0, 0) AS s",
+        "SELECT (ARRAY[0])[1].\"pg_cancel_backend\"",
+        "SELECT lo_from_bytea(0, 'x')",
+        "SELECT table_to_xml('pg_class', true, true, '')::text",
+        "SELECT pg_export_snapshot()",
+    ] {
+        for action in [GuardedAction::Rows, GuardedAction::Plan] {
+            let result = read_with(sql, action, limits()).await;
+            assert!(
+                matches!(result, Err(DbError::Blocked(_))),
+                "{action:?} {sql}: {result:?}"
+            );
+        }
+    }
+    let slots = read("SELECT count(*) FROM pg_catalog.pg_replication_slots").await;
+    assert!(slots.is_ok(), "{slots:?}");
+}
+
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn what_was_blocked_is_told_apart_from_a_mistake() {

@@ -3,7 +3,7 @@ use egui::{vec2, FontId, Key, Modifiers, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
 use crate::state::{ParameterEntry, ParameterKind};
-use crate::theme::{self, sql_highlight, Palette};
+use crate::theme::{self, exact_text, sql_highlight, Palette};
 
 /// Asks for the values of the `:name` parameters and shows the SQL that will run.
 pub fn render_parameter_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
@@ -20,7 +20,7 @@ pub fn render_parameter_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let enter = in_field && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     let (mut run, mut cancel) = (enter, false);
 
-    let modal = egui::Modal::new(egui::Id::new("parameter_dialog"))
+    let modal = egui::Modal::new(egui::Id::unique("parameter_dialog"))
         .frame(theme::modal_frame(&p, mode))
         .show(ctx, |ui| {
             ui.set_width(520.0);
@@ -84,8 +84,10 @@ fn field(ui: &mut egui::Ui, p: &Palette, name: &str, entry: &mut ParameterEntry,
             .add_enabled(
                 !null,
                 TextEdit::singleline(&mut entry.text)
+                    .layouter(&mut exact_text::line())
                     .hint_text(theme::placeholder(hint, p))
                     // A grid cell offers no width on its first frame, so the field sets its own.
+                    .margin(theme::FIELD_MARGIN)
                     .min_size(vec2(230.0, 0.0)),
             )
             .labelled_by(label.id);
@@ -115,13 +117,14 @@ fn preview(ui: &mut egui::Ui, p: &Palette, sql: &str) {
         .max_height(160.0)
         .show(ui, |ui| {
             let font = FontId::monospace(12.5);
-            let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
-                let job = sql_highlight::highlight_sql(text, font.clone(), p, wrap);
-                ui.fonts(|f| f.layout_job(job))
+            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                let job = sql_highlight::highlight_sql(text.as_str(), font.clone(), p, wrap);
+                exact_text::layout(ui, job)
             };
             let mut text = sql;
             ui.add(
                 TextEdit::multiline(&mut text)
+                    .margin(theme::TEXT_MARGIN)
                     .desired_width(ui.available_width())
                     .desired_rows(1)
                     .layouter(&mut layouter),

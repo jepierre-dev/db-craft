@@ -4,17 +4,22 @@ Being light is what sets DB Craft apart, so it is measured instead of assumed.
 
 ## Baseline
 
-Version 0.3.0, built on 2026-12-23, on Windows 11 with an Intel Core Ultra 7 255H and 64 GB of RAM:
+Version 0.4.0, built on 2026-12-28 and measured with `scripts/measure.ps1`, on Windows 11 with an Intel Core Ultra 7 255H and 64 GB of RAM:
 
 | Metric | Median | Range | Samples |
 |---|---|---|---|
-| Binary size, without `dbcraft-mcp` | 20.0 MB | | 1 |
-| Startup to first frame | 147 ms | 140–161 ms | 15 launches |
-| Private memory, idle | 67 MB | 67–68 MB | 3 launches |
-| Working set, idle | 109 MB | 109–110 MB | 3 launches |
-| CPU, idle | 0.0% of one core | 0.0–1.6% | 30 seconds |
+| Binary size, without `dbcraft-mcp` | 23.7 MB | | 1 |
+| Startup to first frame | 182 ms | 153–207 ms | 15 launches |
+| Private memory, idle | 66 MB | 66–66 MB | 3 launches |
+| Working set, idle | 100 MB | 100–100 MB | 3 launches |
+| CPU, idle | 0.0% of one core | 0.0–1.6% | 25 seconds |
 
-Version 0.2.0 took 14.5 MB, 160 ms, 64 MB, 97 MB and 0.0%.
+Startup changes from one run of the script to the next: two more gave 170 and 185 ms, and a build of the same day, a few changes earlier, 155 and 165 ms. Here 1 MB is 1,048,576 bytes.
+
+| Earlier versions | Binary | Startup | Private memory | Working set | CPU |
+|---|---|---|---|---|---|
+| 0.3.0 | 20.0 MB | 147 ms | 67 MB | 109 MB | 0.0% |
+| 0.2.0 | 14.5 MB | 160 ms | 64 MB | 97 MB | 0.0% |
 
 ## Measuring
 
@@ -37,7 +42,7 @@ Figures taken before that change are marked with † in this document.
 
 ## Large results
 
-Before and after reading by pages, storing rows by columns and painting only the visible cells. Measured on 2026-12-23 on the same computer, in release and at full speed, alternating both versions built with the same options.
+Before and after reading by pages, storing rows by columns and painting only the visible cells. Measured on 2026-12-23 on the same computer, in release and at full speed, alternating both versions built with the same options. It was before version 0.4.0, which draws with a newer egui: the times per frame, here and in "Results that go to disk", have not been measured again.
 
 | Metric | Before | After |
 |---|---|---|
@@ -95,6 +100,8 @@ cargo test --release --locked -p dbcraft-ui spill_cost_in_memory -- --ignored --
 ```
 
 ## Writing in the editor
+
+Measured before version 0.4.0, which draws with a newer egui, and not repeated since.
 
 CPU of the frame that receives a letter, in the middle of the text, without the graphics card. Medians in ms, with suggestions off and on, and the time from the letter until the list is up to date, which includes a pause of 50 ms on purpose:
 

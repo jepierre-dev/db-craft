@@ -22,7 +22,7 @@ impl Bench {
         let id = ObjectId::generate();
         let folder = std::env::temp_dir().join(format!("dbcraft-test-{}", &id.as_str()[2..]));
         std::fs::create_dir(&folder).unwrap();
-        let conn = Connection::open(folder.join("a.db")).unwrap();
+        let mut conn = Connection::open(folder.join("a.db")).unwrap();
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              CREATE TABLE p (id INTEGER PRIMARY KEY, a TEXT);
@@ -41,7 +41,7 @@ impl Bench {
         assert!(plan.steps.len() > 8 && plan.checks.len() == 2);
         Self {
             folder,
-            cancellation: Arc::new(Cancellation::new(conn.get_interrupt_handle())),
+            cancellation: Arc::new(Cancellation::new(&mut conn).unwrap()),
             conn,
             config: ConnectionConfig::sqlite_memory("x"),
             request: MigrationRequest {
@@ -107,8 +107,7 @@ fn a_cancellation_between_two_statements_is_never_lost() {
         match bench.apply(at, move || cancellation.request()) {
             Ok(report) => break report,
             Err(error) => {
-                let text = error.to_string().to_lowercase();
-                assert!(text.contains("por el usuario"), "{at}: {error}");
+                assert!(error.to_string().contains(CANCELLED), "{at}: {error}");
                 let MigrationError::Failed { backups, .. } = &error else {
                     panic!("{error}");
                 };
@@ -147,19 +146,19 @@ fn a_cancellation_only_affects_its_own_operation() {
 #[test]
 fn nothing_interrupts_the_commit() {
     let bench = Bench::new();
-    let count = |operation: Option<&Operation>| {
+    let count = |is_closed: bool| {
+        let operation = bench.cancellation.begin();
         let mut stmt = bench.conn.prepare("SELECT 1 UNION ALL SELECT 2").unwrap();
         let mut rows = stmt.query([]).unwrap();
         rows.next().unwrap();
-        if let Some(operation) = operation {
+        if is_closed {
             operation.close().unwrap();
         }
         bench.cancellation.request();
         rows.next().map(|row| row.is_some())
     };
-    assert!(count(None).is_err(), "this is how an interruption looks");
-    let operation = bench.cancellation.begin();
-    assert!(count(Some(&operation)).unwrap());
+    assert!(count(false).is_err(), "this is how an interruption looks");
+    assert!(count(true).unwrap());
 }
 
 #[test]

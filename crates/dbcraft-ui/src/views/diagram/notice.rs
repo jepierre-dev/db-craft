@@ -2,7 +2,7 @@ use egui::{Align, Layout, Rect, RichText, TextEdit, Ui, UiBuilder};
 
 use super::Request;
 use crate::state::{DiagramState, DiagramView, MANY_TABLES};
-use crate::theme::{self, Icon, Palette};
+use crate::theme::{self, exact_text, Icon, Palette};
 use crate::views::count;
 
 const WIDTH: f32 = 420.0;
@@ -33,7 +33,7 @@ pub fn render(
         egui::pos2(rect.center().x + width * 0.5, rect.bottom()),
     );
     let layout = Layout::top_down(Align::Center);
-    ui.allocate_new_ui(UiBuilder::new().max_rect(area).layout(layout), |ui| {
+    ui.scope_builder(UiBuilder::new().max_rect(area).layout(layout), |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         let muted = |text: &str| RichText::new(text).color(p.text_muted).size(13.0);
         if diagram.reading.is_some() {
@@ -42,7 +42,7 @@ pub fn render(
             if ui.add(theme::secondary_button(p, "Cancelar")).clicked() {
                 *request = Some(Request::CancelRead);
             }
-        } else if let Some(error) = &diagram.error {
+        } else if let Some(error) = diagram.layout_error.as_ref().or(diagram.error.as_ref()) {
             ui.label(RichText::new(error).color(p.danger).size(13.0));
             let retry = theme::secondary_button(p, "Reintentar");
             if can_refresh && ui.add(retry).clicked() {
@@ -88,7 +88,8 @@ fn offer_a_part(
 
     ui.add(
         TextEdit::singleline(&mut diagram.search)
-            .id(egui::Id::new("diagram_large_search"))
+            .layouter(&mut exact_text::line())
+            .id(egui::Id::unique("diagram_large_search"))
             .hint_text(theme::placeholder("Buscar tabla", p))
             .margin(egui::Margin::symmetric(7, 4))
             .desired_width(f32::INFINITY),

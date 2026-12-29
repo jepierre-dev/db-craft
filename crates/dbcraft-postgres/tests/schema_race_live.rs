@@ -64,17 +64,15 @@ async fn drop_all(session: &mut Session) {
     run(session, "DROP SCHEMA IF EXISTS @ CASCADE").await;
 }
 
-/// Leaves the drop pending, and commits it once somebody waits for the table.
+/// Leaves the drop pending, and commits it once somebody waits for it. The queries of a read are
+/// sent together in no fixed order, so the first one to wait may need the view and not the table.
 async fn drop_under_a_reader(other: &mut Session, sql: &str, reader: impl std::future::Future) {
-    let oid = run(other, "SELECT '@.t'::regclass::oid::bigint").await;
-    let waiting = format!(
-        "SELECT 1 FROM pg_locks WHERE NOT granted AND relation = {}",
-        oid.unwrap().display_compact()
-    );
+    let waiting = "SELECT 1 FROM pg_locks WHERE NOT granted AND relation IS NOT NULL \
+                   AND pg_backend_pid() = ANY (pg_blocking_pids(pid))";
     run(other, "BEGIN").await;
     run(other, sql).await;
     let commit = async {
-        while run(other, &waiting).await.is_none() {
+        while run(other, waiting).await.is_none() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         run(other, "COMMIT").await;
@@ -83,7 +81,7 @@ async fn drop_under_a_reader(other: &mut Session, sql: &str, reader: impl std::f
     let limit = Duration::from_secs(20);
     tokio::time::timeout(limit, both)
         .await
-        .expect("nobody waited for the table");
+        .expect("nobody waited for the drop");
 }
 
 fn table() -> ObjectPath {

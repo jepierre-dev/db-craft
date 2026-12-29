@@ -1,7 +1,8 @@
 //! The shared lexer against the engine: what SQLite runs is what the warnings have read.
 use dbcraft_core::{
-    assess_risk, split_statements, tokenize_for, tries_to_write, ConnectionConfig, DatabaseDriver,
-    DatabaseSession, DbError, EngineKind, ExecutionOutcome, QueryOptions, ResultSet, TokenKind,
+    assess_risk, review_write, split_statements, tokenize_for, tries_to_write, ConnectionConfig,
+    DatabaseDriver, DatabaseSession, DbError, EngineKind, ExecutionOutcome, QueryOptions,
+    RefusalReason, ResultSet, TokenKind,
 };
 use dbcraft_sqlite::SqliteDriver;
 
@@ -105,4 +106,44 @@ async fn both_see_the_same_columns_in_any_text() {
             .all(|t| t.kind != TokenKind::Symbol || t.text(&sql) != "\\"));
     }
     assert!(accepted > 1_000, "{accepted}");
+}
+
+/// What the review of a proposal admits has to fit in the transaction that DB Craft opens.
+#[tokio::test]
+async fn what_the_review_admits_runs_in_one_transaction() {
+    const SCRIPT: &str = "
+        CREATE TABLE t (id INTEGER PRIMARY KEY, [a'b] TEXT);
+        CREATE UNIQUE INDEX i ON t (`a'b`);
+        CREATE VIEW v AS SELECT * FROM t;
+        INSERT OR REPLACE INTO t VALUES (1, 'x''; y') RETURNING id;
+        WITH x AS (SELECT 1 AS id) UPDATE t SET [a'b] = 'z' WHERE id IN (SELECT id FROM x);
+        ALTER TABLE t ADD COLUMN c;
+        ALTER TABLE t DROP COLUMN [c];
+        DELETE FROM t;
+        DROP VIEW v; DROP TABLE t";
+    let mut session = open().await;
+    let s = session.as_mut();
+    run(s, "BEGIN").await.unwrap();
+    let review = review_write(SCRIPT, ENGINE).unwrap();
+    assert_eq!(review.statements.len(), 10);
+    for statement in review.statements {
+        let sql = &SCRIPT[statement.range];
+        run(s, sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    run(s, "ROLLBACK").await.unwrap();
+}
+
+/// Why `ON CONFLICT ROLLBACK` is refused: what comes next would run on its own.
+#[tokio::test]
+async fn a_conflict_can_end_the_transaction() {
+    let mut session = open().await;
+    let s = session.as_mut();
+    run(s, "CREATE TABLE t (a UNIQUE)").await.unwrap();
+    run(s, "BEGIN").await.unwrap();
+    run(s, "INSERT INTO t VALUES (1)").await.unwrap();
+    let sql = "INSERT OR ROLLBACK INTO t VALUES (1)";
+    assert!(run(s, sql).await.is_err());
+    assert!(run(s, "COMMIT").await.is_err(), "there is no transaction");
+    let refusal = review_write(sql, ENGINE).unwrap_err();
+    assert_eq!(refusal.reason, RefusalReason::Transaction);
 }

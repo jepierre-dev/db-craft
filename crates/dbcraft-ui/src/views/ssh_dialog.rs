@@ -1,12 +1,10 @@
 use dbcraft_core::{HostFingerprint, SshAuthMethod};
-use egui::{Event, Key, Label, RichText, TextEdit};
+use egui::{Key, Label, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
 use crate::state::{SshPrompt, SshQuestion, SshRetry};
 use crate::theme::{self, Palette};
-
-/// Time to notice the question: a click or a key meant for what was there before is ignored.
-const SETTLE_SECONDS: f64 = 0.6;
+use crate::views::question::{deliberate, show_focus, SETTLE_SECONDS};
 
 enum Choice {
     Trust,
@@ -26,7 +24,7 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let settled = now - *prompt.shown_at.get_or_insert(now) >= SETTLE_SECONDS;
     let mut choice = None;
 
-    let modal = egui::Modal::new(egui::Id::new("ssh_dialog"))
+    let modal = egui::Modal::new(egui::Id::unique("ssh_dialog"))
         .frame(theme::modal_frame(&p, mode))
         .show(ctx, |ui| {
             ui.set_width(480.0);
@@ -100,24 +98,6 @@ fn unknown_host(
     choice
 }
 
-/// Enter never trusts a server, not even with the focus on the button. Space does, so that the
-/// mouse is not needed.
-fn deliberate(button: &egui::Response) -> bool {
-    let space = |event: &Event| {
-        matches!(
-            event,
-            Event::Key {
-                key: Key::Space,
-                pressed: true,
-                repeat: false,
-                ..
-            }
-        )
-    };
-    (button.clicked_by(egui::PointerButton::Primary) && theme::clicked_once(button))
-        || button.has_focus() && button.ctx.input(|i| i.events.iter().any(space))
-}
-
 /// Explains why the server was refused. There is no way to go on from here.
 fn refused_host(
     prompt: &SshPrompt,
@@ -188,6 +168,7 @@ fn passphrase(
     let field = ui.add(
         TextEdit::singleline(text)
             .password(true)
+            .margin(theme::FIELD_MARGIN)
             .desired_width(f32::INFINITY),
     );
     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -264,14 +245,4 @@ fn safe_button(ui: &mut egui::Ui, p: &Palette, label: &str, appearing: bool) -> 
     }
     show_focus(ui, p, &button);
     theme::clicked_once(&button)
-}
-
-/// Which button the keyboard would press matters here more than anywhere else.
-fn show_focus(ui: &egui::Ui, p: &Palette, button: &egui::Response) {
-    if button.has_focus() {
-        let stroke = egui::Stroke::new(1.5_f32, p.accent_fg);
-        let radius = egui::CornerRadius::same(6);
-        ui.painter()
-            .rect_stroke(button.rect, radius, stroke, egui::StrokeKind::Outside);
-    }
 }

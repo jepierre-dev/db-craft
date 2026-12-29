@@ -1,15 +1,21 @@
+mod approved_write;
 mod backup;
 mod cancellation;
 mod column_parser;
 mod ddl_parser;
 mod ddl_tokens;
 mod driver;
+mod foresight;
 mod guarded;
 mod introspection;
+mod key_changes;
 mod migrator;
 mod reader;
+mod replaced_rows;
+mod row_tally;
 mod schema_reader;
 mod session;
+mod side_effects;
 
 pub use driver::SqliteDriver;
 pub use session::SqliteSession;

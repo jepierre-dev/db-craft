@@ -191,8 +191,9 @@ impl DiagramState {
         let source = DiagramSource::from_model(schema);
         self.known = source.model.clone().filter(|_| was_read);
         self.read_at = was_read.then(Instant::now);
-        // Whatever was read before this is of no use now.
+        // Whatever was read before this, or could not be, is of no use now.
         self.late = None;
+        self.error = None;
         self.source = Some(Arc::new(source));
         self.draw_in_place();
         moved

@@ -3,7 +3,7 @@ use egui::{FontId, Id, Key, Margin, Modifiers, RichText, TextEdit, Ui};
 
 use super::{input, Request};
 use crate::state::DiagramState;
-use crate::theme::{self, icons, Icon, Palette};
+use crate::theme::{self, exact_text, icons, Icon, Palette};
 use crate::views::count;
 
 const MAX_RESULTS: usize = 8;
@@ -62,7 +62,7 @@ fn actions(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, canvas: Point) 
             ] {
                 if ui.button(label).clicked() {
                     request = Some(action);
-                    ui.close_menu();
+                    ui.close();
                 }
             }
         });
@@ -101,7 +101,7 @@ fn zoom_button(ui: &mut Ui, p: &Palette, enabled: bool, label: &str, tooltip: &s
 }
 
 fn search(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, canvas: Point) {
-    let id = Id::new("diagram_search");
+    let id = Id::unique("diagram_search");
     if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
         ui.memory_mut(|m| m.request_focus(id));
         diagram.search_open = true;
@@ -118,10 +118,11 @@ fn search(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, canvas: Point) {
     let field = ui.add_enabled(
         diagram.scene.is_some(),
         TextEdit::singleline(&mut diagram.search)
+            .layouter(&mut exact_text::line())
             .id(id)
             .hint_text(theme::placeholder("Buscar tabla (Ctrl+F)", p))
             .margin(Margin::symmetric(7, 4))
-            .desired_width(width),
+            .desired_width(width + 14.0),
     );
     if field.changed() {
         diagram.search_index = 0;

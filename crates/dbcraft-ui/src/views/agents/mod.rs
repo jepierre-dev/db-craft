@@ -16,20 +16,20 @@ use crate::theme::{self, Icon, Palette};
 const WIDTH: f32 = 340.0;
 const MIN_WIDTH: f32 = 290.0;
 
-pub fn render_agents_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
+pub fn render_agents_panel(app: &mut DbCraftApp, root: &mut egui::Ui) {
     let p = app.palette();
     // On a small window it must leave room for the console.
-    let max_width = (ctx.screen_rect().width() * 0.45).clamp(MIN_WIDTH, 560.0);
-    egui::SidePanel::left("agents_panel")
+    let max_width = (root.content_rect().width() * 0.45).clamp(MIN_WIDTH, 560.0);
+    egui::Panel::left("agents_panel")
         .resizable(true)
-        .default_width(WIDTH)
-        .width_range(MIN_WIDTH..=max_width)
+        .default_size(WIDTH)
+        .size_range(MIN_WIDTH..=max_width)
         .frame(
             egui::Frame::new()
                 .fill(p.bg_panel)
                 .inner_margin(Margin::same(8)),
         )
-        .show(ctx, |ui| {
+        .show(root, |ui| {
             header(app, ui, &p);
             // Whatever the tab, nobody should have to look for this.
             wrapped(
@@ -37,6 +37,7 @@ pub fn render_agents_panel(app: &mut DbCraftApp, ctx: &egui::Context) {
                 "Lo que un agente lee se envía al proveedor de su modelo.",
                 p.text_secondary,
             );
+            waiting_changes(app, ui, &p);
             ui.add_space(4.0);
             tabs(app, ui, &p);
             theme::hairline(ui, p.border);
@@ -71,6 +72,22 @@ fn header(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                 app.ask_agents(AgentRequest::ReadApps);
             }
         });
+    });
+}
+
+/// Changes that agents propose and nobody has answered yet.
+fn waiting_changes(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
+    let text = match app.agent_writes.waiting() {
+        0 => return,
+        1 => "1 cambio espera tu respuesta.".to_string(),
+        n => format!("{n} cambios esperan tu respuesta."),
+    };
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(text).color(p.warning).size(12.5));
+        if theme::clicked_once(&ui.add(theme::secondary_button(p, "Revisar"))) {
+            app.agent_writes.review();
+        }
     });
 }
 

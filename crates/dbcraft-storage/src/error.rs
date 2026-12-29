@@ -1,3 +1,4 @@
+use dbcraft_core::WriteRefusal;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -54,6 +55,26 @@ pub enum StorageError {
     #[error("no se pudo guardar el cambio anterior de esta conexión")]
     EarlierSaveFailed,
 
+    /// The permission stays as it was.
+    #[error("Los agentes no pueden escribir aquí: {0}")]
+    WritesRefused(WriteRefusal),
+
+    #[error("no se pudo cifrar lo que propone el agente")]
+    SealFailed,
+
     #[error("Datos corruptos en almacenamiento local: {0}")]
     CorruptData(String),
+}
+
+impl StorageError {
+    /// Another program has the local database locked. Nothing was read nor written, and it can be
+    /// tried again.
+    pub fn is_busy(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        let code = match self {
+            Self::Database(err) => err.sqlite_error_code(),
+            _ => None,
+        };
+        matches!(code, Some(DatabaseBusy | DatabaseLocked))
+    }
 }
