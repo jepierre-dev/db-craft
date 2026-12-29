@@ -77,6 +77,8 @@ mod write_cut_tests;
 mod write_dialog_tests;
 #[cfg(test)]
 mod write_reading_tests;
+#[cfg(test)]
+mod write_size_tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;

@@ -297,9 +297,8 @@ fn the_sign_is_all_in_sight_and_out_of_the_text() {
                             h.frame(Vec::new(), NONE);
                         }
                     }
-                    // Where the dialog does not fit, up or to the sides, there is nothing to
-                    // approve either.
-                    let is_out = is_painted(&mut h, "No cabe todo") || screen.x < 290.0;
+                    // Where the dialog does not fit there is nothing to approve either.
+                    let is_out = is_painted(&mut h, "No cabe todo");
                     assert!(found > 0 || is_out, "{window:?} at {zoom}");
                 }
             });
