@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/jepierre-dev/db-craft/actions/workflows/ci.yml"><img src="https://github.com/jepierre-dev/db-craft/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/jepierre-dev/db-craft/releases"><img src="https://img.shields.io/github/v/release/jepierre-dev/db-craft?include_prereleases" alt="Release" /></a>
+  <a href="https://github.com/jepierre-dev/db-craft/releases"><img src="https://img.shields.io/github/v/release/jepierre-dev/db-craft" alt="Release" /></a>
   <a href="./LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
 </p>
 
@@ -36,7 +36,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
 
 ## Status
 
-DB Craft is in early development. Every version so far is a pre-release. Always use the latest one: up to 0.3.0 a read-only connection could still write, up to 0.3.2 agents could call PostgreSQL functions that are not meant for them, and 0.1.0 does not encrypt PostgreSQL connections. The interface is only in Spanish for now.
+DB Craft is in early development, as its 0.x versions say. Always use the latest one: up to 0.3.0 a read-only connection could still write, up to 0.3.2 agents could call PostgreSQL functions that are not meant for them, and 0.1.0 does not encrypt PostgreSQL connections. The interface is only in Spanish for now.
 
 | Feature | v0.3.3 | v0.4.0 | Limits today |
 |---|:---:|:---:|---|

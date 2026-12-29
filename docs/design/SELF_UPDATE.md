@@ -5,7 +5,7 @@ How DB Craft finds out that there is a newer version, and how it installs it. Th
 `state/updates.rs` and `views/updates.rs` of `dbcraft-ui`.
 
 **For now, the app only announces new versions.** It installs nothing until there is a release key:
-see [Decisions for the maintainer](#decisions-for-the-maintainer).
+see [Before installing is enabled](#before-installing-is-enabled).
 
 ## What the user sees
 
@@ -20,7 +20,8 @@ see [Decisions for the maintainer](#decisions-for-the-maintainer).
 
   It stays until it is answered, in any window, and meanwhile nothing is asked. If nobody answers, but
   it has been in sight for 30 seconds in all, the next start goes ahead. If not, it is shown again.
-  Only the time when it is painted, with the window in use and no dialog open, counts.
+  Only the time when it is painted, with the window in use and no dialog open, counts. The dialog
+  of a change proposed by an agent hides it, and that time does not count either.
 - If turning it on or off cannot be saved, a message says so and nothing changes.
 - When there is a newer version: a notice, a mark on the icon, and in the dialog its notes with
   «Actualizar», «Saltar esta versión» and «Cerrar». A skipped version is not announced again, but
@@ -38,8 +39,9 @@ web server sees: the IP address and the time. Downloading a package also tells f
 
 - Drafts, tags that are not `vX.Y.Z` (so also versions with a suffix, like `0.5.0-rc.1`) and
   versions that are not newer are ignored. The highest of the rest is offered.
-- The version decides, not the «Pre-release» mark of GitHub, which every `0.x` has. For the same
-  reason it asks for the list and not for `/releases/latest`, which skips what has that mark.
+- The version decides, not the «Pre-release» mark of GitHub. Finished versions had it until 0.4.0 and
+  do not have it any more, and the answer is the same in both cases. For the same reason it asks for
+  the list and not for `/releases/latest`, which skips what has that mark.
 - It runs in its own thread, which ends with the check. The automatic one waits 20 seconds after
   startup, and reads the setting again just before: another window may have turned it off. If the
   setting cannot be read, nothing is asked.
@@ -116,6 +118,10 @@ one takes its place, and there is an instant between the two.
 
 Restarting is closing the app: the same questions about open transactions, running statements,
 unsaved cells, texts and diagrams. If the user cancels, nothing happens and the new version waits.
+There are two things that an update never interrupts, not even after asking, because it can wait: a
+change of an agent that was approved and is running, and a permission of the agents that is not
+written yet. The window stays, says why, and the user restarts later. Closing the app for any other
+reason asks about them, as always.
 The new process starts at the very end, when the consoles are already saved and everything this one
 held has been let go: whatever is added to `on_exit` goes before `start_again`. If the new one cannot
 start, or fails in its first half second, a message of the system says so and where the program is.
@@ -238,41 +244,99 @@ Measured on Windows (GNU, release profile): `dbcraft.exe` goes from 21,098,496 t
 
 ## Publishing a release
 
-Without a key nothing changes, except the first line of `SHA256SUMS.txt`. With a key:
+Without a key in `RELEASE_KEYS`, a tag publishes as always. With one, `release.yml` finds it and
+leaves the release as a **draft**, which neither people nor the app can see. A rehearsal says in its
+first job which of the two it would do. Then, on the computer that has the key:
 
-1. Set `draft: true` in the last step of `release.yml`. The app ignores drafts, so nobody sees a
-   version without its signature.
-2. Push the tag and wait for the draft.
-3. Download its `SHA256SUMS.txt` and run
-   `.github/scripts/sign-release.sh 0.5.0 SHA256SUMS.txt key.pem`. It checks the version, signs
-   and verifies.
-4. Better, compare those sums with a build of your own before signing. The builds are not
+1. Wait for the workflow of the tag to end, and download the checksums of the draft:
+   `gh release download v0.5.0 --pattern SHA256SUMS.txt`
+2. Sign them. It checks the version and the three packages, asks for the passphrase, signs and
+   verifies: `.github/scripts/sign-release.sh 0.5.0 SHA256SUMS.txt dbcraft-release.pem`
+3. Better, compare those sums with a build of your own before signing. The builds are not
    reproducible yet, so today this means trusting the workflow.
-5. Upload `SHA256SUMS.txt.sig` to the draft and publish it.
+4. Add the signature and publish:
+   `gh release upload v0.5.0 SHA256SUMS.txt.sig` and `gh release edit v0.5.0 --draft=false`
 
-To create a key, on a computer you trust and never inside the repository:
+Only versions with a hyphen, like `0.5.0-rc.1`, get the «Pre-release» mark. The app never offers them.
+
+### Creating the keys
+
+Only the maintainer does this, on a computer they trust and never inside the repository. Twice: the
+key that signs, and the spare one, with another name and kept in another place.
 
 ```bash
 openssl genpkey -algorithm ed25519 -aes-256-cbc -out dbcraft-release.pem
-# The line for RELEASE_KEYS:
+# The public line: 64 digits. It is the only thing that anybody else needs.
 openssl pkey -in dbcraft-release.pem -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'
 ```
 
-## Decisions for the maintainer
+The two public lines go in `RELEASE_KEYS`, in `crates/dbcraft-update/src/signature.rs`, where a
+comment marks the place. A test checks that they can be read and are not repeated, and another one
+that `release.yml` sees the same ones. The `.pem` files and their passphrases are for nobody else: not
+for the repository, nor for GitHub, nor for whoever helps with the code, person or agent.
 
-1. **Create the key, and the spare one**, and choose where to keep them. Recommended: out of
-   GitHub, as above.
-2. **Releases as drafts** until they are signed. Recommended, as soon as there is a key.
-3. **The «Pre-release» mark of `0.x` versions.** `release.yml` gives it to any version that starts
-   with `0.`, to say that the project is in early development, as the README does. The app does not
-   need it to change. Recommended: keep it only for versions with a suffix. With it on all of them,
-   it no longer tells a release candidate from a finished version, `/releases/latest` leads to the
-   list instead of to a version, and no version is shown as «Latest». The README is enough to say
-   how mature the project is.
-4. **The automatic check is on by default.** Recommended, because there have been security fixes in
-   almost every version. It is the first connection that the app makes on its own, and that is why it
-   says so before. It is one constant: `AUTOMATIC_BY_DEFAULT` in `app/updates.rs`.
-5. **Attestations** in `release.yml`. Recommended as an addition; it needs two more permissions in
+## Before installing is enabled
+
+**The keys are the switch.** The version that carries them installs updates in the three systems, so
+they go in last, when the rest of this list is done:
+
+1. **Try a real update on Linux and on macOS.** Until now it has only been done by hand on Windows. The
+   tests of CI do run on the three systems, with everything else for real: the replacement, a server
+   that goes on running, going back. But their programs are tiny stand-ins, not DB Craft.
+2. **Create the two keys** and hand over their public lines, as above.
+3. **Sign something with each key and check it**, before any release depends on them. The script does
+   it, with any `SHA256SUMS.txt` of a rehearsal of that version.
+4. **Publish that version as a signed draft.** Nobody updates to it by themselves: earlier versions do
+   not know how. The first real update is the one to the next version, and if it failed, the way out is
+   the download page, as today.
+
+### How to try it in CI without publishing
+
+None of this is written yet. It would be one more job of `release.yml`, after `checksums`, in the
+three systems, so a rehearsal (**Run workflow**) also runs it. It has the read-only permission of the
+rest of the workflow: it can neither create a release nor a tag.
+
+1. **The real package, with a key of its own.** An ignored test in `crates/dbcraft-update/tests/flow.rs`
+   that receives the package of that run in a variable. What there is in `tests/common` does the rest: a
+   local HTTPS server that takes the place of GitHub, and a key made for the test, which is only known
+   to the `Source` of that test and never gets into a program. It starts from two stand-ins of an older
+   version, with the server running, installs the package and checks that the folder has exactly the
+   two programs of the package, that they can be executed and that they say their version.
+2. **The updated copy opens.** `check-package.sh` already knows how to start both programs and look for
+   the window. It would need to accept a folder, besides a package. On macOS it also tells whether the
+   system still accepts the signature of the programs after replacing them, because it kills the ones
+   that it does not accept.
+3. **From one real version to another.** The same, but starting from the package of the last published
+   release, which is only downloaded. It is what a user has, and it also tests that its `--version`
+   answers. It can start with 0.5.0, once it is out: earlier ones do not know that option.
+
+What CI cannot show, and somebody has to do once by hand on each system with a copy in a folder of
+their own:
+
+- On macOS, a package downloaded with the browser, which the system puts in quarantine, and a folder
+  in `/Applications`. Both in a Mac with Apple silicon.
+- On Linux, a desktop with Wayland and another one with X11: «Reiniciar ahora», and that the new window
+  opens with the consoles as they were.
+
+For that trial there has to be a program that trusts a test key and asks a local server, built only
+for it. Better as a branch that is never merged than as an option of the real program, which would be
+a way around the signature.
+
+## Decisions
+
+Of the maintainer, on 2026-12-29:
+
+1. **There will be a release key, out of GitHub, and a spare one.** The maintainer creates both and
+   only hands over the public lines.
+2. **The automatic check is on by default**, with its switch, and says before the first time what
+   GitHub sees. There have been security fixes in almost every version. It is the first connection that
+   the app makes on its own. It is one constant: `AUTOMATIC_BY_DEFAULT` in `app/updates.rs`.
+3. **Finished versions do not carry the «Pre-release» mark.** It is only for the ones with a hyphen, and
+   so `/releases/latest` leads to a version. The README says how mature the project is.
+
+Still open:
+
+4. **Attestations** in `release.yml`. Recommended as an addition; it needs two more permissions in
    that workflow.
 
 ## Known limits

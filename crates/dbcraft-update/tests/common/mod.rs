@@ -70,9 +70,9 @@ impl World {
             answers,
         };
         let notes = "## Novedades\\n\\n- **Algo** [nuevo](https://example.com)";
-        // With the mark that GitHub gives to every 0.x.
+        // Finished versions, with the mark of pre-release or without it.
         let list = format!(
-            r#"[{{"tag_name":"v0.5.0","draft":false,"prerelease":true,"body":"{notes}"}},
+            r#"[{{"tag_name":"v0.5.0","draft":false,"prerelease":false,"body":"{notes}"}},
                 {{"tag_name":"v0.4.0","draft":false,"prerelease":true,"body":null}}]"#
         );
         let list = Answer {

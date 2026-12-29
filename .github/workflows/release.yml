@@ -24,6 +24,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       prerelease: ${{ steps.ver.outputs.prerelease }}
       publish: ${{ steps.ver.outputs.publish }}
+      signed: ${{ steps.keys.outputs.signed }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -45,12 +46,28 @@ jobs:
             fi
             PUBLISH=true
           fi
-          if [[ "$VERSION" == 0.* || "$VERSION" == *-* ]]; then PRERELEASE=true; else PRERELEASE=false; fi
+          # Only what comes before a finished version, like 0.5.0-rc.1. How mature the project is, the
+          # README says.
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE=true; else PRERELEASE=false; fi
           {
             echo "version=$VERSION"
             echo "publish=$PUBLISH"
             echo "prerelease=$PRERELEASE"
           } >> "$GITHUB_OUTPUT"
+      # The apps that have a key inside only accept a signed release, and signing is done by hand.
+      - name: See whether the release has to wait for its signature
+        id: keys
+        shell: bash
+        run: |
+          LIST=$(sed -n '/^pub const RELEASE_KEYS/,/^\];/p' crates/dbcraft-update/src/signature.rs)
+          if [[ "$LIST" != *"];" ]]; then
+            echo "Error: RELEASE_KEYS is not where this step looks for it."
+            exit 1
+          fi
+          KEYS=$(grep -Ec '^ *"[0-9a-f]{64}",$' <<< "$LIST" || true)
+          if [[ "$KEYS" -gt 0 ]]; then SIGNED=true; else SIGNED=false; fi
+          echo "$KEYS release keys. The release waits for a signature: $SIGNED"
+          echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.target_name }})
@@ -225,5 +242,17 @@ jobs:
         with:
           name: "DB Craft v${{ needs.validate.outputs.version }}"
           prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
+          # Nobody sees a draft, neither people nor the app, until it is published by hand.
+          draft: ${{ needs.validate.outputs.signed == 'true' }}
           generate_release_notes: true
           files: dist/*
+      - name: Say what is left to do
+        if: needs.validate.outputs.signed == 'true'
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          {
+            echo "### DB Craft $VERSION is a draft: it has to be signed"
+            echo "Sign its \`SHA256SUMS.txt\` on your computer, add \`SHA256SUMS.txt.sig\` to the draft and publish it."
+            echo "The steps are in \`docs/design/SELF_UPDATE.md\`, «Publishing a release»."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -142,7 +142,7 @@ Error messages and interface texts are in Spanish; code and comments, in English
 ## Versioning & Releases
 
 DB Craft follows strict **Semantic Versioning (SemVer)**:
-- `0.x.y` — progressive pre-releases while stabilizing core features and drivers.
-- `vX.Y.Z` tags automatically run tests, build release binaries for Windows, Linux, and macOS, generate `SHA256SUMS.txt`, and publish a GitHub Release.
+- `0.x.y` — early development, while core features and drivers are stabilized. They are normal releases: only a version with a hyphen, like `0.5.0-rc.1`, is a pre-release.
+- `vX.Y.Z` tags automatically run tests, build release binaries for Windows, Linux, and macOS, generate `SHA256SUMS.txt`, and publish a GitHub Release. Once the app has a release key inside, that release stays as a draft until it is signed by hand: see [Publishing a release](./docs/design/SELF_UPDATE.md#publishing-a-release).
 - To rehearse a release, run the **Release** workflow by hand: it builds and checks the same packages, but never publishes them.
 - Before tagging a release, update `version` in the root `Cargo.toml` and add an entry in `CHANGELOG.md`.

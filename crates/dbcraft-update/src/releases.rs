@@ -19,8 +19,8 @@ impl Release {
     }
 }
 
-/// What the API of GitHub says of each one. The rest is ignored, also its mark of pre-release:
-/// every 0.x has it. The version is what tells.
+/// What the API of GitHub says of each one. The rest is ignored, also its mark of pre-release,
+/// which finished versions have had too. The version is what tells.
 #[derive(Deserialize)]
 pub(crate) struct Published {
     tag_name: String,
@@ -72,13 +72,24 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_version_counts_even_if_all_have_the_mark_of_pre_release() {
+    fn a_plain_version_counts_with_and_without_the_mark_of_pre_release() {
         let json = r#"[{"tag_name":"v0.3.2","draft":false,"prerelease":true},
                        {"tag_name":"v0.4.0-rc.1","draft":false,"prerelease":true},
                        {"tag_name":"v0.3.1","draft":false,"prerelease":true},
                        {"tag_name":"v0.1.0","draft":false,"prerelease":true}]"#;
         assert_eq!(newest_of(json, "0.1.0").as_deref(), Some("0.3.2"));
         assert_eq!(newest_of(json, "0.3.2"), None);
+        // One by one, or not said at all, and a candidate that forgot it.
+        let json = r#"[{"tag_name":"v0.6.0-rc.1","draft":false,"prerelease":false},
+                       {"tag_name":"v0.5.0","draft":false,"prerelease":false},
+                       {"tag_name":"v0.4.1","draft":false,"prerelease":true},
+                       {"tag_name":"v0.4.0","draft":false}]"#;
+        assert_eq!(newest_of(json, "0.4.0").as_deref(), Some("0.5.0"));
+        let json = json
+            .replace("false", "true")
+            .replace(r#""draft":true"#, r#""draft":false"#);
+        assert_eq!(newest_of(&json, "0.4.0").as_deref(), Some("0.5.0"));
+        assert_eq!(newest_of(&json, "0.5.0"), None);
     }
 
     #[test]

@@ -8,8 +8,13 @@ pub type PublicKey = [u8; 32];
 /// Keys that can sign a release, in hexadecimal. Without any, nothing can be installed and the
 /// app only offers the download page. Several, to be able to replace them.
 ///
-/// Creating one is a decision of the maintainer: see `docs/design/SELF_UPDATE.md`.
-pub const RELEASE_KEYS: &[&str] = &[];
+/// With one, installing is enabled in the three systems, and `release.yml`, which reads them here,
+/// leaves each release as a draft until it is signed. Before that, see «Before installing is
+/// enabled» in `docs/design/SELF_UPDATE.md`.
+pub const RELEASE_KEYS: &[&str] = &[
+    // The public lines of the maintainer go here, each one between quotes and with a comma:
+    // first the key that signs, and then the spare one.
+];
 
 pub(crate) const SUMS_LIMIT: u64 = 8 * 1024;
 pub(crate) const SIGNATURES_LIMIT: u64 = 2 * 1024;
@@ -125,6 +130,30 @@ mod tests {
     #[test]
     fn every_key_of_the_program_can_be_read() {
         assert_eq!(release_keys().len(), RELEASE_KEYS.len());
+        for (index, key) in RELEASE_KEYS.iter().enumerate() {
+            let is_plain = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+            assert!(key.len() == 64 && key.chars().all(is_plain), "{key}");
+            assert!(!RELEASE_KEYS[..index].contains(key), "repeated: {key}");
+            assert_ne!(*key, KEY_OF_SCRIPT.trim(), "the one of the tests");
+        }
+    }
+
+    /// `release.yml` counts them in this file to know whether a release has to wait for its
+    /// signature. The count is the one of that step, line by line.
+    #[test]
+    fn the_workflow_finds_the_keys_where_they_are() {
+        let workflow = include_str!("../../../.github/workflows/release.yml");
+        assert!(workflow.contains("sed -n '/^pub const RELEASE_KEYS/,/^\\];/p'"));
+        assert!(workflow.contains(r#"grep -Ec '^ *"[0-9a-f]{64}",$'"#));
+        let is_key = |line: &str| {
+            let quoted = line.trim_start_matches(' ').strip_prefix('"');
+            let key = quoted.and_then(|line| line.strip_suffix("\","));
+            key.is_some_and(|key| hex::<32>(key).is_some())
+        };
+        let mut lines = include_str!("signature.rs").lines();
+        assert!(lines.any(|line| line.starts_with("pub const RELEASE_KEYS")));
+        let found = lines.take_while(|line| *line != "];").filter(|l| is_key(l));
+        assert_eq!(found.count(), RELEASE_KEYS.len());
     }
 
     #[test]
