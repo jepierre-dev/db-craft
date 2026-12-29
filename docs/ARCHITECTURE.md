@@ -58,7 +58,7 @@ La lógica está en `state/completion.rs` y `state/schema_watch.rs`, las teclas 
 
 | Situación | Qué pasa |
 |---|---|
-| `Ctrl+Espacio` | Siempre se pide. Si no hay nada que proponer, no se abre. |
+| `Ctrl+Espacio` | Siempre se pide. Si no hay nada que proponer, no se abre. En un Mac también es Ctrl, no Cmd: macOS reserva `Cmd+Espacio` para Spotlight. |
 | Letra, dígito, `_` o `"` | Se pide tras una pausa de 50 ms. |
 | `.`, o una `'` que abre una cadena | Se pide enseguida. |
 | Espacio | Solo con la lista abierta, o tras `FROM`, `JOIN`, `ON`, `UPDATE`, `INTO` o `SET`. |

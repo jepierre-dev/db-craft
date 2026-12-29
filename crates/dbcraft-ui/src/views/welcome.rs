@@ -1,5 +1,5 @@
 use dbcraft_core::{ConnectionConfig, EngineKind, ObjectKind, ObjectPath};
-use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, TextStyle, Vec2};
 
 use crate::app::DbCraftApp;
 use crate::state::DiagramView;
@@ -7,8 +7,9 @@ use crate::theme::{self, icons, Icon, Palette};
 
 const MAX_TABLE_SHORTCUTS: usize = 6;
 
-const SHORTCUTS: [(&str, &str); 5] = [
+const SHORTCUTS: [(&str, &str); 6] = [
     ("Ctrl+Enter", "Ejecutar"),
+    ("Ctrl+Espacio", "Sugerencias"),
     ("Ctrl+K", "Buscar"),
     ("Ctrl+T", "Nueva consola"),
     ("Ctrl+B", "Explorador"),
@@ -29,6 +30,9 @@ pub fn render_welcome(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         .id_salt("welcome_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // In a narrow window the toolbar of the console makes the panel wider than what is seen.
+            let seen = ui.clip_rect().right() - ui.max_rect().left();
+            ui.set_max_width(seen.min(ui.available_width()));
             ui.spacing_mut().item_spacing.y = 5.0;
             ui.add_space(22.0);
             ui.vertical_centered(|ui| {
@@ -40,7 +44,7 @@ pub fn render_welcome(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                     disconnected(app, ui, p, &mut action);
                 }
                 ui.add_space(18.0);
-                let fitting = (ui.available_width() / 125.0) as usize;
+                let fitting = shortcuts_that_fit(ui);
                 centered_row(ui, "welcome_shortcuts", |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     for (key, label) in SHORTCUTS.into_iter().take(fitting) {
@@ -59,6 +63,25 @@ pub fn render_welcome(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         Some(Action::ShowDiagram) => app.request_diagram(ui.ctx(), Some(DiagramView::All)),
         None => {}
     }
+}
+
+/// How many shortcuts fit whole in the row, from the first one.
+fn shortcuts_that_fit(ui: &egui::Ui) -> usize {
+    // The margins of the tag, the gaps around both texts and the space after them.
+    const AROUND: f32 = 10.0 + 3.0 * 5.0 + 8.0;
+    let width = |text: &str, font: FontId| {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
+        galley.size().x
+    };
+    let mut left = ui.available_width();
+    let fitting = SHORTCUTS.iter().take_while(|(key, label)| {
+        let small = TextStyle::Small.resolve(ui.style());
+        left -= width(key, FontId::monospace(10.5)) + width(label, small) + AROUND;
+        left >= 0.0
+    });
+    fitting.count()
 }
 
 fn heading(ui: &mut egui::Ui, p: &Palette, title: &str, subtitle: &str) {

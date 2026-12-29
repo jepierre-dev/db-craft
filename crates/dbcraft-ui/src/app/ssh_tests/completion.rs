@@ -155,7 +155,7 @@ fn the_list_neither_shows_nor_takes_keys_under_a_question_about_the_tunnel() {
     locked.ssh.as_mut().unwrap().auth = SshAuthMethod::PrivateKey { path };
     locked.ssh_secret = None;
     interrupted_by_a_question(&mut w, locked);
-    w.h.key(Modifiers::COMMAND, Key::Space);
+    w.h.key(Modifiers::CTRL | Modifiers::COMMAND, Key::Space);
     w.settle();
     assert!(!w.h.app.completion.is_open());
     let prompt = w.h.app.ssh_prompt.as_ref().unwrap();

@@ -39,10 +39,10 @@ pub fn event_of(key: ListKey) -> Event {
     }
 }
 
-/// Ctrl+Space, and nothing else held.
+/// Ctrl+Space, and nothing else held. Also on a Mac, where Cmd+Space opens Spotlight.
 pub fn is_ask(event: &Event) -> bool {
     matches!(event, Event::Key { key: Key::Space, pressed: true, modifiers, .. }
-        if modifiers.command && !modifiers.shift && !modifiers.alt)
+        if modifiers.ctrl && !modifiers.mac_cmd && !modifiers.shift && !modifiers.alt)
 }
 
 pub fn pressed_key(event: &Event) -> Option<Key> {
@@ -86,7 +86,7 @@ pub fn typed(events: &[Event]) -> Typed {
                 pressed: true,
                 modifiers,
                 ..
-            } if modifiers.command != modifiers.alt || !writes(*key) => return Typed::Nothing,
+            } if !may_write(modifiers) || !writes(*key) => return Typed::Nothing,
             Event::Paste(_) | Event::Cut => return Typed::Nothing,
             _ => {}
         }
@@ -109,14 +109,19 @@ pub fn follow_composition(state: &mut CompletionState, events: &[Event]) {
                 modifiers,
                 ..
             } => {
-                // AltGr arrives as Ctrl and Alt together.
-                let could_write = writes(*key) && modifiers.command == modifiers.alt;
+                let could_write = writes(*key) && may_write(modifiers);
                 let has_text = matches!(events.get(at + 1), Some(Event::Text(_)));
                 state.composing = could_write && !has_text;
             }
             _ => {}
         }
     }
+}
+
+/// Whether a key writes with these held. AltGr arrives as Ctrl and Alt together. On a Mac Ctrl is
+/// not `command`, and does not write either.
+fn may_write(modifiers: &Modifiers) -> bool {
+    (modifiers.ctrl || modifiers.command) == modifiers.alt
 }
 
 /// Whether the key is that of a character.
@@ -183,6 +188,25 @@ mod tests {
             follow_composition(&mut state, &[other]);
             assert!(!state.composing);
         }
+    }
+
+    /// egui says `command` for Cmd on a Mac, and for Ctrl along with `ctrl` anywhere else.
+    #[test]
+    fn suggestions_are_asked_with_the_ctrl_key_of_every_system() {
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        for asks in [ctrl, Modifiers::CTRL] {
+            assert!(is_ask(&key(Key::Space, asks)), "{asks:?}");
+            assert!(!is_ask(&key(Key::Space, asks | Modifiers::SHIFT)));
+            assert!(!is_ask(&key(Key::Space, asks | Modifiers::ALT)));
+        }
+        for other in [cmd, cmd | Modifiers::CTRL, Modifiers::NONE] {
+            assert!(!is_ask(&key(Key::Space, other)), "{other:?}");
+        }
+        // On a Mac it is not half of a character either, which would keep the list closed.
+        let mut state = CompletionState::new(true);
+        follow_composition(&mut state, &[key(Key::Space, Modifiers::CTRL)]);
+        assert!(!state.composing);
     }
 
     #[test]
