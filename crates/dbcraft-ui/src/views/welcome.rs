@@ -7,7 +7,7 @@ use crate::theme::{self, icons, Icon, Palette};
 
 const MAX_TABLE_SHORTCUTS: usize = 6;
 
-const SHORTCUTS: [(&str, &str); 6] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 6] = [
     ("Ctrl+Enter", "Ejecutar"),
     ("Ctrl+Espacio", "Sugerencias"),
     ("Ctrl+K", "Buscar"),
@@ -44,15 +44,7 @@ pub fn render_welcome(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                     disconnected(app, ui, p, &mut action);
                 }
                 ui.add_space(18.0);
-                let fitting = shortcuts_that_fit(ui);
-                centered_row(ui, "welcome_shortcuts", |ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    for (key, label) in SHORTCUTS.into_iter().take(fitting) {
-                        theme::compact_tag(ui, key, p.text_secondary, p.bg_elevated);
-                        ui.label(RichText::new(label).color(p.text_muted).small());
-                        ui.add_space(8.0);
-                    }
-                });
+                shortcuts(ui, p);
             });
         });
 
@@ -65,8 +57,35 @@ pub fn render_welcome(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
     }
 }
 
-/// How many shortcuts fit whole in the row, from the first one.
-fn shortcuts_that_fit(ui: &egui::Ui) -> usize {
+/// All of them, in as many rows as they need.
+fn shortcuts(ui: &mut egui::Ui, p: &Palette) {
+    let shortcuts = SHORTCUTS.map(|(key, label)| (theme::keys(ui.ctx(), key), label));
+    let widths = shortcuts
+        .each_ref()
+        .map(|(key, label)| shortcut_width(ui, key, label));
+    let available = ui.available_width();
+    let mut start = 0;
+    while start < shortcuts.len() {
+        let mut left = available;
+        let fits = |width: &&f32| {
+            left -= **width;
+            left >= 0.0
+        };
+        let count = widths[start..].iter().take_while(fits).count().max(1);
+        let row = &shortcuts[start..start + count];
+        centered_row(ui, &format!("welcome_shortcuts_{start}"), |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            for (key, label) in row {
+                theme::compact_tag(ui, key, p.text_secondary, p.bg_elevated);
+                ui.label(RichText::new(*label).color(p.text_muted).small());
+                ui.add_space(8.0);
+            }
+        });
+        start += count;
+    }
+}
+
+fn shortcut_width(ui: &egui::Ui, key: &str, label: &str) -> f32 {
     // The margins of the tag, the gaps around both texts and the space after them.
     const AROUND: f32 = 10.0 + 3.0 * 5.0 + 8.0;
     let width = |text: &str, font: FontId| {
@@ -75,13 +94,8 @@ fn shortcuts_that_fit(ui: &egui::Ui) -> usize {
             .layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
         galley.size().x
     };
-    let mut left = ui.available_width();
-    let fitting = SHORTCUTS.iter().take_while(|(key, label)| {
-        let small = TextStyle::Small.resolve(ui.style());
-        left -= width(key, FontId::monospace(10.5)) + width(label, small) + AROUND;
-        left >= 0.0
-    });
-    fitting.count()
+    let small = TextStyle::Small.resolve(ui.style());
+    width(key, FontId::monospace(10.5)) + width(label, small) + AROUND
 }
 
 fn heading(ui: &mut egui::Ui, p: &Palette, title: &str, subtitle: &str) {
@@ -104,7 +118,10 @@ fn connected(app: &DbCraftApp, ui: &mut egui::Ui, p: &Palette, action: &mut Opti
         ui,
         p,
         &format!("Conectado a {name}"),
-        "Escribe SQL y pulsa Ctrl+Enter, abre una tabla o mira el diagrama",
+        &theme::keys(
+            ui.ctx(),
+            "Escribe SQL y pulsa Ctrl+Enter, abre una tabla o mira el diagrama",
+        ),
     );
 
     let mut tables: Vec<&ObjectPath> = app

@@ -255,14 +255,17 @@ pub fn render_top_bar(app: &mut DbCraftApp, root: &mut egui::Ui) {
                         ui.painter().text(
                             kc_rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            "Ctrl+K",
+                            theme::keys(ui.ctx(), "Ctrl+K"),
                             egui::FontId::monospace(10.0),
                             p.text_secondary,
                         );
                     }
                     theme::as_button(ui, &p, &pill_resp, true, "Buscar en todo");
                     if pill_resp
-                        .on_hover_text("Buscar tablas, conexiones y acciones (Ctrl+K)")
+                        .on_hover_text(theme::keys(
+                            ui.ctx(),
+                            "Buscar tablas, conexiones y acciones (Ctrl+K)",
+                        ))
                         .clicked()
                     {
                         app.open_command_palette();

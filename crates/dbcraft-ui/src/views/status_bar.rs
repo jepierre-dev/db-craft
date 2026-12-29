@@ -77,7 +77,11 @@ pub fn render_status_bar(app: &DbCraftApp, root: &mut egui::Ui) {
                     if app.diagram.as_ref().is_some_and(|d| d.visible) {
                         let help =
                             "Rueda: mover · Ctrl + rueda: zoom · «?» en un tipo: admite NULL";
-                        ui.label(RichText::new(help).color(p.text_muted).small());
+                        ui.label(
+                            RichText::new(theme::keys(ui.ctx(), help))
+                                .color(p.text_muted)
+                                .small(),
+                        );
                         return;
                     }
                     let Some(tab) = app.active_tab() else {
@@ -93,7 +97,7 @@ pub fn render_status_bar(app: &DbCraftApp, root: &mut egui::Ui) {
                         theme::elided_label(ui, &text, font, p.text_primary, width);
                     } else {
                         ui.label(
-                            RichText::new("Ctrl+K para buscar")
+                            RichText::new(theme::keys(ui.ctx(), "Ctrl+K para buscar"))
                                 .color(p.text_muted)
                                 .small(),
                         );

@@ -43,11 +43,12 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
 
                 let tip = if connected {
                     "Ejecutar la selección o la sentencia del cursor (Ctrl+Enter)\n\
-                     Todo el script: Ctrl+Shift+Enter"
+                     Todo el script: Ctrl+Mayús+Enter"
                 } else {
                     "Elige primero una base de datos"
                 };
-                let run = theme::icon_button(ui, p, Icon::Play, p.success, tip, can_run);
+                let tip = theme::keys(ui.ctx(), tip);
+                let run = theme::icon_button(ui, p, Icon::Play, p.success, &tip, can_run);
                 if theme::clicked_once(&run) {
                     action = Some(Action::Run(RunScope::Current));
                 }
@@ -88,10 +89,11 @@ pub fn render_console_toolbar(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palet
                 if large {
                     ui.scope(|ui| theme::compact_tag(ui, "TEXTO GRANDE", p.warning, p.warning_bg))
                         .response
-                        .on_hover_text(
+                        .on_hover_text(theme::keys(
+                            ui.ctx(),
                             "Para que escribir siga siendo ágil, no se colorea ni se marca la \
                              sentencia actual.\nCtrl+Enter sigue ejecutando la del cursor.",
-                        );
+                        ));
                 }
 
                 ui.separator();
@@ -163,7 +165,7 @@ fn console_menu(
 ) {
     theme::chevron_menu(ui, p, "SQL", |ui| {
         let mut entry = |ui: &mut egui::Ui, label: &str, chosen: Action| {
-            if ui.button(label).clicked() {
+            if ui.button(theme::keys(ui.ctx(), label)).clicked() {
                 *action = Some(chosen);
                 ui.close();
             }
@@ -183,7 +185,7 @@ fn console_menu(
         }
         ui.separator();
         let mut checked = completes_as_typed;
-        let tip = "Con Ctrl+Espacio las tienes siempre";
+        let tip = theme::keys(ui.ctx(), "Con Ctrl+Espacio las tienes siempre");
         let choice = theme::checkbox(ui, p, &mut checked, "Sugerir al escribir");
         if theme::clicked_once(&choice.on_hover_text(tip)) {
             *action = Some(Action::ToggleCompletion);

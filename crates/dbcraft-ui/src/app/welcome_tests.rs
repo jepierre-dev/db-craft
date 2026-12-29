@@ -3,13 +3,14 @@
 use egui::{Modifiers, Pos2, Rect, Shape, Vec2};
 
 use super::tests::Harness;
+use crate::views::welcome::SHORTCUTS;
 
 #[test]
-fn the_shortcut_of_suggestions_is_seen_and_the_row_fits() {
+fn every_shortcut_is_seen_whole() {
     // The smallest window is of 860, and zoom leaves less.
-    for width in [573.0, 690.0, 860.0, 960.0, 1100.0, 1280.0, 1920.0] {
+    for width in [430.0, 573.0, 690.0, 860.0, 960.0, 1100.0, 1280.0, 1920.0] {
         let mut h = Harness::in_memory();
-        h.screen = Vec2::new(width, 700.0);
+        h.screen = Vec2::new(width, 900.0);
         for _ in 0..5 {
             h.frame(Vec::new(), Modifiers::NONE);
         }
@@ -30,9 +31,8 @@ fn the_shortcut_of_suggestions_is_seen_and_the_row_fits() {
             });
             found
         };
-        // At 150 % in the smallest window there is only room for the first one.
-        assert_eq!(seen("Ctrl+Espacio"), width > 600.0, "{width}");
-        assert_eq!(seen("Sugerencias"), width > 600.0, "{width}");
-        assert_eq!(seen("F5"), seen("Refrescar"), "{width}");
+        for (key, label) in SHORTCUTS {
+            assert!(seen(key) && seen(label), "{key} at {width}");
+        }
     }
 }

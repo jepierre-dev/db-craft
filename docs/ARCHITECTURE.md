@@ -50,6 +50,10 @@ Cada conexión tiene un solo `SchemaCache`, que vive en `Sessions` y desaparece 
 - **Límites.** Una lectura cada vez y 30 s por intento. Tras un fallo no se repite sola hasta pasado un minuto. Un esquema que no cabe en memoria solo se vuelve a leer si se pide.
 - **Índice.** `IndexSlot` guarda el que usan las sugerencias. El nuevo se construye aparte y se cambia de golpe. Compara el modelo con el de la caché, porque el diagrama también pudo renovarla. Al desconectar se sigue completando con el último; al borrar la conexión se libera.
 
+## Nombres de las teclas
+
+Todo texto de la interfaz que nombre un atajo pasa por `theme::keys`, que recibe las teclas como en Windows (`Ctrl+Mayús+S`) y las da como en el sistema en uso: en un Mac, `Cmd` y `Opción`, salvo `Ctrl+Espacio`. `app/keys_tests.rs` recorre páginas, menús y ayudas en los dos sistemas. En estos documentos los atajos se escriben como en Windows.
+
 ## Sugerencias de SQL
 
 La lógica está en `state/completion.rs` y `state/schema_watch.rs`, las teclas en `views/completion_field.rs` y `views/completion_events.rs`, el dibujo en `views/completion_popup.rs` y el trabajo de fondo en `runtime/completion.rs`.

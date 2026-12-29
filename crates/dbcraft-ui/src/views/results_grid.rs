@@ -3,7 +3,7 @@ use egui::{Id, Margin, Pos2, Rect, RichText, Sense, Vec2, WidgetInfo};
 
 use crate::runtime::CopyFormat;
 use crate::state::{selected_range, QueryTab};
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use crate::views::cell_inspector::{current_value, editable_text, original_row};
 use crate::views::grid_select::{everything, select_range, select_rows, select_with_mouse};
 use crate::views::{grid_header, grid_keys, grid_paint, grid_scrollbar};
@@ -186,7 +186,7 @@ fn context_menu(
         ("Copiar con encabezados", CopyFormat::Tsv { headers: true }),
         ("Copiar como JSON", CopyFormat::Json),
     ] {
-        if ui.button(label).clicked() {
+        if ui.button(theme::keys(ui.ctx(), label)).clicked() {
             requests.copy = Some(format);
             ui.close();
         }
@@ -199,7 +199,8 @@ fn context_menu(
         select_rows(tab, cell.row, false, rs.columns.len());
         ui.close();
     }
-    if ui.button("Seleccionar todo (Ctrl+A)").clicked() {
+    let all = theme::keys(ui.ctx(), "Seleccionar todo (Ctrl+A)");
+    if ui.button(all).clicked() {
         select_range(tab, everything(rs));
         ui.close();
     }

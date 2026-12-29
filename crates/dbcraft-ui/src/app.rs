@@ -38,6 +38,8 @@ mod held_input_tests;
 #[cfg(test)]
 mod hidden_window_tests;
 #[cfg(test)]
+mod keys_tests;
+#[cfg(test)]
 mod parameter_keys_tests;
 mod parameters;
 #[cfg(test)]
@@ -325,7 +327,10 @@ impl DbCraftApp {
             loading_nodes: HashSet::new(),
             loading_roots: false,
             explorer_filter: String::new(),
-            tabs: vec![QueryTab::new("Consola 1", DEFAULT_SQL)],
+            tabs: vec![QueryTab::new(
+                "Consola 1",
+                theme::keys(&cc.egui_ctx, DEFAULT_SQL),
+            )],
             active_tab_idx: 0,
             reveal_active_tab: false,
             focus_editor: false,
