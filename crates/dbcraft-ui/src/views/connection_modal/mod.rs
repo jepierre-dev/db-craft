@@ -1,3 +1,4 @@
+mod answer;
 mod fields;
 mod in_view;
 mod ssh_fields;
@@ -28,6 +29,7 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
     if !app.conn_form.open {
         return;
     }
+    answer::go_to_what_failed(&mut app.conn_form, ctx);
     let p = app.palette();
     let mut action = None;
 
@@ -45,12 +47,12 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
             }
             ui.add_space(8.0);
 
-            // The test result comes and goes: the fields give it room so the buttons stay visible.
-            let result_id = ui.scope_id().with("test_result_height");
-            let result_height: f32 = ui.data(|d| d.get_temp(result_id)).unwrap_or_default();
+            // The result has its room before there is any: somebody may be about to press something.
             let screen = ctx.content_rect().height();
-            let room = (screen - 170.0 - result_height).max(120.0);
-            egui::ScrollArea::vertical()
+            let result_height = answer::room(ui).min(screen * 0.3);
+            let held = answer::held_height(ui, &app.conn_form);
+            let room = (screen - 170.0 - result_height).min(held).max(120.0);
+            let fields = egui::ScrollArea::vertical()
                 .auto_shrink([false, true])
                 .max_height(room)
                 .show(ui, |ui| {
@@ -68,22 +70,18 @@ pub fn render_connection_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
                     security_notes(app, ui, &p);
                     in_view::keep_last_field(ui);
                 });
+            let height = fields.inner_rect.height().min(fields.content_size.y);
+            answer::hold_height(ui, height);
 
             ui.add_space(10.0);
-            // A very long error scrolls by itself, or the buttons would leave the window.
-            let most = screen * 0.3;
-            let result = egui::ScrollArea::vertical()
+            // A long error scrolls by itself.
+            egui::ScrollArea::vertical()
                 .id_salt("test_result")
-                .max_height(most)
-                // Its height must depend only on the text: what the dialog has left changes with it,
-                // and each one would keep moving the other.
-                .min_scrolled_height(most)
+                .auto_shrink(false)
+                .max_height(result_height)
+                .min_scrolled_height(result_height)
                 .show(ui, |ui| test_status(&app.conn_form, ui, &p));
-            let height = result.content_size.y.min(most);
-            if height != result_height {
-                ui.data_mut(|d| d.insert_temp(result_id, height));
-                ctx.request_repaint();
-            }
+            ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
             if let Some(chosen) = buttons(&app.conn_form, ui, &p) {
@@ -162,10 +160,7 @@ fn test_status(form: &ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
             Ok(text) => theme::status_banner(ui, text, p.success, p.success_bg, p.success),
             Err(text) => theme::status_banner(ui, text, p.danger, p.danger_bg, p.danger_border),
         }
-    } else {
-        return;
     }
-    ui.add_space(8.0);
 }
 
 fn buttons(form: &ConnectionForm, ui: &mut egui::Ui, p: &Palette) -> Option<Action> {
