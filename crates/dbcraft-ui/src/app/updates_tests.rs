@@ -754,3 +754,26 @@ fn a_damaged_copy_is_told_when_it_opens() {
     assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.5.0"]);
     assert_eq!(std::fs::read_to_string(copy).unwrap(), "damaged");
 }
+
+#[test]
+fn long_notes_leave_some_of_the_smallest_window_in_sight() {
+    let mut desk = Desk::new();
+    desk.h.screen = egui::Vec2::new(860.0, 540.0);
+    let notes = "- Una línea\\n".repeat(200);
+    let list = format!(r#"[{{"tag_name":"v0.5.0","draft":false,"body":"{notes}"}}]"#);
+    desk.world.answer(LIST, Answer::ok(list));
+    // Without a key there is one more text.
+    let source = Source {
+        keys: Vec::new(),
+        ..desk.world.source()
+    };
+    let program = Some(desk.world.installed("dbcraft"));
+    let updater = Updater::new(Version::new(0, 4, 0), program, source);
+    desk.h.app.updating = Some(Updates::new(updater));
+    desk.look();
+    desk.wait_until(UpdateStep::Offer);
+    assert!(desk.h.sees("No se puede instalar desde aquí"));
+    let id = egui::Id::unique("updates_dialog");
+    let rect = desk.h.ctx.memory(|m| m.area_rect(id)).unwrap();
+    assert!(rect.top() >= 10.0 && rect.bottom() <= 530.0, "{rect:?}");
+}

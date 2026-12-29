@@ -206,9 +206,11 @@ fn show_release(ui: &mut egui::Ui, p: &Palette, found: &Found) {
     );
     if !found.notes.is_empty() {
         ui.add_space(6.0);
+        // The rest of the dialog takes 300 points, and some of the window has to be seen around it.
+        let room = ui.ctx().content_rect().height() - 340.0;
         ScrollArea::vertical()
             .id_salt("update_notes")
-            .max_height(240.0)
+            .max_height(room.clamp(80.0, 240.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let notes = RichText::new(&found.notes).color(p.text_secondary);
