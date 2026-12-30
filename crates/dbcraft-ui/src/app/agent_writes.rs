@@ -3,6 +3,7 @@ use egui::{UserAttentionType, ViewportCommand};
 use crate::app::DbCraftApp;
 use crate::runtime::write_desk::{DeskEvent, WriteDesk};
 use crate::state::write_review::Stage;
+use crate::state::write_shown::connection_in_words;
 use crate::state::Level;
 
 impl DbCraftApp {
@@ -60,8 +61,8 @@ impl DbCraftApp {
             return None;
         };
         Some(format!(
-            "El cambio que aprobaste en «{}» todavía se está ejecutando: se detendrá y se deshará.",
-            change.connection
+            "El cambio que aprobaste en {} todavía se está ejecutando: se detendrá y se deshará.",
+            connection_in_words(&change.connection, change.group.as_deref())
         ))
     }
 

@@ -55,7 +55,7 @@ case "$name" in
   *) fail "unknown package format" ;;
 esac
 for file in "$binary" "$server" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE \
-  licenses/Inter-OFL.txt licenses/JetBrainsMono-OFL.txt; do
+  licenses/Inter-OFL.txt licenses/JetBrainsMono-OFL.txt licenses/THIRD-PARTY.txt; do
   [[ -s "$app/$file" ]] || fail "$file is missing or empty"
 done
 for file in "$binary" "$server"; do
@@ -63,11 +63,40 @@ for file in "$binary" "$server"; do
 done
 report "contains the two executables, the licenses and the changelog"
 
+# The programs of update-trial.sh accept an update from whoever they are told to. That script checks
+# that this finds them.
+for file in "$binary" "$server"; do
+  code=0
+  grep -aq DBCRAFT_TRIAL_FOLDER "$app/$file" || code=$?
+  [[ $code != 0 ]] || fail "$file has the build option of the update trial"
+  [[ $code == 1 ]] || fail "$file could not be searched"
+done
+report "is not a build of the update trial"
+
+# --- Licences ---------------------------------------------------------------------------------
+system=${name%.zip} system=${system%.tar.gz}
+system=${system#"${system%-*-*}"-}
+crates=$("$(dirname "$0")/check-notices.sh" "$app/licenses/THIRD-PARTY.txt" "$system") || fail "$crates"
+report "has the licenses of the $crates crates that cargo gives for $system"
+
+# --- Version ----------------------------------------------------------------------------------
+# An installed app asks this before replacing itself, and refuses the package without an answer.
+version=${name#dbcraft-v}
+version=${version%-*-*}
+for file in "$binary" "$server"; do
+  answer=$("$app/$file" --version | tr -d '\r') || fail "$file --version ended with an error"
+  [[ "$answer" == "${file%.exe} $version" ]] || fail "$file says it is '$answer', not $version"
+done
+report "both executables say they are $version"
+
 if [[ $os == windows ]]; then
   for file in "$binary" "$server"; do
     dlls=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-dlls.ps1")" \
       -Exe "$(cygpath -w "$app/$file")" 2>&1) || fail "$file: $dlls"
     report "$file needs $dlls"
+    metadata=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-metadata.ps1")" \
+      -Exe "$(cygpath -w "$app/$file")" -Version "$version" 2>&1) || fail "$file: $metadata"
+    report "$file says it is $metadata"
   done
 fi
 
@@ -116,19 +145,32 @@ window_visible() {
   esac
 }
 
+# Then the app shows a dialog, which has the same title and would pass for its window.
+no_window() { grep -q 'No se pudo abrir la ventana' "$log"; }
+
 started=false
 for _ in $(seq 60); do
-  kill -0 "$pid" 2>/dev/null || break
+  if no_window || ! kill -0 "$pid" 2>/dev/null; then break; fi
   if [[ -s "$data/dbcraft.sqlite" ]]; then started=true; break; fi
   sleep 1
 done
 sleep 5
 
+if no_window; then
+  echo "--- output of the app"; cat "$log"; echo "---"
+  if [[ "${REQUIRE_WINDOW:-true}" == false ]]; then
+    untested "the window. The executable runs and says that this machine has no usable graphics"
+    exit 0
+  fi
+  fail "it could not open its window"
+fi
 if ! kill -0 "$pid" 2>/dev/null; then
   code=0; wait "$pid" || code=$?
   pid=
   echo "--- output of the app"; cat "$log"; echo "---"
-  if [[ "${REQUIRE_WINDOW:-true}" == false ]] && grep -Eqi 'opengl|glutin|glow' "$log"; then
+  # Once it has started, it had graphics, whatever it says.
+  if [[ "${REQUIRE_WINDOW:-true}" == false && $started != true ]] &&
+    grep -Eqi 'opengl|glutin|glow' "$log"; then
     untested "the window. The executable runs, but this machine has no usable OpenGL (exit code $code)"
     exit 0
   fi

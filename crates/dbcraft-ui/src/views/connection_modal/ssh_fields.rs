@@ -1,7 +1,7 @@
 use egui::{RichText, TextEdit};
 
-use super::fields::{label, text_field};
-use super::{in_view, FIELD_WIDTH, LABEL_WIDTH};
+use super::fields::{label, password_field, text_field};
+use super::{in_view, lost_writing, FIELD_WIDTH, LABEL_WIDTH};
 use crate::state::{SshField, SshFix, SshForm, SshMethod};
 use crate::theme::{self, exact_text, Palette};
 
@@ -151,7 +151,7 @@ fn show_error(form: &SshForm, ui: &mut egui::Ui, p: &Palette, field: SshField) {
 fn key_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) {
     label(ui, p, "Archivo");
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
+        let edit = ui.horizontal(|ui| {
             let mut exact = exact_text::line();
             let edit = TextEdit::singleline(&mut form.key_path)
                 .layouter(&mut exact)
@@ -169,7 +169,9 @@ fn key_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) {
             if changed {
                 form.error = None;
             }
+            edit
         });
+        lost_writing::below_text(ui, p, &edit.inner);
         show_error(form, ui, p, SshField::KeyPath);
     });
     ui.end_row();
@@ -177,17 +179,7 @@ fn key_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette) {
 
 fn secret_field(form: &mut SshForm, ui: &mut egui::Ui, p: &Palette, name: &str, hint: &str) {
     label(ui, p, name);
-    ui.horizontal(|ui| {
-        let edit = ui.add(
-            TextEdit::singleline(&mut form.secret)
-                .layouter(&mut exact_text::password(!form.show_secret))
-                .password(!form.show_secret)
-                .hint_text(theme::placeholder(hint, p))
-                .desired_width(FIELD_WIDTH - 74.0)
-                .margin(theme::FIELD_MARGIN),
-        );
-        focus_if_wrong(form, ui, &edit, SshFix::Secret);
-        ui.toggle_value(&mut form.show_secret, "Mostrar");
-    });
+    let edit = password_field(ui, p, &mut form.secret, &mut form.show_secret, hint);
+    focus_if_wrong(form, ui, &edit, SshFix::Secret);
     ui.end_row();
 }

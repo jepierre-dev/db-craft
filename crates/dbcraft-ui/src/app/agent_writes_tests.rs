@@ -2,17 +2,20 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dbcraft_core::{AgentAccess, ConnectionConfig};
 use dbcraft_storage::{
     AppStore, MemorySecretStore, ProposalAnswer, ProposalContent, ProposalStatus, SentProposal,
 };
-use egui::{RawInput, ViewportCommand, ViewportEvent, ViewportId};
+use dbcraft_update::{Source, Updater, Version};
+use egui::{ViewportCommand, ViewportId};
 use uuid::Uuid;
 
 use super::held_input_tests::{click, place};
 use super::tests::{Harness, TempDir};
+use super::updates::Updates;
+use crate::runtime::agents::AgentRequest;
 use crate::state::write_review::Stage;
 
 struct World {
@@ -34,6 +37,7 @@ impl World {
         let store = open();
         let mut config = ConnectionConfig::sqlite_file("ventas", target.to_str().unwrap());
         config.color_tag = Some("dev".to_string());
+        config.group = Some("Clientes".to_string());
         store.save_connection(&config).unwrap();
         store.set_agents_enabled(true).unwrap();
         store
@@ -75,13 +79,22 @@ impl World {
     fn approve(&mut self) {
         for label in ["Revisar", "Aprobar y ejecutar"] {
             let window = self.window.as_mut().unwrap();
-            let button = place(window, label);
-            click(window, button);
             // Reading it to the end enables the button, and then it has to settle.
             for _ in 0..3 {
                 window.pause(1.0);
             }
+            let button = place(window, label);
+            click(window, button);
         }
+    }
+
+    /// With an update ready, and nothing asked to GitHub.
+    fn with_updates(&mut self) -> &mut Harness {
+        let window = self.window.as_mut().unwrap();
+        let updater = Updater::new(Version::new(0, 4, 0), None, Source::github());
+        window.app.updating = Some(Updates::new(updater));
+        window.app.updates.automatic = false;
+        window
     }
 
     fn rows(&self) -> i64 {
@@ -96,6 +109,8 @@ fn a_change_goes_from_the_agent_to_the_database_through_the_button() {
     let mut world = World::new();
     let sent = RefCell::new(world.propose("DELETE FROM t WHERE a = 1"));
     assert_eq!(world.rows(), 2);
+    let waiting = world.window.as_ref().unwrap().app.agent_writes.next();
+    assert_eq!(waiting.unwrap().group(), Some("Clientes"));
     world.approve();
     let window = world.window.as_mut().unwrap();
     window.wait_for("el final", |app| {
@@ -120,15 +135,19 @@ fn a_change_goes_from_the_agent_to_the_database_through_the_button() {
 /// Whether closing the window asks first, and why.
 fn asks_to_close(window: &mut Harness) -> Option<Vec<String>> {
     window.app.confirmation = None;
-    let mut input = RawInput::default();
-    let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
-    viewport.events = vec![ViewportEvent::Close];
-    let output = window.frame_with(input);
-    let mut commands = output.viewport_output.values().flat_map(|v| &v.commands);
-    let is_kept = commands.any(|c| *c == ViewportCommand::CancelClose);
-    let question = window.app.confirmation.take();
-    assert_eq!(is_kept, question.is_some());
-    question.map(|question| question.reasons)
+    let start = Instant::now();
+    loop {
+        let output = window.close_window();
+        let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+        let is_kept = commands.contains(&ViewportCommand::CancelClose);
+        let question = window.app.confirmation.take();
+        if is_kept == question.is_some() {
+            return question.map(|question| question.reasons);
+        }
+        // It first waits for the consoles to be saved, and only then asks.
+        assert!(is_kept && start.elapsed().as_secs() < 60);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The user must not believe that a permission is gone if it could not be written.
@@ -168,7 +187,7 @@ fn closing_while_it_runs_asks_and_undoes_it() {
     world.approve();
     let window = world.window.as_mut().unwrap();
     let text = window.app.write_lost_on_exit().unwrap();
-    assert!(text.contains("«ventas»") && text.contains("se deshará"));
+    assert!(text.contains("«ventas», del grupo «Clientes»") && text.contains("se deshará"));
     window.app.write_desk.take().unwrap().finish();
     let status = sent.check(&world.store).unwrap();
     assert!(matches!(
@@ -176,4 +195,97 @@ fn closing_while_it_runs_asks_and_undoes_it() {
         ProposalStatus::Answered(ProposalAnswer::Failed { .. })
     ));
     assert_eq!(world.rows(), 2);
+}
+
+/// Whether the window stays, without any question that could be answered «yes».
+fn restart_is_held(window: &mut Harness, why: &str) {
+    for is_accepted in [false, true] {
+        window.app.restart_to_update();
+        window.app.close_confirmed = is_accepted;
+        let output = window.close_window();
+        let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+        assert!(commands.contains(&ViewportCommand::CancelClose));
+        assert!(window.app.confirmation.is_none());
+        assert!(!window.app.is_restarting() && !window.app.close_confirmed);
+        let toasts = window.app.messages.active_toasts(Instant::now());
+        assert!(toasts.iter().any(|t| t.text.contains(why)));
+    }
+}
+
+#[test]
+fn an_update_never_restarts_over_a_change_that_runs() {
+    let mut world = World::new();
+    world.with_updates();
+    let endless = "INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c)
+                   SELECT count(*) FROM c";
+    world.propose(endless);
+    world.approve();
+    let window = world.window.as_mut().unwrap();
+    // A change is stopped after 30 seconds. Without the desk the window does not find out, so here it
+    // goes on for as long as these frames take.
+    let desk = window.app.write_desk.take().unwrap();
+    assert!(window.app.write_lost_on_exit().is_some());
+    restart_is_held(window, "un cambio que aprobaste");
+    assert!(window.app.write_lost_on_exit().is_some(), "it goes on");
+    // Closing for another reason still asks, as always.
+    assert!(asks_to_close(window).is_some());
+    desk.finish();
+}
+
+#[test]
+fn an_update_never_restarts_over_a_permission_that_is_being_saved() {
+    let mut world = World::new();
+    world.with_updates();
+    world.propose("DELETE FROM t WHERE a = 1");
+    let other = rusqlite::Connection::open(world.dir.0.join("db.sqlite")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let window = world.window.as_mut().unwrap();
+    for label in ["Revisar", "Rechazar y quitar la escritura"] {
+        let button = place(window, label);
+        click(window, button);
+        for _ in 0..3 {
+            window.pause(1.0);
+        }
+    }
+    restart_is_held(window, "un permiso de los agentes");
+    other.execute_batch("ROLLBACK").unwrap();
+    window.wait_for("el permiso", |app| app.permission_lost_on_exit().is_none());
+
+    // The same for the ones that are changed in the panel.
+    window.app.toggle_agents();
+    window.wait_for("el panel", |app| app.agents.access.is_some());
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    window.app.ask_agents(AgentRequest::SetEnabled(false));
+    restart_is_held(window, "un permiso de los agentes");
+    other.execute_batch("ROLLBACK").unwrap();
+    window.wait_for("el panel", |app| !app.is_saving_agent_access());
+    assert!(!world.store.agents_enabled().unwrap());
+    window.app.restart_to_update();
+    assert_eq!(asks_to_close(window), None);
+    assert!(window.app.is_restarting());
+}
+
+#[test]
+fn reading_a_change_does_not_count_as_reading_the_notice_of_updates() {
+    const NOTICE: &str = "DB Craft buscará versiones nuevas en GitHub";
+    let mut world = World::new();
+    world.with_updates().app.updates.notice = true;
+    world.propose("DELETE FROM t WHERE a = 1");
+    let window = world.window.as_mut().unwrap();
+    assert!(window.sees(NOTICE), "with the one of the change");
+    let button = place(window, "Revisar");
+    click(window, button);
+    assert!(window.app.agent_writes.dialog.is_some());
+    assert!(!window.sees(NOTICE));
+    let read_for = |window: &Harness| window.app.updating.as_ref().unwrap().notice_read_for();
+    let before = read_for(window);
+    // For real: the clock of the notice is not the one of the interface.
+    std::thread::sleep(Duration::from_millis(300));
+    window.pause(1.0);
+    window.app.agent_writes.dialog = None;
+    // It is back, and starts to count again from this frame.
+    window.pause(1.0);
+    assert_eq!(read_for(window), before);
+    assert!(window.sees(NOTICE));
+    assert!(read_for(window) > before);
 }

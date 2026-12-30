@@ -145,7 +145,11 @@ async fn a_cut_before_the_commit_saves_nothing_for_sure() {
     for text in ["INSERT INTO", "SET CONSTRAINTS"] {
         for cut in [Cut::Request, Cut::Answer, Cut::FatalAnswer] {
             let proxy = Proxy::cutting(text, cut).await;
-            undone(proxy.write(INSERT).await);
+            // Nobody is left to confirm it.
+            match proxy.write(INSERT).await {
+                Err(WriteError::Unconfirmed(error)) => undone(Err(*error)),
+                outcome => panic!("{text} {cut:?}: {outcome:?}"),
+            };
             assert_eq!(proxy.sent.load(Ordering::SeqCst), 1, "{text} {cut:?}");
             assert_eq!(other.rows().await, START, "{text} {cut:?}");
         }

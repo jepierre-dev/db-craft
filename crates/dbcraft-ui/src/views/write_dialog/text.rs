@@ -25,6 +25,11 @@ pub fn can_draw(fonts: &mut FontsView<'_>, c: char) -> bool {
     galley.mesh_bounds.is_positive()
 }
 
+/// What `shown` makes of a text of others, asking the font that paints it.
+pub fn can_draw_in<R>(ui: &Ui, shown: impl FnOnce(&mut dyn FnMut(char) -> bool) -> R) -> R {
+    ui.fonts_mut(|f| shown(&mut |c| can_draw(f, c)))
+}
+
 /// At the end of a row that goes on in the next one without a blank between them.
 pub const CUT_SIGN: &str = "¬";
 
@@ -129,7 +134,7 @@ pub fn single_line(
     width: f32,
     shown: impl FnOnce(&mut dyn FnMut(char) -> bool) -> ShownText,
 ) {
-    let shown = ui.fonts_mut(|f| shown(&mut |c| can_draw(f, c)));
+    let shown = can_draw_in(ui, shown);
     let galley = layout(ui, p, &shown, TextWrapping::truncate_at_width(width));
     ui.add(Label::new(galley).selectable(false));
 }
@@ -155,7 +160,7 @@ mod tests {
 
     #[test]
     fn the_font_draws_the_marks_and_the_ordinary_signs() {
-        let ctx = egui::Context::default();
+        let ctx = crate::test_frames::context();
         crate::theme::fonts::install_fonts(&ctx);
         crate::test_frames::draw(&ctx, egui::RawInput::default(), |_| {
             ctx.fonts_mut(|f| {

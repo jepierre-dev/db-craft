@@ -61,6 +61,11 @@ impl DbCraftApp {
         }
     }
 
+    pub(super) fn is_saving_agent_access(&self) -> bool {
+        let worker = self.agents_worker.as_ref();
+        worker.is_some_and(AgentsWorker::is_saving_access)
+    }
+
     pub(super) fn process_agent_events(&mut self) {
         let events = self.agents_worker.as_ref().map(AgentsWorker::drain_events);
         for event in events.into_iter().flatten() {
@@ -160,10 +165,7 @@ impl DbCraftApp {
             return;
         }
         self.confirmation = Some(Confirmation {
-            title: format!(
-                "¿Permitir que los agentes lean filas de «{}»?",
-                connection.name
-            ),
+            title: "¿Permitir que los agentes lean filas de esta conexión?".to_string(),
             reasons: vec![
                 "Es una conexión de producción. Los agentes de IA podrán consultar sus datos, y \
                  lo que lean se enviará al proveedor de su modelo. No podrán escribir."
@@ -173,6 +175,7 @@ impl DbCraftApp {
             accept_label: "Permitir la lectura",
             action: ConfirmedAction::AllowAgentRead {
                 shown,
+                group: connection.group.clone(),
                 level_shown,
                 current,
             },
@@ -230,9 +233,13 @@ impl DbCraftApp {
     pub(crate) fn cancel_confirmation(&mut self) {
         self.forget_script();
         let declined = self.take_confirmation().map(|c| c.action);
-        if let Some(ConfirmedAction::ChangeAgentApp { .. }) = declined {
-            self.agents.busy = None;
-            self.ask_agents(AgentRequest::ForgetProposal);
+        match declined {
+            Some(ConfirmedAction::ChangeAgentApp { .. }) => {
+                self.agents.busy = None;
+                self.ask_agents(AgentRequest::ForgetProposal);
+            }
+            Some(ConfirmedAction::CloseApp) => self.forget_restart(),
+            _ => {}
         }
     }
 }
@@ -252,15 +259,13 @@ fn ask_about_writes(connection: &AgentConnection) -> Confirmation {
         reasons.insert(1, text.to_string());
     }
     Confirmation {
-        title: format!(
-            "¿Permitir que los agentes propongan cambios en «{}»?",
-            connection.name
-        ),
+        title: "¿Permitir que los agentes propongan cambios en esta conexión?".to_string(),
         reasons,
         sql: None,
         accept_label: "Permitir proponer cambios",
         action: ConfirmedAction::AllowAgentWrite {
             shown: Box::new(connection.target.clone()),
+            group: connection.group.clone(),
             level_shown: connection.grant.level,
         },
     }

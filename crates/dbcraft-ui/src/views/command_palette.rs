@@ -20,6 +20,9 @@ enum PaletteAction {
     Diagram(DiagramView),
     SampleDiagram,
     ToggleTheme,
+    Updates,
+    About,
+    Support,
 }
 
 struct Entry {
@@ -146,6 +149,9 @@ pub fn render_command_palette(app: &mut DbCraftApp, ctx: &egui::Context) {
         Some(PaletteAction::Diagram(view)) => app.request_diagram(ctx, Some(view)),
         Some(PaletteAction::SampleDiagram) => app.request_diagram(ctx, None),
         Some(PaletteAction::ToggleTheme) => app.toggle_theme(ctx),
+        Some(PaletteAction::Updates) => app.open_updates(),
+        Some(PaletteAction::About) => app.open_about(),
+        Some(PaletteAction::Support) => app.open_support(),
         None => {}
     }
 }
@@ -233,6 +239,9 @@ fn matching_entries(app: &DbCraftApp, p: &Palette) -> Vec<Entry> {
             PaletteAction::ToggleTheme,
             true,
         ),
+        ("Buscar actualizaciones", "", PaletteAction::Updates, true),
+        ("Acerca de DB Craft", "", PaletteAction::About, true),
+        ("Apoyar el proyecto", "", PaletteAction::Support, true),
     ]
     .into_iter()
     .filter(|(title, _, _, available)| *available && matches(title))
@@ -296,7 +305,7 @@ fn palette_row(ui: &mut egui::Ui, p: &Palette, entry: &Entry, selected: bool) ->
 
         let hint = theme::elided(
             ui,
-            entry.hint,
+            &theme::keys(ui.ctx(), entry.hint),
             FontId::proportional(11.5),
             p.text_secondary,
             120.0,

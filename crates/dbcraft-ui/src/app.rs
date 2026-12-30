@@ -1,3 +1,6 @@
+mod about;
+#[cfg(test)]
+mod about_tests;
 #[cfg(test)]
 mod agent_process_tests;
 mod agent_writes;
@@ -5,13 +8,19 @@ mod agent_writes;
 mod agent_writes_tests;
 mod agents;
 #[cfg(test)]
+mod agents_groups_tests;
+#[cfg(test)]
 mod agents_tests;
 pub(crate) mod completion;
 #[cfg(test)]
 mod completion_diagram_tests;
 #[cfg(test)]
 mod completion_flow_tests;
+#[cfg(test)]
+mod confirm_kinds_tests;
 mod connections;
+#[cfg(test)]
+mod console_keys_tests;
 #[cfg(test)]
 mod console_results_tests;
 mod consoles;
@@ -38,6 +47,8 @@ mod held_input_tests;
 #[cfg(test)]
 mod hidden_window_tests;
 #[cfg(test)]
+mod keys_tests;
+#[cfg(test)]
 mod parameter_keys_tests;
 mod parameters;
 #[cfg(test)]
@@ -45,6 +56,13 @@ mod parameters;
 pub(crate) mod postgres_turn;
 mod protection;
 mod queries;
+#[cfg(test)]
+mod question_tests;
+#[cfg(test)]
+mod quit_tests;
+// Only a Mac says it apart from closing the window.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+mod quit;
 pub(crate) mod results;
 mod saved_connections;
 #[cfg(test)]
@@ -62,12 +80,19 @@ mod turning_buttons_tests;
 #[cfg(test)]
 mod two_windows_tests;
 pub(crate) mod undo_memory;
+#[cfg(feature = "update-trial")]
+pub(crate) mod update_trial;
+mod updates;
+#[cfg(test)]
+mod updates_tests;
 mod vault;
 mod vault_changes;
 #[cfg(test)]
 mod vault_changes_tests;
 #[cfg(test)]
 mod vault_flow_tests;
+#[cfg(test)]
+mod welcome_tests;
 mod window;
 #[cfg(test)]
 mod write_accents_tests;
@@ -77,6 +102,8 @@ mod write_cut_tests;
 mod write_dialog_tests;
 #[cfg(test)]
 mod write_reading_tests;
+#[cfg(test)]
+mod write_size_tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -92,13 +119,18 @@ use uuid::Uuid;
 use crate::app::consoles::Autosave;
 use crate::app::held_input::HeldInput;
 use crate::app::protection::Protection;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub use crate::app::quit::QuitGate;
+use crate::app::updates::Updates;
 use crate::app::vault_changes::VaultChange;
 use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
 use crate::runtime::vault::Vault;
 use crate::runtime::vault_chain::Chain;
 use crate::runtime::write_desk::WriteDesk;
 use crate::runtime::{BackendWorker, Epoch};
+use crate::state::about::{AboutState, Browser};
 use crate::state::agents::AgentsState;
+use crate::state::updates::UpdatesState;
 use crate::state::{
     AgentWrites, BottomTab, CompletionState, Confirmation, Connecting, ConnectionForm,
     DiagramState, DiscardPrompt, FindBar, Level, MessageLog, ParameterEntry, ParameterPrompt,
@@ -185,6 +217,17 @@ pub struct DbCraftApp {
     agents_worker: Option<AgentsWorker>,
     find_agent_apps: FindApps,
 
+    // New versions of the app: the dialog, and what works behind it
+    pub(crate) updates: UpdatesState,
+    updating: Option<Updates>,
+    /// The last thing that the trial of the updates wrote down.
+    #[cfg(feature = "update-trial")]
+    trial: Option<String>,
+
+    // «Acerca de DB Craft», and how its links are opened
+    pub(crate) about: AboutState,
+    browser: Browser,
+
     // Dialogs
     pub(crate) conn_form: ConnectionForm,
     pub(crate) confirmation: Option<Confirmation>,
@@ -199,6 +242,7 @@ pub struct DbCraftApp {
     pub(crate) command_palette_query: String,
     pub(crate) command_palette_selected: usize,
     pub(crate) close_confirmed: bool,
+    quit_gate: Option<Arc<QuitGate>>,
     held_input: HeldInput,
 
     // Appearance & layout, remembered between sessions
@@ -298,6 +342,11 @@ impl DbCraftApp {
             .filter(|v| views::console_toolbar::ROW_LIMITS.contains(v))
             .unwrap_or(1_000);
         let completes_as_typed = setting(completion::AUTOMATIC).as_deref() != Some("false");
+        let updates = UpdatesState {
+            automatic: updates::is_automatic(setting(updates::AUTOMATIC).as_deref()),
+            skipped: setting(updates::SKIPPED),
+            ..UpdatesState::default()
+        };
         theme::apply_theme(&cc.egui_ctx, theme_mode);
         let autosave = Autosave::start(store.as_ref(), &cc.egui_ctx, &mut messages);
 
@@ -321,7 +370,10 @@ impl DbCraftApp {
             loading_nodes: HashSet::new(),
             loading_roots: false,
             explorer_filter: String::new(),
-            tabs: vec![QueryTab::new("Consola 1", DEFAULT_SQL)],
+            tabs: vec![QueryTab::new(
+                "Consola 1",
+                theme::keys(&cc.egui_ctx, DEFAULT_SQL),
+            )],
             active_tab_idx: 0,
             reveal_active_tab: false,
             focus_editor: false,
@@ -351,6 +403,14 @@ impl DbCraftApp {
                 paths: None,
                 entry: None,
             }),
+            updates,
+            // Only `main` looks for new versions.
+            updating: None,
+            #[cfg(feature = "update-trial")]
+            trial: None,
+            about: AboutState::default(),
+            // Only `main` opens the browser, so that no test can do it.
+            browser: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
             conn_form: ConnectionForm::default(),
             confirmation: None,
             answered: 0,
@@ -362,6 +422,7 @@ impl DbCraftApp {
             command_palette_query: String::new(),
             command_palette_selected: 0,
             close_confirmed: false,
+            quit_gate: None,
             held_input: HeldInput::default(),
             theme_mode,
             explorer_open,
@@ -395,10 +456,16 @@ impl DbCraftApp {
         self.remember("explorer_open", &self.explorer_open.to_string());
     }
 
-    /// Persists a preference. Failing to do so is not worth interrupting the user.
-    pub(crate) fn remember(&self, key: &str, value: &str) {
-        if let Some(Err(err)) = self.store.as_ref().map(|s| s.set_setting(key, value)) {
-            tracing::warn!("no se pudo guardar la preferencia '{key}': {err}");
+    /// Persists a preference, and says whether it could. For most of them, failing is not worth
+    /// interrupting the user.
+    pub(crate) fn remember(&self, key: &str, value: &str) -> bool {
+        match self.store.as_ref().map(|s| s.set_setting(key, value)) {
+            Some(Ok(())) => true,
+            Some(Err(err)) => {
+                tracing::warn!("no se pudo guardar la preferencia '{key}': {err}");
+                false
+            }
+            None => false,
         }
     }
 
@@ -411,22 +478,25 @@ impl DbCraftApp {
 
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.confirmation.is_some()
-            || self.ssh_prompt.is_some()
+        self.question_open()
             || self.agents.detail.is_some()
-            || self.agent_writes.dialog.is_some()
-            || self.discard_prompt.is_some()
+            || self.about.open
             || self.parameter_prompt.is_some()
             || self.conn_form.open
-            || self
-                .diagram
-                .as_ref()
-                .is_some_and(|d| d.refresh_prompt.is_some())
             || self.command_palette_open
-            || self
-                .tabs
-                .get(self.active_tab_idx)
-                .is_some_and(|t| t.show_diff_modal)
+    }
+
+    /// True while something waits to be accepted or refused.
+    fn question_open(&self) -> bool {
+        let diagram = self.diagram.as_ref();
+        let tab = self.tabs.get(self.active_tab_idx);
+        self.confirmation.is_some()
+            || self.ssh_prompt.is_some()
+            || self.agent_writes.dialog.is_some()
+            || self.discard_prompt.is_some()
+            || self.updates.open
+            || diagram.is_some_and(|d| d.refresh_prompt.is_some())
+            || tab.is_some_and(|t| t.show_diff_modal)
     }
 
     pub(crate) fn active_engine(&self) -> EngineKind {
@@ -465,18 +535,24 @@ impl eframe::App for DbCraftApp {
     /// What does not depend on being seen. It is also called while the window is minimized or
     /// covered, when `ui` is not.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.attend_quit();
         self.process_events(ctx);
         self.process_console_events();
         self.process_agent_events();
+        self.attend_updates();
+        #[cfg(feature = "update-trial")]
+        self.attend_trial(ctx);
         self.process_write_events();
         self.call_for_attention(ctx);
         self.close_when_saved();
         self.guard_window_close(ctx);
         self.autosave_consoles();
+        self.update_quit();
     }
 
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
+        self.attend_quit();
         window::handle_resize_borders(ctx);
         views::diagram::handle_shortcuts(self, ctx);
         self.handle_shortcuts(ctx);
@@ -499,6 +575,8 @@ impl eframe::App for DbCraftApp {
             views::parameter_dialog::render_parameter_dialog(self, ctx);
             views::diagram::render_refresh_dialog(self, ctx);
             views::discard_dialog::render_discard_dialog(self, ctx);
+            views::updates::render_updates_dialog(self, ctx);
+            views::about::render_about_dialog(self, ctx);
         }
         if self.confirmation.is_none() {
             views::ssh_dialog::render_ssh_dialog(self, ctx);
@@ -513,16 +591,34 @@ impl eframe::App for DbCraftApp {
         views::toasts::render_toasts(self, ctx, notice);
         // What was written in this frame. There may not be another one.
         self.autosave_consoles();
+        self.update_quit();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // First of all, so that a change that is running is undone right away.
         if let Some(desk) = self.write_desk.take() {
             desk.finish();
         }
+        self.finish_update();
         if let Some(worker) = self.agents_worker.take() {
             worker.finish();
         }
         self.finish_vault_changes();
         self.save_consoles_and_finish();
+        // After everything that this process holds has been let go.
+        if let Some(problem) = self.start_again() {
+            tracing::error!("{problem}");
+            #[cfg(feature = "update-trial")]
+            if dbcraft_update::trial::is_on() {
+                dbcraft_update::trial::tell(&format!("not opened again: {problem}"));
+                return;
+            }
+            // There is no window left where it could be told.
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("DB Craft")
+                .set_description(problem)
+                .show();
+        }
     }
 }

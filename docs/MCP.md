@@ -56,10 +56,12 @@ Para quitarla, elige otro nivel o apaga el interruptor general.
 
 Reúne los permisos, las aplicaciones y la actividad. Nunca activa nada por su cuenta.
 
-- **Acceso.** Sale marcado el nivel que se aplica, no el elegido. En producción, una lectura sin
-  confirmar es una petición pendiente: se aplica «Solo esquema» hasta que la confirmes. Responder que
-  no, pulsar Escape o cerrar la pregunta nunca da más permiso del que había. Apagar el interruptor
-  general conserva los permisos de cada conexión.
+- **Acceso.** Las conexiones salen en los mismos grupos que en el explorador. Cada grupo dice
+  cuántas de las suyas pueden usar los agentes y hasta qué nivel, también plegado y con un filtro
+  puesto. No hay forma de dar un permiso a un grupo entero. Sale marcado el nivel que se aplica, no
+  el elegido. En producción, una lectura sin confirmar es una petición pendiente: se aplica «Solo
+  esquema» hasta que la confirmes. Responder que no, pulsar Escape o cerrar la pregunta nunca da más
+  permiso del que había. Apagar el interruptor general conserva los permisos de cada conexión.
 - **Aplicaciones.** Antes de conectar, actualizar o desconectar una, enseña qué archivo cambia y lo
   que escribe DB Craft. Guarda una copia al lado y se puede deshacer mientras el panel lo recuerde. Si
   el archivo no se entiende, o si otro programa lo cambia mientras tanto, no lo toca. Conectar una
@@ -70,7 +72,7 @@ Reúne los permisos, las aplicaciones y la actividad. Nunca activa nada por su c
 
 | Nombre | Permiso | Qué hace |
 |---|---|---|
-| `list_connections` | — | Nombre, motor, entorno y permiso. Nunca la dirección ni la ruta. |
+| `list_connections` | — | Nombre, grupo si tiene, motor, entorno y permiso. Nunca la dirección ni la ruta. |
 | `describe_schema` | Solo esquema | Estructura, con filtro y por páginas. |
 | `draw_diagram` | Solo esquema | Diagrama en Mermaid: toda la base, un esquema, o una tabla y sus vecinas. |
 | `draft_migration` | Solo esquema | Redacta una migración, con el riesgo de cada paso, lo que se pierde y lo no soportado. No la ejecuta. |
@@ -168,15 +170,23 @@ del mismo cambio crea una vista o una tabla temporal, cambia un nombre o toca un
 lleva «No se pudo comprobar qué otras tablas cambian.», y el agente lo lee en el resultado. El máximo sigue
 valiendo.
 
-**Si se corta un túnel SSH** a mitad de un cambio, PostgreSQL lo deshace, pero puede tardar en
-enterarse: hasta que termina la sentencia, como mucho 30 segundos, las filas siguen bloqueadas y otra
-propuesta sobre ellas puede fallar.
+**Si se corta la conexión o el túnel SSH** a mitad de un cambio, antes de guardarlo, no se guarda nada, pero
+PostgreSQL puede tardar en enterarse. Hasta entonces las filas siguen bloqueadas y otra propuesta sobre
+ellas puede fallar. Desde la versión 14 suele tardar alrededor de un segundo; con una versión anterior, con
+el servidor en Windows o si la red se queda muda, hasta que termina la sentencia, normalmente 30 segundos
+como mucho. Cuando la base de datos no confirma que lo deshizo, DB Craft no dice «Se deshizo todo», sino que
+no se guardó nada y que puede tardar en soltar los datos, y al agente le pide que no vuelva a proponer el
+cambio hasta que tú se lo digas.
 
 ### El mismo cambio dos veces
 
-Dos propuestas son el mismo cambio si van a la misma conexión y su SQL solo se diferencia en espacios,
+Dos propuestas son el mismo cambio si van al mismo destino y su SQL solo se diferencia en espacios,
 comentarios, sentencias vacías o las mayúsculas de lo que no va entre comillas. El máximo de filas y el
 motivo no cuentan.
+
+El destino es la conexión con todo lo que decide a dónde lleva y cómo: servidor, puerto, base, usuario,
+cifrado, túnel, entorno y si es de solo lectura. Si cambias algo de eso, es otro destino y se vuelve a
+preguntar; si vuelves al de antes, DB Craft recuerda lo que respondiste. El nombre no cuenta.
 
 - Si hay otra igual esperando, o aprobaste una igual en la última hora, la pregunta lo dice, y también
   cómo acabó aquella. Aprobar una no responde a las demás.
@@ -186,7 +196,8 @@ motivo no cuentan.
 
 Un cambio que hace lo mismo escrito de otra forma, con `"pedido"` en vez de `pedido` o con un paréntesis
 de más, es otro cambio para DB Craft y se vuelve a preguntar. Lo que lo frena es la pausa: después de 3
-rechazos seguidos en una conexión, no se admiten más propuestas para ella en 10 minutos.
+rechazos seguidos en una conexión, no se admiten más propuestas para ella en 10 minutos, aunque cambies
+a dónde lleva.
 
 ### Qué caracteres se marcan
 

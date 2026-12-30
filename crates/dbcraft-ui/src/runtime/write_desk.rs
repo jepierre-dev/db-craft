@@ -17,8 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dbcraft_core::{
-    visible_line, AgentAccess, ConnectionConfig, DriverRegistry, Foresight, WriteFingerprint,
-    WriteTarget,
+    visible_line, AgentAccess, ConnectionConfig, DriverRegistry, Foresight, WriteTarget,
 };
 use dbcraft_storage::{
     AgentCall, AgentOutcome, AppStore, Approver, ProposalAnswer, ReceivedProposal, StorageError,
@@ -35,6 +34,8 @@ use crate::runtime::write_run::{
     APP_IS_CLOSING, STOPPED_BY_USER,
 };
 use crate::state::agents::ANSWERED_CHANGE;
+use crate::state::connection_groups::group_of;
+use crate::state::write_repeats::Change;
 use crate::state::write_review::{WriteDecision, WriteEnd, WriteProposal, EXPIRED};
 
 const POLL: Duration = Duration::from_secs(1);
@@ -208,7 +209,7 @@ struct Refused {
 struct Asked {
     received: ReceivedProposal,
     target: WriteTarget,
-    fingerprint: WriteFingerprint,
+    change: Change,
     since: Instant,
     /// The user can answer it. Before, DB Craft is still looking at what it would change.
     is_shown: bool,
@@ -420,7 +421,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             Ok((config, proposal)) => {
                 self.waiting.push(Asked {
                     target: proposal.target().clone(),
-                    fingerprint: proposal.fingerprint().clone(),
+                    change: proposal.change().clone(),
                     received,
                     since: Instant::now(),
                     is_shown: false,
@@ -455,7 +456,8 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         let (config, _) = allowed.ok_or(CHANGED)?;
         let target = WriteTarget::of(config);
         let expires_at = received.expires_at();
-        let proposal = WriteProposal::new(received.id, content.clone(), target, expires_at)?;
+        let mut proposal = WriteProposal::new(received.id, content.clone(), target, expires_at)?;
+        proposal.set_group(group_of(config));
         let servers = self.waiting.iter().map(|asked| asked.received.server);
         let servers = servers.chain(self.running.iter().map(|running| running.server));
         let waiting = Waiting {
@@ -463,8 +465,10 @@ impl<E: Fn(DeskEvent)> Desk<E> {
             same_server: servers.filter(|server| *server == received.server).count(),
         };
         let (connection, now) = (content.connection_id, Instant::now());
-        let fingerprint = proposal.fingerprint();
-        if let Some(reason) = self.limits.refusal(connection, fingerprint, &waiting, now) {
+        let refusal = self
+            .limits
+            .refusal(connection, proposal.change(), &waiting, now);
+        if let Some(reason) = refusal {
             return Err(reason);
         }
         Ok((config.clone(), proposal))
@@ -552,6 +556,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
                 let answer = ProposalAnswer::Failed {
                     statement: None,
                     message: propose_again(&err),
+                    unconfirmed: false,
                 };
                 return Err(Refused {
                     for_user: not_started(&err),
@@ -730,15 +735,12 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         // The answer is for the change: the same one proposed again does not ask twice.
         let (same, others) = std::mem::take(&mut self.waiting)
             .into_iter()
-            .partition(|other| {
-                other.target.connection_id == connection && other.fingerprint == asked.fingerprint
-            });
+            .partition(|other| other.change == asked.change);
         self.waiting = others;
         for other in same {
             self.give_up(other, &ProposalAnswer::Rejected, REJECTED_WITH_ANOTHER);
         }
-        self.limits
-            .reject(connection, asked.fingerprint, Instant::now());
+        self.limits.reject(connection, asked.change, Instant::now());
         if withdraw_permission {
             self.lowering.push(connection);
         }

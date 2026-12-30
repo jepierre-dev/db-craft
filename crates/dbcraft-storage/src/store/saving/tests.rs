@@ -136,6 +136,36 @@ fn two_windows_never_save_the_same_at_once() {
     assert!(matches!(result, Err(StorageError::ConnectionChanged)));
 }
 
+/// Whoever has been waiting finds everything written, also what is undone after an error.
+#[test]
+fn the_turn_passes_only_when_nothing_is_left_to_write() {
+    for refused in [None, Some("conn:")].repeat(10) {
+        let bench = Bench::new();
+        let window = bench.window();
+        let mut config = connection("una");
+        window.save_connection(&config).unwrap();
+        config.host = Some("otra".into());
+        config.password = Some("de-otra".into());
+        let (answer, saving) = bench.save_until_asked(&config);
+        *bench.vault.refused.lock().unwrap() = refused;
+        assert!(window.lock_connection(config.id).is_err());
+
+        answer.send(()).unwrap();
+        let lock = loop {
+            match window.lock_connection(config.id) {
+                Err(StorageError::ConnectionBusy) => {}
+                lock => break lock.unwrap(),
+            }
+        };
+        assert!(is_settled(&window, config.id), "{refused:?}");
+        let host = window.list_connections().unwrap().remove(0).host;
+        let expected = if refused.is_some() { "db" } else { "otra" };
+        assert_eq!(host.as_deref(), Some(expected));
+        drop(lock);
+        assert_eq!(saving.join().unwrap().is_err(), refused.is_some());
+    }
+}
+
 #[test]
 fn an_earlier_version_that_saves_meanwhile_is_noticed() {
     let bench = Bench::new();

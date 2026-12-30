@@ -23,7 +23,7 @@ impl Window {
     }
 
     pub fn showing(source: DiagramSource, size: Vec2) -> Self {
-        let ctx = egui::Context::default();
+        let ctx = crate::test_frames::context();
         theme::fonts::install_fonts(&ctx);
         theme::apply_theme(&ctx, ThemeMode::Dark);
         let (sender, receiver) = mpsc::channel();

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use dbcraft_core::{
     AgentAccess, DbError, EngineKind, Foresight, WriteError, WriteReport, ELSEWHERE_ROWS,
-    NEVER_UNDONE,
+    NEVER_UNDONE, UNDOING,
 };
 use egui::{pos2, vec2, Event, Key, Modifiers, MouseWheelUnit, Pos2, Shape, ViewportCommand};
 
@@ -165,10 +165,17 @@ fn what_was_on_its_way_when_it_opened_decides_nothing() {
     h.key(NONE, Key::Space);
     let approve = place(&mut h, APPROVE);
     click(&mut h, approve);
-    focus(&mut h, APPROVE);
+    for _ in 0..6 {
+        h.key(NONE, Key::Tab);
+        h.key(NONE, Key::Space);
+    }
+    // Nor does it when it has settled: the keyboard is still at rejecting.
+    h.pause(1.0);
     h.key(NONE, Key::Space);
-    assert_eq!(approvals(&mut h), 0);
-    assert!(matches!(stage(&h), Stage::Asking(_)));
+    assert!(matches!(
+        h.app.agent_writes.take_decisions()[..],
+        [WriteDecision::Reject { .. }]
+    ));
 }
 
 #[test]
@@ -178,13 +185,15 @@ fn a_held_space_neither_approves_nor_stops() {
     review(&mut h);
     // It has been read, and the question is not settled yet.
     h.pause(0.4);
-    focus(&mut h, APPROVE);
     for _ in 0..3 {
         h.press(NONE, Key::Space);
         h.pause(1.0);
     }
     assert_eq!(approvals(&mut h), 0);
+    assert!(matches!(stage(&h), Stage::Asking(_)), "nor rejects");
     h.release(Key::Space);
+    h.pause(1.0);
+    focus(&mut h, APPROVE);
     for _ in 0..3 {
         h.press(NONE, Key::Space);
         h.pause(1.0);
@@ -398,12 +407,18 @@ fn a_change_that_is_no_longer_valid_can_only_be_closed() {
 
 #[test]
 fn it_expires_in_front_of_the_user() {
-    // Real time: a busy computer needs a good part of it to draw the dialog.
-    let mut h = open(Sample {
-        lifetime: Duration::from_secs(5),
-        ..Sample::default()
+    let mut h = open(Sample::default());
+    // Real time, which only counts once the dialog is there. A computer so busy that it does not
+    // draw a frame in it gets more.
+    let last_seconds = [2, 4, 8].into_iter().any(|seconds| {
+        let ending = proposal(Sample {
+            lifetime: Duration::from_secs(seconds),
+            ..Sample::default()
+        });
+        h.app.agent_writes.dialog.as_mut().unwrap().stage = Stage::Asking(ending);
+        is_painted(&mut h, "0:0") && is_painted(&mut h, APPROVE)
     });
-    assert!(is_painted(&mut h, "0:0"));
+    assert!(last_seconds);
     h.wait_for("caducar", |app| {
         let dialog = app.agent_writes.dialog.as_ref().unwrap();
         matches!(dialog.stage, Stage::Stale(..))
@@ -422,6 +437,7 @@ fn another_question_over_it_makes_it_start_again() {
         accept_label: "Sí",
         action: ConfirmedAction::AllowAgentRead {
             shown: Box::new(crate::state::write_review::samples::target()),
+            group: None,
             level_shown: AgentAccess::None,
             current: AgentAccess::None,
         },
@@ -586,6 +602,38 @@ fn what_cannot_be_undone_is_said_in_postgres() {
     }
 }
 
+/// Without a confirmation, the locks may still be there.
+#[test]
+fn it_only_says_that_all_was_undone_when_it_was_confirmed() {
+    let errors = [
+        || WriteError::Undone {
+            statement: Some(0),
+            error: DbError::Cancelled,
+        },
+        || WriteError::TooManyRows {
+            affected: 34,
+            max: 20,
+        },
+        || WriteError::Withdrawn("lo detuviste".into()),
+    ];
+    for (error, text) in errors
+        .into_iter()
+        .zip(["sentencia 1", "34 filas", "lo detuviste"])
+    {
+        for is_confirmed in [true, false] {
+            let error = match is_confirmed {
+                true => error(),
+                false => error().unconfirmed(),
+            };
+            let mut h = finished(Sample::default(), WriteEnd::Ran(Err(error)));
+            assert!(is_painted(&mut h, "No se cambió nada"));
+            assert!(is_painted(&mut h, text), "{text}");
+            assert_eq!(is_painted(&mut h, "Se deshizo todo."), is_confirmed);
+            assert_eq!(is_painted(&mut h, UNDOING), !is_confirmed);
+        }
+    }
+}
+
 /// The longest words of a change that did not run, in a small window.
 #[test]
 fn why_it_did_not_start_is_seen_whole() {
@@ -617,4 +665,29 @@ fn the_panel_says_how_many_are_waiting() {
     assert!(is_painted(&mut h, "2 cambios esperan tu respuesta."));
     // Nobody can turn the permission on yet.
     assert!(!is_painted(&mut h, "Escritura"));
+}
+
+#[test]
+fn what_is_pressed_during_a_stall_does_not_approve() {
+    // A short change: all of it is in sight from the beginning.
+    let mut other = open(Sample::default());
+    let at = place(&mut other, APPROVE);
+    for stall in [0.62, 5.0] {
+        let mut h = Harness::in_memory();
+        receive(&mut h, Sample::default());
+        review(&mut h);
+        h.time += stall;
+        click(&mut h, at);
+        assert_eq!(approvals(&mut h), 0, "click after {stall} s");
+        for key in [Key::Tab, Key::ArrowLeft, Key::ArrowRight] {
+            let mut h = Harness::in_memory();
+            receive(&mut h, Sample::default());
+            review(&mut h);
+            h.time += stall;
+            h.key(NONE, key);
+            h.frame(Vec::new(), NONE);
+            h.key(NONE, Key::Space);
+            assert_eq!(approvals(&mut h), 0, "{key:?} after {stall} s");
+        }
+    }
 }

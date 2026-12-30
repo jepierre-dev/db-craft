@@ -1,10 +1,16 @@
 use egui::text::LayoutJob;
-use egui::{FontId, Key, RichText, TextEdit};
+use egui::{FontId, Key, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::app::DbCraftApp;
-use crate::state::ScriptCopy;
-use crate::theme::{self, exact_text, sql_highlight};
-use crate::views::question;
+use crate::state::write_shown::ShownConnection;
+use crate::state::{Confirmation, ScriptCopy};
+use crate::theme::{self, exact_text, sql_highlight, Palette};
+use crate::views::{question, write_dialog};
+
+/// The title, the buttons and what is around them.
+const REST: f32 = 190.0;
+/// As much as the text that goes with some questions can take.
+const SQL_HEIGHT: f32 = 180.0;
 
 /// Asks before something that cannot be undone. Escape always means "no".
 pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
@@ -19,15 +25,18 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let script = script.filter(|_| offers_script).unwrap_or_default();
     let is_saving = script == ScriptCopy::Saving;
 
+    let about = confirmation.action.agent_connection();
     // Each question is another dialog, or it would inherit the keyboard of the one it replaces.
     let content = (
         &confirmation.title,
         &confirmation.reasons,
         &confirmation.sql,
+        about.map(|(target, _)| target.connection_id),
     );
     let id = egui::Id::unique("confirm_dialog").with((app.answered, content));
-    let is_new = question::is_new(ctx, id);
-    let modal = egui::Modal::new(egui::Id::unique("confirm_dialog"))
+    let modal = egui::Id::unique("confirm_dialog");
+    let moment = question::watch(ctx, modal, id);
+    let modal = egui::Modal::new(modal)
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
             ui.push_id(id, |ui| {
@@ -39,15 +48,13 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                         .strong(),
                 );
                 ui.add_space(8.0);
-                for reason in &confirmation.reasons {
-                    ui.label(RichText::new(reason).color(p.text_secondary));
-                }
+                what_it_means(confirmation, ui, &p);
 
                 if let Some(sql) = &confirmation.sql {
                     ui.add_space(8.0);
-                    egui::ScrollArea::vertical()
+                    ScrollArea::vertical()
                         .id_salt("confirm_sql_scroll")
-                        .max_height(180.0)
+                        .max_height(SQL_HEIGHT)
                         .show(ui, |ui| {
                             let font = FontId::monospace(12.5);
                             let is_sql = confirmation.action.shows_sql();
@@ -86,7 +93,7 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     } else {
                         theme::danger_button(&p, confirmation.accept_label, !is_saving)
                     };
-                    accepted = theme::clicked_once(&ui.add_enabled(!is_saving, accept));
+                    accepted = moment.accepts_with_enter(&ui.add_enabled(!is_saving, accept));
                     if offers_script {
                         let label = if is_saving {
                             "Guardando..."
@@ -96,13 +103,13 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                         let save = theme::secondary_button(&p, label);
                         let tip = "Guarda los cambios del diagrama como SQL y después continúa";
                         let save = ui.add_enabled(!is_saving, save).on_hover_text(tip);
-                        save_script = theme::clicked_once(&save);
+                        save_script = moment.accepts_with_enter(&save);
                     }
                     let cancel = ui.add(theme::secondary_button(
                         &p,
                         confirmation.action.cancel_label(),
                     ));
-                    question::start_at(&cancel, is_new);
+                    moment.start_at(&cancel);
                     cancelled = theme::clicked_once(&cancel);
                 });
             });
@@ -118,4 +125,28 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
             app.run_confirmed(confirmation.action, ctx);
         }
     }
+}
+
+/// Which connection it is about, if it gives a permission, and the reasons. If they do not fit they
+/// are scrolled: the buttons have to be in the window.
+fn what_it_means(confirmation: &Confirmation, ui: &mut Ui, p: &Palette) {
+    let mut height = ui.ctx().content_rect().height() - REST;
+    if confirmation.sql.is_some() {
+        height -= SQL_HEIGHT;
+    }
+    ScrollArea::vertical()
+        .id_salt("confirm_reasons")
+        .max_height(height.max(60.0))
+        .show(ui, |ui| {
+            if let Some((target, group)) = confirmation.action.agent_connection() {
+                let shown = write_dialog::can_draw_in(ui, |can_draw| {
+                    ShownConnection::new(target, group, can_draw)
+                });
+                write_dialog::target(ui, p, target.engine, &shown);
+                ui.add_space(8.0);
+            }
+            for reason in &confirmation.reasons {
+                ui.label(RichText::new(reason).color(p.text_secondary));
+            }
+        });
 }

@@ -24,6 +24,8 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       prerelease: ${{ steps.ver.outputs.prerelease }}
       publish: ${{ steps.ver.outputs.publish }}
+      signed: ${{ steps.keys.outputs.signed }}
+      latest: ${{ steps.latest.outputs.latest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -45,12 +47,41 @@ jobs:
             fi
             PUBLISH=true
           fi
-          if [[ "$VERSION" == 0.* || "$VERSION" == *-* ]]; then PRERELEASE=true; else PRERELEASE=false; fi
+          # Only what comes before a finished version, like 0.5.0-rc.1. How mature the project is, the
+          # README says.
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE=true; else PRERELEASE=false; fi
           {
             echo "version=$VERSION"
             echo "publish=$PUBLISH"
             echo "prerelease=$PRERELEASE"
           } >> "$GITHUB_OUTPUT"
+      # The apps that have a key inside only accept a signed release, and signing is done by hand.
+      - name: See whether the release has to wait for its signature
+        id: keys
+        shell: bash
+        run: |
+          LIST=$(sed -n '/^pub const RELEASE_KEYS/,/^\];/p' crates/dbcraft-update/src/signature.rs)
+          if [[ "$LIST" != *"];" ]]; then
+            echo "Error: RELEASE_KEYS is not where this step looks for it."
+            exit 1
+          fi
+          KEYS=$(grep -Ec '^ *"[0-9a-f]{64}",$' <<< "$LIST" || true)
+          if [[ "$KEYS" -gt 0 ]]; then SIGNED=true; else SIGNED=false; fi
+          echo "$KEYS release keys. The release waits for a signature: $SIGNED"
+          echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
+      # Without this, GitHub gives the mark to whatever is published last, also a fix for an old branch.
+      - name: See whether it is the highest version
+        id: latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | .tag_name' > "$RUNNER_TEMP/tags.txt"
+          LATEST=$(.github/scripts/is-latest.sh "$VERSION" < "$RUNNER_TEMP/tags.txt")
+          echo "$VERSION is the latest version: $LATEST"
+          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.target_name }})
@@ -108,6 +139,7 @@ jobs:
           cp README.md LICENSE-MIT LICENSE-APACHE CHANGELOG.md "$STAGE/"
           mkdir "$STAGE/licenses"
           cp crates/dbcraft-ui/assets/fonts/*-OFL.txt "$STAGE/licenses/"
+          cargo run --locked -p dbcraft-notices -- "${{ matrix.target_name }}" "$STAGE/licenses/THIRD-PARTY.txt"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
       - name: Package artifact (Windows)
         if: runner.os == 'Windows'
@@ -120,6 +152,8 @@ jobs:
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE, CHANGELOG.md "$stage\"
           New-Item -ItemType Directory -Path "$stage\licenses" | Out-Null
           Copy-Item crates\dbcraft-ui\assets\fonts\*-OFL.txt "$stage\licenses\"
+          cargo run --locked -p dbcraft-notices -- "${{ matrix.target_name }}" "$stage\licenses\THIRD-PARTY.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "$stage\*" -DestinationPath "$stage.zip" -Force
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -130,7 +164,7 @@ jobs:
 
   checksums:
     name: Checksums
-    needs: build
+    needs: [validate, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -138,12 +172,17 @@ jobs:
           pattern: package-*
           path: dist
           merge-multiple: true
+      # The first line is a comment for sha256sum. When the file is signed, it keeps an old release
+      # from being taken for a new one: see docs/design/SELF_UPDATE.md.
       - name: Generate SHA256SUMS
         working-directory: dist
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          sha256sum -- * > ../SHA256SUMS.txt
+          echo "# DB Craft $VERSION" > ../SHA256SUMS.txt
+          sha256sum -- * >> ../SHA256SUMS.txt
           cat ../SHA256SUMS.txt
-          test "$(wc -l < ../SHA256SUMS.txt)" -eq 3
+          test "$(wc -l < ../SHA256SUMS.txt)" -eq 4
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: checksums
@@ -151,7 +190,8 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # On clean machines, without what the build installs, as a user would have.
+  # On other machines than the build, without the libraries that it installs. They do have Rust, only to
+  # check the list of licences.
   check:
     name: Check package (${{ matrix.target_name }})
     needs: [validate, checksums]
@@ -174,6 +214,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # Only for cargo, which says again which crates there should be in the list of licences. The
+      # programs use nothing of it.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: "{package-${{ matrix.target_name }},checksums}"
@@ -220,5 +265,21 @@ jobs:
         with:
           name: "DB Craft v${{ needs.validate.outputs.version }}"
           prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
+          # Nobody sees a draft, neither people nor the app, until it is published by hand.
+          draft: ${{ needs.validate.outputs.signed == 'true' }}
+          make_latest: ${{ needs.validate.outputs.latest }}
           generate_release_notes: true
           files: dist/*
+      - name: Say what is left to do
+        if: needs.validate.outputs.signed == 'true'
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          LATEST: ${{ needs.validate.outputs.latest }}
+        run: |
+          {
+            echo "### DB Craft $VERSION is a draft: it has to be signed"
+            echo "Sign its \`SHA256SUMS.txt\` on your computer, add \`SHA256SUMS.txt.sig\` to the draft and publish it:"
+            echo "\`gh release edit v$VERSION --draft=false --latest=$LATEST\`"
+            echo "If a version higher than $VERSION has been published since this draft was made, write \`--latest=false\`."
+            echo "The steps are in \`docs/design/SELF_UPDATE.md\`, «Publishing a release»."
+          } >> "$GITHUB_STEP_SUMMARY"

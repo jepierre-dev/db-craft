@@ -17,7 +17,7 @@ struct Window {
 
 impl Window {
     fn new(rows: usize) -> Self {
-        let ctx = egui::Context::default();
+        let ctx = crate::test_frames::context();
         theme::fonts::install_fonts(&ctx);
         theme::apply_theme(&ctx, ThemeMode::Dark);
         let mut window = Self {

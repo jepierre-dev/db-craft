@@ -21,8 +21,9 @@ pub fn render_refresh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let mut choice = None;
     let has_conflicts = !conflicts.is_empty();
     let id = egui::Id::unique("refresh_dialog").with(&conflicts);
-    let is_new = question::is_new(ctx, id);
-    let modal = egui::Modal::new(egui::Id::unique("refresh_dialog"))
+    let modal = egui::Id::unique("refresh_dialog");
+    let moment = question::watch(ctx, modal, id);
+    let modal = egui::Modal::new(modal)
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
             ui.push_id(id, |ui| {
@@ -64,17 +65,17 @@ pub fn render_refresh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                 theme::button_row(ui, |ui| {
                     if has_conflicts {
                         let save = theme::secondary_button(&p, "Guardar script");
-                        if theme::clicked_once(&ui.add(save)) {
+                        if moment.accepts_with_enter(&ui.add(save)) {
                             choice = Some(Choice::SaveScript);
                         }
                     } else {
                         let keep = ui.add(theme::primary_button(&p, "Conservar mis cambios"));
-                        if theme::clicked_once(&keep) {
+                        if moment.accepts_with_enter(&keep) {
                             choice = Some(Choice::Keep);
                         }
                     }
                     let discard = theme::danger_button(&p, "Descartar y actualizar", true);
-                    if theme::clicked_once(&ui.add(discard)) {
+                    if moment.accepts_with_enter(&ui.add(discard)) {
                         choice = Some(Choice::Discard);
                     }
                     let label = match has_conflicts {
@@ -82,7 +83,7 @@ pub fn render_refresh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                         false => "Cancelar",
                     };
                     let cancel = ui.add(theme::secondary_button(&p, label));
-                    question::start_at(&cancel, is_new);
+                    moment.start_at(&cancel);
                     if theme::clicked_once(&cancel) {
                         choice = Some(Choice::Cancel);
                     }

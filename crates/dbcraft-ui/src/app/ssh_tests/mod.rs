@@ -1,11 +1,14 @@
 //! The whole app going through a real SSH server, which runs inside the test. Nothing here looks
 //! at the keys, the agent or the `known_hosts` of whoever runs it.
 
+mod answer;
 mod completion;
 mod database;
 mod design;
 mod flow;
 mod form;
+mod on_the_way;
+mod plain;
 #[path = "../../../../dbcraft-ssh/tests/tunnel/support/mod.rs"]
 #[allow(dead_code)]
 mod support;
@@ -15,6 +18,7 @@ use std::sync::Arc;
 
 use dbcraft_core::{
     ConnectionConfig, DatabaseDriver, DriverRegistry, HostKeyStore, SshAuthMethod, SshConfig,
+    TunnelProvider,
 };
 use dbcraft_sqlite::SqliteDriver;
 use dbcraft_ssh::{HostTrust, SshTunnels, TunnelOptions};
@@ -26,6 +30,7 @@ use tokio::runtime::Runtime;
 
 use super::tests::{Harness, TempDir};
 use database::Database;
+use plain::PlainTunnels;
 use support::server::{Setup, TestServer};
 use support::{PASSWORD, USER};
 
@@ -47,7 +52,27 @@ impl World {
         world
     }
 
+    /// Its tunnels ask the same questions, but there is no SSH in them.
+    fn without_ssh() -> Self {
+        let database = Database::default();
+        let plain = |_| Arc::new(PlainTunnels) as Arc<dyn TunnelProvider>;
+        let mut world = Self::with_tunnels(Setup::default(), database.clone(), plain);
+        world.database = database;
+        world
+    }
+
     fn with_driver(setup: Setup, driver: impl DatabaseDriver + 'static) -> Self {
+        Self::with_tunnels(setup, driver, |keys| {
+            let trust = HostTrust::new(Vec::new(), Some(keys));
+            Arc::new(SshTunnels::new(trust, TunnelOptions::default()))
+        })
+    }
+
+    fn with_tunnels(
+        setup: Setup,
+        driver: impl DatabaseDriver + 'static,
+        tunnels: impl FnOnce(Arc<dyn HostKeyStore>) -> Arc<dyn TunnelProvider>,
+    ) -> Self {
         let runtime = Runtime::new().unwrap();
         let (server, database_port) =
             runtime.block_on(async { (TestServer::start(setup).await, database::serve().await) });
@@ -58,9 +83,7 @@ impl World {
         let mut registry = DriverRegistry::new();
         registry.register(driver);
         registry.register(SqliteDriver::new());
-        let keys = Arc::new(store.host_keys().unwrap()) as Arc<dyn HostKeyStore>;
-        let trust = HostTrust::new(Vec::new(), Some(keys));
-        registry.set_tunnels(Arc::new(SshTunnels::new(trust, TunnelOptions::default())));
+        registry.set_tunnels(tunnels(Arc::new(store.host_keys().unwrap())));
         Self {
             h: Harness::with_drivers(store, registry),
             server,

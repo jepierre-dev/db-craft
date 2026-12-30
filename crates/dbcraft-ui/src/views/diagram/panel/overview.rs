@@ -23,9 +23,9 @@ pub fn render(
     let hint = "Selecciona una tabla para cambiarla. Nada llega a la base de datos hasta que \
                 revises el plan y lo apliques.";
     ui.label(muted(p, hint));
-    let keys = "Con el teclado: flechas para elegir una tabla, Intro para editarla, Insert para \
-                añadir, Supr para eliminar, Alt y flechas para moverla y Ctrl+Intro para revisar.";
-    ui.label(muted(p, keys));
+    let keys = "Con el teclado: flechas para elegir una tabla, Enter para editarla, Insert para \
+                añadir, Supr para eliminar, Alt y flechas para moverla y Ctrl+Enter para revisar.";
+    ui.label(muted(p, theme::keys(ui.ctx(), keys)));
 
     section(ui, p, "Tablas con cambios");
     let design = &editing.design;

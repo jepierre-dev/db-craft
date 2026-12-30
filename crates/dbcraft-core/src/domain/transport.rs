@@ -4,7 +4,7 @@ use crate::domain::connection::ConnectionConfig;
 use crate::services::connection_url::{percent_decode, split_url_param};
 
 /// How the traffic of a network connection is protected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TlsMode {
     /// Encrypted, and the server proves who it is with a trusted certificate.
     Verify,

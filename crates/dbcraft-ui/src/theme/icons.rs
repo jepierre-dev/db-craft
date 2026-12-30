@@ -26,6 +26,7 @@ pub enum Icon {
     Diagram,
     Sun,
     Moon,
+    Update,
 }
 
 /// Allocates a square slot of `size x size` and paints the vector icon centered inside.
@@ -66,6 +67,24 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             let d = s * 0.34;
             painter.line_segment([Pos2::new(c.x - d, c.y), Pos2::new(c.x + d, c.y)], stroke);
             painter.line_segment([Pos2::new(c.x, c.y - d), Pos2::new(c.x, c.y + d)], stroke);
+        }
+        // An arrow that comes down to a tray.
+        Icon::Update => {
+            let tip = Pos2::new(c.x, c.y + s * 0.14);
+            painter.line_segment([Pos2::new(c.x, c.y - s * 0.38), tip], stroke);
+            for side in [-1.0, 1.0] {
+                let wing = Pos2::new(c.x + side * s * 0.2, c.y - s * 0.07);
+                painter.line_segment([wing, tip], stroke);
+            }
+            let (left, right) = (c.x - s * 0.36, c.x + s * 0.36);
+            let (top, bottom) = (c.y + s * 0.16, c.y + s * 0.38);
+            let tray = [
+                Pos2::new(left, top),
+                Pos2::new(left, bottom),
+                Pos2::new(right, bottom),
+                Pos2::new(right, top),
+            ];
+            painter.add(Shape::line(tray.to_vec(), stroke));
         }
         Icon::Close => {
             let d = s * 0.27;

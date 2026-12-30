@@ -11,7 +11,12 @@ use crate::state::{RunScope, SchemaWatch};
 use crate::views::completion_popup::POPUP;
 
 const NONE: Modifiers = Modifiers::NONE;
-const CTRL: Modifiers = Modifiers::COMMAND;
+/// As it arrives anywhere but on a Mac.
+const CTRL: Modifiers = Modifiers {
+    ctrl: true,
+    command: true,
+    ..Modifiers::NONE
+};
 
 /// Connected to a shop, with its schema already read.
 pub(super) fn shop() -> Harness {

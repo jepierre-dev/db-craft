@@ -22,6 +22,7 @@ DB Craft es un cliente de bases de datos open-source escrito **100% en Rust** di
 - **El destino incluye el servidor SSH**: para comparar destinos se usa `ConnectionConfig::same_destination`, nunca solo host y puerto.
 - **Un esquema en memoria por conexión**: el único `SchemaCache` vive en `Sessions`, y `sessions/schema_read.rs` es la única forma de llenarlo. Lo comparten el diagrama, su edición y las sugerencias. Solo vive en memoria, y ninguna migración se fía de él.
 - **La lectura de fondo cede el paso**: quien use el explorador porque alguien espera (árbol, estructura, diagrama, recuentos, aplicar) lo anuncia con `Sessions::visit`. La lectura para las sugerencias se interrumpe y sigue después; nunca cancela a los demás.
+- **Nada se instala sin firma**: `dbcraft-update` solo sustituye los programas si una clave de `RELEASE_KEYS` firmó esa versión exacta, y nunca cierra procesos ni pide más permisos. Hasta el último paso, la versión instalada no se toca. Ver [docs/design/SELF_UPDATE.md](./docs/design/SELF_UPDATE.md).
 - **Las sugerencias no estorban**: se calculan fuera del hilo de UI, y la lista solo toma teclas cuando está a la vista. `Ctrl+Enter` siempre ejecuta. Lo propuesto debe ser SQL válido en ese sitio: `tests/sqlite_valid.rs` y `tests/postgres_valid_live.rs` lo comprueban con el motor real.
 
 ## 2. Arquitectura Clean / Hexagonal (Ports & Adapters)
@@ -40,6 +41,8 @@ crates/
 ├── dbcraft-postgres/   # ADAPTER: DatabaseDriver + DatabaseSession para PostgreSQL
 ├── dbcraft-ssh/        # ADAPTER: túneles SSH (TunnelProvider), sin abrir puertos locales
 ├── dbcraft-storage/    # ADAPTER: Persistencia local SQLite + SecretStore (keyring)
+├── dbcraft-update/     # ADAPTER: buscar versiones nuevas en GitHub, comprobarlas e instalarlas
+├── dbcraft-notices/    # Herramienta para empaquetar: escribe las licencias de lo que llevan dentro los programas
 ├── dbcraft-mcp/        # Servidor MCP local (otro proceso) y su registro en otras aplicaciones
 └── dbcraft-ui/         # PRESENTATION + COMPOSITION ROOT (eframe/egui)
 ```
@@ -52,7 +55,9 @@ crates/
 - `dbcraft-diagram` es lógica pura, sin dependencias: ni siquiera de `dbcraft-core`.
 - `dbcraft-schema-diagram` une `dbcraft-core`, `dbcraft-design` y `dbcraft-diagram`. Es la única conversión de esquema a diagrama: la usan la interfaz y el servidor MCP.
 - Los adaptadores (`dbcraft-sqlite`, `dbcraft-postgres`, `dbcraft-ssh`, `dbcraft-storage`) solo dependen de `dbcraft-core`.
-- `dbcraft-ui` solo registra drivers concretos y el proveedor de túneles en el *composition root* (`src/main.rs`). El resto de `dbcraft-ui` (`app.rs`, `state/`, `runtime/`, `views/`) **solo importa `dbcraft-core`, `dbcraft-complete`, `dbcraft-schema`, `dbcraft-design`, `dbcraft-diagram`, `dbcraft-schema-diagram`, `dbcraft-storage` y el módulo `dbcraft_mcp::clients`**, jamás lógica específica de Postgres o SQLite.
+- `dbcraft-ui` solo registra drivers concretos y el proveedor de túneles en el *composition root* (`src/main.rs`). El resto de `dbcraft-ui` (`app.rs`, `state/`, `runtime/`, `views/`) **solo importa `dbcraft-core`, `dbcraft-complete`, `dbcraft-schema`, `dbcraft-design`, `dbcraft-diagram`, `dbcraft-schema-diagram`, `dbcraft-storage`, `dbcraft-update` y el módulo `dbcraft_mcp::clients`**, jamás lógica específica de Postgres o SQLite.
+- `dbcraft-update` no depende de ningún otro crate del workspace. Solo `main.rs` le da el GitHub real: en los tests, un servidor local y programas de mentira.
+- `dbcraft-notices` no depende de ningún otro crate del workspace, y ninguno depende de él: no va dentro de los programas.
 - `dbcraft-mcp` es otro proceso y registra sus propios drivers. Nunca escribe en las bases del usuario ni aplica migraciones: `tests/no_way_to_write.rs` lo comprueba. Solo entrega propuestas selladas. Las ejecuta la aplicación, y **una aprobación solo existe en su memoria**: nunca se lee del disco ni de un mensaje, y ninguna herramienta aprueba. Ver [docs/design/MCP_WRITE.md](docs/design/MCP_WRITE.md). Abre los datos locales con `AppStore::open_default_as_guest`: protegerlos y compactarlos es cosa de la aplicación. Por SSH solo llega a servidores en los que el usuario ya confía: nunca acepta una huella ni pide una frase.
 
 ## 3. Convención de Organización de Archivos por Crate
@@ -93,11 +98,11 @@ Cada archivo debe tener **una sola responsabilidad clara** (objetivo: ~100–250
 ### UI (`crates/dbcraft-ui/src/`)
 - `main.rs` — *Composition root* (registra drivers en `DriverRegistry` y arranca `eframe`).
 - `app.rs` — Coordinador delgado (`eframe::App`) que procesa eventos y delega el render a `views/`.
-- `app/` — Acciones del coordinador por tema (`completion.rs`, `connections.rs`, `consoles.rs`, `diagrams.rs`, `events.rs`, `files.rs`, `parameters.rs`, `queries.rs`, `results.rs`, `ssh.rs`, `tabs.rs`, `shortcuts.rs`, `window.rs`).
-- `state/` — Estado puro de UI (`tab.rs`, `connection_form.rs`, `completion.rs`, `schema_watch.rs`, etc.).
+- `app/` — Acciones del coordinador por tema (`about.rs`, `completion.rs`, `connections.rs`, `consoles.rs`, `diagrams.rs`, `events.rs`, `files.rs`, `parameters.rs`, `queries.rs`, `results.rs`, `ssh.rs`, `tabs.rs`, `shortcuts.rs`, `updates.rs`, `window.rs`).
+- `state/` — Estado puro de UI (`about.rs`, `tab.rs`, `connection_form.rs`, `completion.rs`, `schema_watch.rs`, etc.).
 - `runtime/write_desk.rs`, `write_run.rs`, `write_limits.rs` — Recibir, comprobar y ejecutar los cambios de un agente, en un hilo propio.
-- `runtime/` — Puente asíncrono (`commands.rs`, `completion.rs`, `consoles.rs`, `events.rs`, `host_keys.rs`, `results.rs`, `sessions.rs`, `sql_files.rs`, `worker.rs`).
-- `views/` — Componentes visuales enfocados (`toolbar.rs`, `explorer/`, `workspace.rs`, `console_toolbar.rs`, `sql_editor.rs`, `results.rs`, `results_grid.rs`, `cell_inspector.rs`, `history.rs`, `messages.rs`, `ssh_dialog.rs`, `connection_modal/`, etc.).
+- `runtime/` — Puente asíncrono (`commands.rs`, `completion.rs`, `consoles.rs`, `events.rs`, `host_keys.rs`, `results.rs`, `sessions.rs`, `sql_files.rs`, `updates.rs`, `worker.rs`).
+- `views/` — Componentes visuales enfocados (`about.rs`, `toolbar.rs`, `explorer/`, `workspace.rs`, `console_toolbar.rs`, `sql_editor.rs`, `results.rs`, `results_grid.rs`, `cell_inspector.rs`, `history.rs`, `messages.rs`, `ssh_dialog.rs`, `updates.rs`, `connection_modal/`, etc.).
 
 ## 4. Convenciones de Código y Pruebas
 

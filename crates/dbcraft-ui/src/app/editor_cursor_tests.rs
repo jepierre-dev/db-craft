@@ -332,16 +332,15 @@ fn an_unsure_cursor_runs_nothing_and_says_why() {
     let mut e = Editor::new("עברית");
     e.click_start(2);
     assert!(!e.h.app.tabs[0].cursor_is_sure);
-    let first = e.h.app.next_run_id;
     e.h.key(Modifiers::COMMAND, Key::Enter);
     e.h.app.explain_active_tab();
     e.h.app.run_active_tab(RunScope::Current);
-    assert_eq!(e.h.app.next_run_id, first);
+    assert!(!e.h.app.tabs[0].is_running());
     let output = e.h.frame(Vec::new(), NONE);
     assert!(format!("{:?}", output.shapes).contains("en qué sentencia está el cursor"));
     // All of it does not depend on the cursor.
     e.h.app.run_active_tab(RunScope::All);
-    assert!(e.h.app.next_run_id > first);
+    assert!(e.h.app.tabs[0].is_running());
     AS_EGUI_DOES.set(false);
     e.h.pause(0.1);
     assert!(e.h.app.tabs[0].cursor_is_sure);

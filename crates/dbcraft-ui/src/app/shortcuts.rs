@@ -24,8 +24,10 @@ impl DbCraftApp {
         let new_tab = pressed(Key::T);
         let close_tab = pressed(Key::W);
         let toggle_explorer = pressed(Key::B);
-        let previous_tab = pressed_with_shift(Key::Tab);
-        let next_tab = pressed(Key::Tab);
+        // Ctrl on a Mac too: macOS changes application with Cmd+Tab.
+        let with_ctrl = |held| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | held, Key::Tab));
+        let previous_tab = with_ctrl(Modifiers::SHIFT);
+        let next_tab = with_ctrl(Modifiers::NONE);
         let refresh = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5));
 
         if self.command_palette_open && search {
@@ -69,9 +71,27 @@ impl DbCraftApp {
         }
     }
 
+    /// What would be lost by ending now, ready to show to the user.
+    pub(super) fn lost_on_exit(&self) -> Vec<String> {
+        let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
+        reasons.extend(self.design_lost_on_exit());
+        reasons.extend(self.text_lost_on_exit());
+        reasons.extend(self.vault_lost_on_exit());
+        reasons.extend(self.write_lost_on_exit());
+        reasons.extend(self.permission_lost_on_exit());
+        reasons
+    }
+
     /// Asks before closing the window when there is work that would be lost.
     pub(super) fn guard_window_close(&mut self, ctx: &egui::Context) {
-        if self.close_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        if self.holds_restart() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            return;
+        }
+        if self.close_confirmed {
             return;
         }
         if !self.knows_what_is_saved() {
@@ -84,23 +104,23 @@ impl DbCraftApp {
         if let Some(diagram) = &mut self.diagram {
             diagram.finish_draft();
         }
-        let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
-        reasons.extend(self.design_lost_on_exit());
-        reasons.extend(self.text_lost_on_exit());
-        reasons.extend(self.vault_lost_on_exit());
-        reasons.extend(self.write_lost_on_exit());
-        reasons.extend(self.permission_lost_on_exit());
+        let reasons = self.lost_on_exit();
         if reasons.is_empty() {
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         // This question replaces the one on screen, which stays without an answer.
         self.cancel_confirmation();
+        let (title, accept_label) = if self.is_restarting() {
+            ("¿Reiniciar DB Craft?", "Reiniciar de todos modos")
+        } else {
+            ("¿Cerrar DB Craft?", "Cerrar de todos modos")
+        };
         self.confirmation = Some(Confirmation {
-            title: "¿Cerrar DB Craft?".to_string(),
+            title: title.to_string(),
             reasons,
             sql: None,
-            accept_label: "Cerrar de todos modos",
+            accept_label,
             action: ConfirmedAction::CloseApp,
         });
     }
@@ -125,7 +145,9 @@ impl DbCraftApp {
             } => {
                 self.ask_agents(AgentRequest::AllowProductionRead { shown, level_shown });
             }
-            ConfirmedAction::AllowAgentWrite { shown, level_shown } => {
+            ConfirmedAction::AllowAgentWrite {
+                shown, level_shown, ..
+            } => {
                 self.ask_agents(AgentRequest::AllowWrites { shown, level_shown });
             }
             ConfirmedAction::ClearAgentActivity => {

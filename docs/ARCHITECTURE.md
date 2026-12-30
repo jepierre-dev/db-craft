@@ -15,6 +15,8 @@
 - **`dbcraft-sqlite`**: wrapper sobre `rusqlite` (`bundled`) ejecutado en un hilo dedicado por sesión con `InterruptHandle` para cancelación.
 - **`dbcraft-postgres`**: wrapper sobre `tokio-postgres` con `CancelToken`, tipado exacto por `Type`/OID, `prepare()` para obtener columnas incluso con 0 filas, e introspección vía `pg_catalog`.
 - **`dbcraft-ssh`**: túneles SSH con `russh`, que dan al driver un flujo en vez de abrir un puerto local. Ver [SSH.md](./SSH.md).
+- **`dbcraft-update`**: pregunta a GitHub por versiones nuevas, comprueba su firma y sustituye los programas instalados. Ver [design/SELF_UPDATE.md](./design/SELF_UPDATE.md).
+- **`dbcraft-notices`**: herramienta para empaquetar, que no va dentro de los programas. Escribe `licenses/THIRD-PARTY.txt` con las licencias de lo que hicieron otros y llevan dentro: los crates de `Cargo.lock`, las fuentes, SQLite, la biblioteca estándar de Rust y, en Windows, el runtime de C. Si una dependencia no trae el texto de la suya, falla, y también su test: hay que buscarlo en su repositorio y añadirlo en `src/gaps.rs`.
 - **`dbcraft-ui`**: interfaz nativa con `eframe`/`egui`, runtime `tokio` en segundo plano comunicado por canales `mpsc` (`UiCommand` -> worker, `AppEvent` + `ctx.request_repaint()` -> UI) y una grilla propia que solo da formato y pinta las celdas visibles.
 
 ## Llavero del sistema
@@ -50,6 +52,23 @@ Cada conexión tiene un solo `SchemaCache`, que vive en `Sessions` y desaparece 
 - **Límites.** Una lectura cada vez y 30 s por intento. Tras un fallo no se repite sola hasta pasado un minuto. Un esquema que no cabe en memoria solo se vuelve a leer si se pide.
 - **Índice.** `IndexSlot` guarda el que usan las sugerencias. El nuevo se construye aparte y se cambia de golpe. Compara el modelo con el de la caché, porque el diagrama también pudo renovarla. Al desconectar se sigue completando con el último; al borrar la conexión se libera.
 
+## Nombres de las teclas
+
+Todo texto de la interfaz que nombre un atajo pasa por `theme::keys`, que recibe las teclas como en Windows (`Ctrl+Mayús+S`) y las da como en el sistema en uso: en un Mac, `Cmd` y `Opción`, salvo `Ctrl+Espacio`, `Ctrl+Tab` y `Ctrl+Mayús+Tab`: con Cmd los reserva macOS para Spotlight y para cambiar de aplicación. `Insert`, que sus teclados no tienen, es `Cmd+N` en el diagrama. `app/keys_tests.rs` recorre páginas, menús y ayudas en los dos sistemas. En estos documentos los atajos se escriben como en Windows.
+
+## Salir en un Mac
+
+Cmd+Q, el menú, el Dock y el cierre de sesión no pasan por el cierre de la ventana: macOS pregunta a la aplicación si puede terminar. `runtime/mac_quit.rs` responde con lo que dice `app/quit.rs`: si no hay nada que perder, termina; si lo hay, cancela y la ventana hace la misma pregunta que al cerrarla. Si la ventana lleva 10 s sin atender esa petición, la siguiente termina el programa. Un cierre de sesión cancelado así se repite tras contestar.
+
+## Preguntas
+
+Todo lo que se acepta o se rechaza pasa por `views/question.rs`: servidores SSH, cambios y permisos de agentes, producción, borrar, salir, descartar, aplicar filas editadas, instalar una versión y reiniciar.
+
+- Una pregunta se asienta tras 0,6 s sin teclas. Cualquier tecla salvo Escape, también una mantenida desde antes, reinicia la espera. Cada fotograma suma como mucho 0,1 s: lo pulsado durante un parón no cuenta como visto. Hasta entonces el teclado sigue en la respuesta que no hace nada.
+- Esas teclas se quitan en `raw_input_hook`, antes de que egui mueva el foco con ellas. Quitarlas al dibujar el diálogo llega tarde.
+- `Moment::accepts` solo admite un clic que empezó con la pregunta asentada, un espacio nuevo sobre el botón o un lector de pantalla. `accepts_with_enter` admite también Enter; no se usa para confiar en un servidor ni para aprobar un cambio.
+- Si se perdió algo que se escribía en el formulario de conexión, `connection_modal/lost_writing.rs` lo dice junto al campo y vacía las contraseñas. En una contraseña lo dice hasta que se borre a mano, porque nadie ve que le falta el principio.
+
 ## Sugerencias de SQL
 
 La lógica está en `state/completion.rs` y `state/schema_watch.rs`, las teclas en `views/completion_field.rs` y `views/completion_events.rs`, el dibujo en `views/completion_popup.rs` y el trabajo de fondo en `runtime/completion.rs`.
@@ -58,7 +77,7 @@ La lógica está en `state/completion.rs` y `state/schema_watch.rs`, las teclas 
 
 | Situación | Qué pasa |
 |---|---|
-| `Ctrl+Espacio` | Siempre se pide. Si no hay nada que proponer, no se abre. |
+| `Ctrl+Espacio` | Siempre se pide. Si no hay nada que proponer, no se abre. En un Mac también es Ctrl, no Cmd: macOS reserva `Cmd+Espacio` para Spotlight. |
 | Letra, dígito, `_` o `"` | Se pide tras una pausa de 50 ms. |
 | `.`, o una `'` que abre una cadena | Se pide enseguida. |
 | Espacio | Solo con la lista abierta, o tras `FROM`, `JOIN`, `ON`, `UPDATE`, `INTO` o `SET`. |

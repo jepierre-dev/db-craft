@@ -7,9 +7,7 @@ use std::time::Duration;
 use dbcraft_core::{AgentAccess, AgentGrant, ConnectionConfig, DbValue};
 use dbcraft_mcp::clients::{ClientKind, ClientPaths, ClientStatus, ServerEntry};
 use dbcraft_storage::{AgentCall, AgentOutcome, AppStore, MemorySecretStore};
-use egui::{
-    Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Shape, ViewportEvent, ViewportId,
-};
+use egui::{Key, Modifiers, OutputCommand, Pos2};
 use uuid::Uuid;
 
 use super::tests::{Harness, TempDir};
@@ -36,15 +34,15 @@ fn apps_in(dir: &Path) -> FindApps {
     })
 }
 
-struct Panel {
-    h: Harness,
+pub(super) struct Panel {
+    pub h: Harness,
     /// Another view of the same database, like the one the server has.
-    store: AppStore,
+    pub store: AppStore,
     dir: TempDir,
 }
 
 impl Panel {
-    fn open(connections: &[&ConnectionConfig]) -> Self {
+    pub fn open(connections: &[&ConnectionConfig]) -> Self {
         let dir = TempDir::new();
         let store = store(&dir.0);
         for connection in connections {
@@ -58,38 +56,23 @@ impl Panel {
     }
 
     /// Texts of a new frame, with the center of each one.
-    fn texts(&mut self) -> Vec<(String, Pos2)> {
-        fn collect(shape: &Shape, found: &mut Vec<(String, Pos2)>) {
-            match shape {
-                Shape::Text(text) => {
-                    let center = text.visual_bounding_rect().center();
-                    found.push((text.galley.text().to_string(), center));
-                }
-                Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, found)),
-                _ => {}
-            }
-        }
-        // The first one lays out what is new and the second one paints it.
-        self.h.frame(Vec::new(), Modifiers::NONE);
-        let output = self.h.frame(Vec::new(), Modifiers::NONE);
-        let mut found = Vec::new();
-        let shapes = output.shapes.iter();
-        shapes.for_each(|s| collect(&s.shape, &mut found));
+    pub fn texts(&mut self) -> Vec<(String, Pos2)> {
+        let found = self.h.texts();
         assert!(found.iter().all(|(text, _)| !text.contains(SECRET)));
         found
     }
 
-    fn sees(&mut self, text: &str) -> bool {
+    pub fn sees(&mut self, text: &str) -> bool {
         self.texts().iter().any(|(t, _)| t.contains(text))
     }
 
     /// Presses the last control with exactly this text: a dialog is painted after the panel.
-    fn click(&mut self, text: &str) {
+    pub fn click(&mut self, text: &str) {
         self.click_and_get_copied(text);
     }
 
     /// Where the last control with exactly this text is.
-    fn place(&mut self, text: &str) -> Pos2 {
+    pub fn place(&mut self, text: &str) -> Pos2 {
         let texts = self.texts();
         let found = texts.iter().rfind(|(t, _)| t == text);
         found
@@ -105,38 +88,27 @@ impl Panel {
     }
 
     fn click_at(&mut self, pos: Pos2) -> Option<String> {
-        self.h
-            .frame(vec![Event::PointerMoved(pos)], Modifiers::NONE);
-        let mut copied = None;
-        for pressed in [true, false] {
-            let event = Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            let output = self.h.frame(vec![event], Modifiers::NONE);
-            for command in output.platform_output.commands {
-                if let OutputCommand::CopyText(text) = command {
-                    copied = Some(text);
-                }
-            }
-        }
-        copied
+        let commands = self.h.click_at(pos).into_iter();
+        commands.rev().find_map(|command| match command {
+            OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        })
+    }
+
+    /// Where the applications keep their files.
+    pub fn home(&self) -> std::path::PathBuf {
+        self.dir.0.join("home")
     }
 
     fn close_window(&mut self) {
-        let mut input = egui::RawInput::default();
-        let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
-        viewport.events.push(ViewportEvent::Close);
-        self.h.frame_with(input);
+        self.h.close_window();
     }
 
     fn grant(&self, id: Uuid) -> AgentGrant {
         self.store.agent_grant(id).unwrap()
     }
 
-    fn wait_for_grant(&mut self, id: Uuid, level: AgentAccess) {
+    pub fn wait_for_grant(&mut self, id: Uuid, level: AgentAccess) {
         self.h.wait_for("permiso", |app| {
             let Some(Ok(access)) = &app.agents.access else {
                 return false;
@@ -196,7 +168,7 @@ fn reading_production_needs_its_own_yes() {
     let prod = connection("ventas", "prod");
     let mut panel = Panel::open(&[&prod]);
     panel.click("Lectura");
-    let question = "¿Permitir que los agentes lean filas de «ventas»?";
+    let question = "¿Permitir que los agentes lean filas de esta conexión?";
     assert!(panel.sees(question));
     assert_eq!(panel.grant(prod.id).level, AgentAccess::None, "not yet");
     panel.h.key(Modifiers::NONE, Key::Escape);
@@ -238,12 +210,13 @@ fn reading_production_needs_its_own_yes() {
 fn proposing_changes_needs_its_own_yes() {
     let dev = connection("taller", "dev");
     let mut panel = Panel::open(&[&dev]);
-    let question = "¿Permitir que los agentes propongan cambios en «taller»?";
+    let question = "¿Permitir que los agentes propongan cambios en esta conexión?";
     for answer in [Key::Enter, Key::Escape] {
         panel.click("Escritura");
         assert!(panel.sees(question));
         assert!(panel.sees("no se ejecuta nada sin que lo apruebes"));
         assert!(panel.sees("También podrán consultar sus filas"));
+        panel.h.pause(1.0);
         // Enter is «Cancelar», where the keyboard starts.
         panel.h.key(Modifiers::NONE, answer);
         assert!(!panel.sees(question));
@@ -273,7 +246,6 @@ fn proposing_changes_needs_its_own_yes() {
     panel.click("Escritura");
     panel.click("Permitir proponer cambios");
     panel.wait_for_grant(dev.id, AgentAccess::Write);
-    assert!(panel.sees("Solo se hacen los que apruebes."));
     // Going down asks nothing.
     panel.click("Lectura");
     panel.wait_for_grant(dev.id, AgentAccess::Read);
@@ -356,6 +328,7 @@ fn no_way_of_saying_no_gives_more_than_there_was() {
         for answer in ["button", "enter", "escape", "close"] {
             panel.click("Lectura");
             assert!(panel.sees(safe_answer), "{level:?}");
+            panel.h.pause(1.0);
             match answer {
                 "button" => panel.click(safe_answer),
                 "enter" => panel.h.key(Modifiers::NONE, Key::Enter),

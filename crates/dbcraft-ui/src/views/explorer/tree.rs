@@ -6,9 +6,9 @@ use egui::{Color32, RichText};
 
 use super::ExplorerAction;
 use crate::app::DbCraftApp;
+use crate::state::file_name;
 use crate::state::DiagramView;
 use crate::theme::{self, Icon, Palette};
-use crate::views::file_name;
 
 type Children = HashMap<ObjectPath, Vec<MetadataNode>>;
 

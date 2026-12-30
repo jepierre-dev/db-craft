@@ -160,12 +160,17 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                         );
 
                         output.response.context_menu(|ui| {
+                            let ctx = ui.ctx().clone();
+                            let keys = |text| theme::keys(&ctx, text);
                             ui.add_enabled_ui(can_run, |ui| {
-                                if ui.button("Ejecutar sentencia (Ctrl+Enter)").clicked() {
+                                if ui.button(keys("Ejecutar sentencia (Ctrl+Enter)")).clicked() {
                                     action = Some(EditorAction::Run(RunScope::Current));
                                     ui.close();
                                 }
-                                if ui.button("Ejecutar todo (Ctrl+Shift+Enter)").clicked() {
+                                if ui
+                                    .button(keys("Ejecutar todo (Ctrl+Mayús+Enter)"))
+                                    .clicked()
+                                {
                                     action = Some(EditorAction::Run(RunScope::All));
                                     ui.close();
                                 }
@@ -180,12 +185,12 @@ pub fn render_sql_editor(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette, h
                                 ("Comentar línea (Ctrl+/)", EditorCommand::ToggleComment),
                                 ("Duplicar línea (Ctrl+D)", EditorCommand::Duplicate),
                             ] {
-                                if ui.button(label).clicked() {
+                                if ui.button(keys(label)).clicked() {
                                     action = Some(EditorAction::Edit(command));
                                     ui.close();
                                 }
                             }
-                            if ui.button("Buscar (Ctrl+F)").clicked() {
+                            if ui.button(keys("Buscar (Ctrl+F)")).clicked() {
                                 action = Some(EditorAction::Find { replace: false });
                                 ui.close();
                             }

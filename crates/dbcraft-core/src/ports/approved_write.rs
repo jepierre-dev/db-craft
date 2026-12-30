@@ -148,31 +148,63 @@ pub const ELSEWHERE_ROWS: &str =
 pub const NEVER_UNDONE: &str = "Los números que ya dio una secuencia no vuelven atrás, ni lo que \
                                 un trigger o una función haga fuera de la transacción.";
 
+/// Instead of saying that everything was undone, when the engine did not confirm it.
+pub const UNDOING: &str =
+    "No se guardó nada. Es posible que la base de datos tarde unos segundos en \
+                           soltar los datos.";
+
 /// Why a change did not end well. All but `Unknown` mean that nothing was saved, except for what
 /// `NEVER_UNDONE` says.
 #[derive(Debug, Error)]
 pub enum WriteError {
     /// `statement` counts from zero. `None` if it was none of them, as with the `COMMIT`.
-    #[error("{}{error}. Se deshizo todo: no se guardó nada", in_statement(.statement))]
+    #[error("{}. Se deshizo todo: no se guardó nada", self.reason())]
     Undone {
         statement: Option<usize>,
         error: DbError,
     },
-    #[error(
-        "Cambiaría {affected} filas, contando también las que no dice la sentencia (en cascada, por \
-         triggers o reglas, reemplazadas o en tablas internas del motor), y el máximo aprobado es \
-         {max}. Se deshizo todo: no se guardó nada"
-    )]
+    #[error("{}. Se deshizo todo: no se guardó nada", self.reason())]
     TooManyRows { affected: u64, max: u64 },
     /// `CommitPermit` refused.
     #[error("Se deshizo todo antes de guardarlo: {0}")]
     Withdrawn(String),
+    /// Any of the ones above, when the engine did not confirm that it was undone. Without the
+    /// `COMMIT` nothing is saved, but until the engine notices that nobody is there it keeps the
+    /// transaction open, with its locks.
+    #[error("{}. {UNDOING}", .0.reason())]
+    Unconfirmed(Box<WriteError>),
     /// Never repeat it, nor say that it failed.
     #[error(
         "No se sabe si los cambios quedaron guardados ({0}). No se ha repetido nada: comprueba \
          los datos antes de volver a intentarlo"
     )]
     Unknown(String),
+}
+
+impl WriteError {
+    /// What happened, without saying what became of the change.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Undone { statement, error } => format!("{}{error}", in_statement(statement)),
+            Self::TooManyRows { affected, max } => format!(
+                "Cambiaría {affected} filas, contando también las que no dice la sentencia (en \
+                 cascada, por triggers o reglas, reemplazadas o en tablas internas del motor), y \
+                 el máximo aprobado es {max}"
+            ),
+            Self::Withdrawn(why) | Self::Unknown(why) => why.clone(),
+            Self::Unconfirmed(error) => error.reason(),
+        }
+    }
+
+    /// The same, when nobody confirmed that it was undone.
+    pub fn unconfirmed(self) -> Self {
+        match self {
+            Self::Undone { .. } | Self::TooManyRows { .. } | Self::Withdrawn(_) => {
+                Self::Unconfirmed(Box::new(self))
+            }
+            Self::Unconfirmed(_) | Self::Unknown(_) => self,
+        }
+    }
 }
 
 fn in_statement(statement: &Option<usize>) -> String {
@@ -288,7 +320,24 @@ mod tests {
         let text = undone(Some(1)).to_string();
         assert!(text.starts_with("Sentencia 2: ") && text.contains("no se guardó nada"));
         assert!(!undone(None).to_string().contains("Sentencia"));
-        let unknown = WriteError::Unknown("se cortó".to_string()).to_string();
+        let too_many = WriteError::TooManyRows {
+            affected: 34,
+            max: 20,
+        };
+        for error in [
+            undone(Some(1)),
+            too_many,
+            WriteError::Withdrawn("se quitó el permiso".to_string()),
+        ] {
+            let (text, reason) = (error.to_string(), error.reason());
+            assert!(text.contains("Se deshizo todo") && text.contains(&reason));
+            // Marking it twice changes nothing.
+            let text = error.unconfirmed().unconfirmed().to_string();
+            assert_eq!(text, format!("{reason}. {UNDOING}"));
+        }
+        let unknown = WriteError::Unknown("se cortó".to_string());
+        assert!(matches!(&unknown, WriteError::Unknown(_)));
+        let unknown = unknown.unconfirmed().to_string();
         assert!(unknown.contains("No se sabe") && !unknown.contains("deshizo"));
     }
 }

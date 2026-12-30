@@ -125,7 +125,7 @@ fn console_tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
                     p,
                     Icon::Plus,
                     p.text_secondary,
-                    "Nueva consola SQL (Ctrl+T)",
+                    &theme::keys(ui.ctx(), "Nueva consola SQL (Ctrl+T)"),
                     true,
                 )
                 .clicked();

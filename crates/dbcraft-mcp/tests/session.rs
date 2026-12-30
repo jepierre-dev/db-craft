@@ -47,8 +47,20 @@ fn a_whole_session() {
         assert_eq!(hints["idempotentHint"], !proposes, "{tool}");
     }
 
+    for (config, group) in [(&shop, Some(" Producción ")), (&old, None)] {
+        let mut config = config.clone();
+        config.group = group.map(str::to_string);
+        store.save_connection(&config).unwrap();
+    }
     let list = client.call("list_connections", json!({})).ok().data;
     assert_eq!(list["connections"].as_array().unwrap().len(), 2);
+    let of = |name: &str| {
+        let mut all = list["connections"].as_array().unwrap().iter();
+        all.find(|c| c["name"] == name).unwrap().clone()
+    };
+    assert_eq!(of("shop")["group"], "Producción");
+    assert_eq!(of("shop")["access"], "read");
+    assert!(of("old").get("group").is_none(), "only if it has one");
     // Where the databases are is nobody's business.
     assert!(!list.to_string().contains(".db"));
 

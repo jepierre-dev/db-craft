@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn each_command_is_one_undo_step_and_can_be_redone() {
-        let ctx = egui::Context::default();
+        let ctx = crate::test_frames::context();
         let mut tab = QueryTab::new("t", "uno\ndos");
         frame(&ctx, &mut tab, None);
         for _ in 0..2 {
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn a_command_after_undoing_discards_the_old_redo() {
-        let ctx = egui::Context::default();
+        let ctx = crate::test_frames::context();
         let mut tab = QueryTab::new("t", "a");
         frame(&ctx, &mut tab, None);
         apply_edit(&ctx, &mut tab, Edited::splice("a", 1..1, "b"));

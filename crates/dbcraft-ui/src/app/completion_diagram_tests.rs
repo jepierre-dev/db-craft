@@ -102,7 +102,7 @@ fn over_the_diagram_the_list_neither_shows_nor_takes_keys() {
     h.app.start_design();
     h.frame(Vec::new(), NONE);
 
-    h.key(Modifiers::COMMAND, Key::Space);
+    h.key(Modifiers::CTRL | Modifiers::COMMAND, Key::Space);
     h.no_list();
     h.key(NONE, Key::ArrowRight);
     let selected = h.app.diagram.as_ref().unwrap().selected;
@@ -114,7 +114,7 @@ fn over_the_diagram_the_list_neither_shows_nor_takes_keys() {
     h.frame(Vec::new(), NONE);
     assert!(h.ctx.memory(|m| m.focused()).is_some());
     h.type_text("ord");
-    h.key(Modifiers::COMMAND, Key::Space);
+    h.key(Modifiers::CTRL | Modifiers::COMMAND, Key::Space);
     h.no_list();
     h.key(NONE, Key::Enter);
     h.frame(Vec::new(), NONE);

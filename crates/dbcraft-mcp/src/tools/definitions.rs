@@ -58,8 +58,8 @@ impl Tool {
         match self {
             Self::ListConnections => {
                 "Devuelve las conexiones de DB Craft que el usuario deja usar, con su motor, su \
-                 entorno y su permiso: «schema» (solo la estructura), «read» (también filas) o \
-                 «write» (además, proponer cambios)."
+                 entorno, su grupo si tiene uno y su permiso: «schema» (solo la estructura), \
+                 «read» (también filas) o «write» (además, proponer cambios)."
             }
             Self::DescribeSchema => {
                 "Describe tablas, columnas, claves, índices, enumerados y demás objetos de una \

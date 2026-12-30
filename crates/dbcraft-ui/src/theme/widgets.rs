@@ -457,7 +457,10 @@ pub fn underline_tab(
                         );
                     }
                     as_button(ui, p, &x_resp, true, &format!("Cerrar {label}"));
-                    if x_resp.on_hover_text("Cerrar pestaña (Ctrl+W)").clicked() {
+                    if x_resp
+                        .on_hover_text(super::keys(ui.ctx(), "Cerrar pestaña (Ctrl+W)"))
+                        .clicked()
+                    {
                         close_clicked = true;
                     }
                 }

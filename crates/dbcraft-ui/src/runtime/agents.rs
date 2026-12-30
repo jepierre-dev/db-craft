@@ -1,8 +1,10 @@
 //! Thread behind the «Agentes de IA» panel. It has its own connection to the local database and
 //! is the only one that reads or writes the files of other applications.
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dbcraft_core::{AgentAccess, WriteTarget};
@@ -74,6 +76,22 @@ pub enum AgentEvent {
 pub struct AgentsWorker {
     tx: Sender<AgentRequest>,
     events: Receiver<AgentEvent>,
+    /// Changes of permissions that were asked for, and neither written nor told that they could
+    /// not be.
+    unsaved: Arc<AtomicUsize>,
+    thread: JoinHandle<()>,
+}
+
+impl AgentRequest {
+    fn changes_access(&self) -> bool {
+        matches!(
+            self,
+            Self::SetEnabled(_)
+                | Self::SetAccess { .. }
+                | Self::AllowProductionRead { .. }
+                | Self::AllowWrites { .. }
+        )
+    }
 }
 
 impl AgentsWorker {
@@ -84,7 +102,9 @@ impl AgentsWorker {
     ) -> std::io::Result<Self> {
         let (tx, requests) = channel();
         let (event_tx, events) = channel();
-        std::thread::Builder::new()
+        let unsaved = Arc::new(AtomicUsize::new(0));
+        let unsaved_of_desk = Arc::clone(&unsaved);
+        let thread = std::thread::Builder::new()
             .name("dbcraft-agents".to_string())
             .spawn(move || {
                 let emit = move |event| {
@@ -92,14 +112,26 @@ impl AgentsWorker {
                     ctx.request_repaint();
                 };
                 match AppStore::open_as_guest(&source.path, source.secrets) {
-                    Ok(store) => Desk::new(store, find_apps, emit).run(&requests),
+                    Ok(store) => Desk::new(store, find_apps, emit).run(&requests, &unsaved_of_desk),
                     Err(err) => emit(AgentEvent::Access(Err(err.to_string()))),
                 }
             })?;
-        Ok(Self { tx, events })
+        Ok(Self {
+            tx,
+            events,
+            unsaved,
+            thread,
+        })
+    }
+
+    pub fn is_saving_access(&self) -> bool {
+        self.unsaved.load(Ordering::SeqCst) > 0 && !self.thread.is_finished()
     }
 
     pub fn send(&self, request: AgentRequest) {
+        if request.changes_access() {
+            self.unsaved.fetch_add(1, Ordering::SeqCst);
+        }
         let _ = self.tx.send(request);
     }
 
@@ -143,7 +175,7 @@ impl<E: Fn(AgentEvent)> Desk<E> {
         }
     }
 
-    fn run(mut self, requests: &Receiver<AgentRequest>) {
+    fn run(mut self, requests: &Receiver<AgentRequest>, unsaved: &AtomicUsize) {
         let mut in_view = false;
         loop {
             let request = if in_view {
@@ -153,7 +185,13 @@ impl<E: Fn(AgentEvent)> Desk<E> {
             };
             match request {
                 Ok(AgentRequest::Watch(watch)) => in_view = watch,
-                Ok(request) => self.handle(request),
+                Ok(request) => {
+                    let changes_access = request.changes_access();
+                    self.handle(request);
+                    if changes_access {
+                        unsaved.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }

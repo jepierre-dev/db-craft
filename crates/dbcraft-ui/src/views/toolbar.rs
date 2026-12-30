@@ -50,15 +50,9 @@ pub fn render_top_bar(app: &mut DbCraftApp, root: &mut egui::Ui) {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
 
-                // Left: Brand DC geometric emblem + "DB Craft"
-                theme::paint_brand_logo(ui, 24.0);
-
-                ui.label(
-                    RichText::new("DB Craft")
-                        .color(p.text_primary)
-                        .size(13.5)
-                        .strong(),
-                );
+                if brand(ui, &p).clicked() {
+                    app.open_about();
+                }
 
                 ui.separator();
 
@@ -255,14 +249,17 @@ pub fn render_top_bar(app: &mut DbCraftApp, root: &mut egui::Ui) {
                         ui.painter().text(
                             kc_rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            "Ctrl+K",
+                            theme::keys(ui.ctx(), "Ctrl+K"),
                             egui::FontId::monospace(10.0),
                             p.text_secondary,
                         );
                     }
                     theme::as_button(ui, &p, &pill_resp, true, "Buscar en todo");
                     if pill_resp
-                        .on_hover_text("Buscar tablas, conexiones y acciones (Ctrl+K)")
+                        .on_hover_text(theme::keys(
+                            ui.ctx(),
+                            "Buscar tablas, conexiones y acciones (Ctrl+K)",
+                        ))
                         .clicked()
                     {
                         app.open_command_palette();
@@ -270,6 +267,25 @@ pub fn render_top_bar(app: &mut DbCraftApp, root: &mut egui::Ui) {
                 });
             });
         });
+}
+
+/// Emblem and name, which lead to «Acerca de DB Craft». The window can still be dragged from here.
+fn brand(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
+    const TIP: &str = "Acerca de DB Craft";
+    let background = ui.painter().add(egui::Shape::Noop);
+    let content = ui.horizontal(|ui| {
+        theme::paint_brand_logo(ui, 24.0);
+        let name = RichText::new("DB Craft").color(p.text_primary);
+        ui.label(name.size(13.5).strong());
+    });
+    let rect = content.response.rect.expand2(Vec2::new(4.0, 2.0));
+    let response = ui.interact(rect, egui::Id::unique("brand"), Sense::click());
+    if response.hovered() {
+        let fill = egui::Shape::rect_filled(rect, CornerRadius::same(6), p.bg_hover);
+        ui.painter().set(background, fill);
+    }
+    theme::as_button(ui, p, &response, true, TIP);
+    response.on_hover_text(TIP)
 }
 
 enum WindowControl {

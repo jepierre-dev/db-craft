@@ -1,3 +1,6 @@
+use std::hash::{BuildHasher, RandomState};
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -65,7 +68,36 @@ impl WriteTarget {
     }
 }
 
+/// Where a connection leads, to recognise it later. Whatever a `WriteTarget` has counts, except the
+/// name. Only a number is kept, with a key that ends with the program: nothing can be read from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Destination([u64; 2]);
+
 impl WriteTarget {
+    pub fn destination(&self) -> Destination {
+        static KEY: OnceLock<RandomState> = OnceLock::new();
+        // Without `..`, so that whoever adds a field has to decide whether it counts.
+        let Self {
+            connection_id,
+            name: _,
+            engine,
+            host,
+            port,
+            database,
+            username,
+            url,
+            tls,
+            ssh,
+            environment,
+            read_only,
+        } = self;
+        let place = (connection_id, engine, host, port, database, username);
+        let way = (url, tls, ssh, environment, read_only);
+        let key = KEY.get_or_init(RandomState::new);
+        // Two, because the change that looks like a rejected one is not asked about.
+        Destination([1u8, 2].map(|turn| key.hash_one((turn, place, way))))
+    }
+
     /// Protection the connection would have. See `ConnectionConfig::required_tls`.
     pub fn required_tls(&self) -> Option<TlsMode> {
         let host = self.host.as_deref().unwrap_or_default();
@@ -150,7 +182,11 @@ mod tests {
             config.id = shown.connection_id;
             assert_eq!(WriteTarget::of(&config), shown);
             change(&mut config);
-            assert_ne!(WriteTarget::of(&config), shown, "change {i}");
+            let changed = WriteTarget::of(&config);
+            assert_ne!(changed, shown, "change {i}");
+            // With another name it leads to the same place.
+            let is_same = changed.destination() == shown.destination();
+            assert_eq!(is_same, changed.name != shown.name, "change {i}");
         }
     }
 
@@ -164,11 +200,29 @@ mod tests {
         config.group = Some("Clientes".to_string());
         let target = WriteTarget::of(&config);
         assert_eq!(target, shown);
+        assert_eq!(target.destination(), shown.destination());
         assert!(!format!("{target:?}").contains("hunter2"));
 
         let sent = serde_json::to_string(&target).unwrap();
         assert!(!sent.contains("hunter2"));
         assert_eq!(serde_json::from_str::<WriteTarget>(&sent).unwrap(), target);
+    }
+
+    /// Even one that hides where nobody looks for it.
+    #[test]
+    fn a_destination_keeps_nothing_of_the_connection() {
+        let mut config = staging();
+        config.url = Some("postgres://ana@db/app?pass%77ord=hunter2".to_string());
+        let destination = WriteTarget::of(&config).destination();
+        // Neither a text nor what owns one can be copied like this: it has two numbers.
+        fn is_plain<T: Copy + 'static>(_: &T) -> usize {
+            size_of::<T>()
+        }
+        assert_eq!(is_plain(&destination), 16);
+        let shown = format!("{destination:?}");
+        for text in ["hunter2", "ana", "bastion", "app"] {
+            assert!(!shown.contains(text), "{shown}");
+        }
     }
 
     #[test]

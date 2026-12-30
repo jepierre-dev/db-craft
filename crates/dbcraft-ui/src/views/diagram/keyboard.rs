@@ -2,6 +2,7 @@
 
 use dbcraft_design::Edit;
 use dbcraft_diagram::Point;
+use egui::os::OperatingSystem;
 use egui::{EventFilter, Key, Modifiers, Response, Ui};
 
 use super::input::fit;
@@ -91,7 +92,10 @@ fn editing_keys(diagram: &mut DiagramState, ui: &Ui) {
     } else if pressed(Modifiers::COMMAND, Key::Z) {
         diagram.undo();
     }
-    let insert = pressed(Modifiers::NONE, Key::Insert);
+    // The keyboards of a Mac do not have the first one.
+    let is_mac = ui.ctx().os() == OperatingSystem::Mac;
+    let insert =
+        pressed(Modifiers::NONE, Key::Insert) || (is_mac && pressed(Modifiers::COMMAND, Key::N));
     let selected = diagram.selected.filter(|&t| !diagram.is_removed(t));
     let table = selected.and_then(|t| diagram.drawn_table(t));
     let Some(table) = table.map(|t| t.id.clone()) else {

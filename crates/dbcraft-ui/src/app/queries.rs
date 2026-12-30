@@ -9,6 +9,7 @@ use crate::runtime::UiCommand;
 use crate::state::{
     BottomTab, Confirmation, ConfirmedAction, ConnectionRef, Level, Run, RunScope, Script,
 };
+use crate::theme;
 
 /// Another statement could be run instead of the one that is pointed at.
 const UNSURE_CURSOR: &str = "No se ejecutó: este texto tiene caracteres con los que no se puede \
@@ -24,7 +25,8 @@ impl DbCraftApp {
             return;
         };
         if scope == RunScope::Current && !tab.cursor_is_sure {
-            self.messages.notify(Level::Warning, UNSURE_CURSOR);
+            self.messages
+                .notify(Level::Warning, theme::keys(&self.ctx, UNSURE_CURSOR));
             return;
         }
         let (id, statements) = (tab.id, tab.statements_to_run(scope, self.active_engine()));
@@ -45,7 +47,8 @@ impl DbCraftApp {
             return;
         };
         if !tab.cursor_is_sure {
-            self.messages.notify(Level::Warning, UNSURE_CURSOR);
+            self.messages
+                .notify(Level::Warning, theme::keys(&self.ctx, UNSURE_CURSOR));
             return;
         }
         let id = tab.id;

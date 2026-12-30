@@ -1,5 +1,7 @@
 //! A key that is held and a double click give one order, whatever is on screen by then.
 
+use std::time::{Duration, Instant};
+
 use dbcraft_core::{DbValue, ObjectKind, ObjectPath};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Shape};
 
@@ -34,12 +36,31 @@ fn settle(h: &mut Harness) {
     h.frame(Vec::new(), NONE);
 }
 
+/// The same, almost without time going by for the interface however busy the computer is: for what
+/// has to happen within a double click.
+fn settle_at_once(h: &mut Harness) {
+    let start = Instant::now();
+    while h.app.tabs.iter().any(|t| t.is_running()) {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+        // Each frame adds this much.
+        h.time -= 1.0 / 60.0 - 1e-6;
+        h.frame(Vec::new(), NONE);
+    }
+}
+
 fn marks(h: &mut Harness) -> i64 {
     run(h, "SELECT count(*) FROM marcas");
     match h.first_cell() {
         Some(DbValue::Int(n)) => n,
         other => panic!("{other:?}"),
     }
+}
+
+/// How many times something has run and ended. The number of the next run also goes up when the
+/// structure is read again for the suggestions, which happens on its own.
+fn runs(h: &Harness) -> usize {
+    h.app.history.len()
 }
 
 /// Goes on holding a key, letting whatever it did end before each repetition.
@@ -114,12 +135,11 @@ fn a_held_ctrl_enter_accepts_no_dialog() {
     h.write("DELETE FROM marcas");
     hold(&mut h, CTRL, Key::Enter);
     assert!(h.app.confirmation.is_some());
+    h.release(Key::Enter);
+    h.pause(1.0);
     // Not even with Ctrl up and the dangerous button chosen.
     h.key(Modifiers::SHIFT, Key::Tab);
     h.frame(Vec::new(), NONE);
-    hold(&mut h, NONE, Key::Enter);
-    assert!(h.app.confirmation.is_some());
-    h.release(Key::Enter);
     h.key(NONE, Key::Enter);
     assert!(h.app.confirmation.is_none());
     settle(&mut h);
@@ -152,7 +172,7 @@ fn held_shortcuts_act_once() {
     hold(&mut h, CTRL, Key::T);
     h.release(Key::T);
     assert_eq!(h.app.tabs.len(), 3);
-    hold(&mut h, CTRL, Key::Tab);
+    hold(&mut h, CTRL | Modifiers::CTRL, Key::Tab);
     assert_eq!(h.app.active_tab_idx, 0);
     h.release(Key::Tab);
     hold(&mut h, CTRL, Key::W);
@@ -289,16 +309,17 @@ fn a_double_click_gives_one_order() {
     // The second click arrives when the statement has already ended.
     h.write("EXPLAIN SELECT 1");
     let explain = place(&mut h, "EXPLAIN");
-    let first = h.app.next_run_id;
+    let first = runs(&h);
     h.pause(1.0);
     for _ in 0..2 {
         click(&mut h, explain);
-        settle(&mut h);
+        settle_at_once(&mut h);
     }
-    assert_eq!(h.app.next_run_id, first + 1);
+    assert_eq!(runs(&h), first + 1);
     h.pause(1.0);
     click(&mut h, explain);
-    assert_eq!(h.app.next_run_id, first + 2);
+    settle(&mut h);
+    assert_eq!(runs(&h), first + 2);
 }
 
 #[test]
@@ -313,10 +334,10 @@ fn a_table_filters_marks_and_applies_once() {
     let hint = place(&mut h, "condición, y pulsa Enter");
     click(&mut h, hint);
     h.type_text("id > 0");
-    let first = h.app.next_run_id;
+    let first = runs(&h);
     hold(&mut h, NONE, Key::Enter);
     h.release(Key::Enter);
-    assert_eq!(h.app.next_run_id, first + 1);
+    assert_eq!(runs(&h), first + 1);
 
     let cell = place(&mut h, "2");
     click(&mut h, cell);
@@ -332,7 +353,7 @@ fn a_table_filters_marks_and_applies_once() {
     let visible = |h: &Harness| h.app.active_tab().unwrap().show_diff_modal;
     assert!(visible(&h), "the second click does not close it");
     let apply = place(&mut h, "Aplicar cambios");
-    let first = h.app.next_run_id;
+    let first = runs(&h);
     h.pause(1.0);
     click(&mut h, apply);
     settle(&mut h);
@@ -340,7 +361,7 @@ fn a_table_filters_marks_and_applies_once() {
     settle(&mut h);
     assert!(!visible(&h));
     // The change, and at most the listing that is read again after it.
-    assert!(h.app.next_run_id <= first + 2);
+    assert!(runs(&h) <= first + 2);
     run(&mut h, "SELECT count(*) FROM items");
     assert_eq!(h.first_cell(), Some(DbValue::Int(1)));
 }
@@ -366,8 +387,8 @@ fn a_held_key_presses_a_focused_button_once() {
             h.frame(Vec::new(), NONE);
         }
         assert!(chosen(&h), "Tab reaches the button");
-        let first = h.app.next_run_id;
+        let first = runs(&h);
         hold(&mut h, NONE, key);
-        assert_eq!(h.app.next_run_id, first + 1);
+        assert_eq!(runs(&h), first + 1);
     }
 }

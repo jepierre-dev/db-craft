@@ -63,15 +63,17 @@ async fn it_is_read_again_only_if_somebody_changed_it() {
     ));
     let first = cache.get().unwrap();
     std::thread::sleep(Duration::from_millis(20));
-    let age = first.age();
-    assert!(age >= Duration::from_millis(20));
+    assert!(first.age() >= Duration::from_millis(20));
 
     run(&mut other, "INSERT INTO t VALUES ('rows do not matter')").await;
     let Refresh::Unchanged(same) = refresh(&cache, &mut session).await else {
         panic!("it was the same");
     };
     assert!(Arc::ptr_eq(&same.model, &first.model));
-    assert!(cache.get().unwrap().age() < age, "confirmed again");
+    // Both get older while this runs, but the one confirmed later is younger by the pause above.
+    let confirmed = cache.get().unwrap().age();
+    let pause = Duration::from_millis(20);
+    assert!(confirmed + pause <= first.age(), "confirmed again");
 
     for sql in [
         "CREATE INDEX i ON t (a)",
@@ -123,16 +125,18 @@ async fn whoever_reads_never_waits_for_a_refresh() {
     let (mut a, mut b) = (open(&file.0).await, open(&file.0).await);
     let cache = SchemaCache::default();
     refresh(&cache, &mut a).await;
+    // The first one cannot end until this change does, however fast it is.
+    run(&mut a, "PRAGMA busy_timeout = 600000").await;
+    run(&mut b, "BEGIN EXCLUSIVE").await;
     run(&mut b, "CREATE TABLE t (a TEXT)").await;
-    let (first, (second, meanwhile)) = tokio::join!(cache.refresh(a.as_mut()), async {
-        (cache.refresh(b.as_mut()).await, cache.get())
+    let (first, ()) = tokio::join!(cache.refresh(a.as_mut()), async {
+        let second = cache.refresh(b.as_mut()).await;
+        assert!(matches!(second.unwrap(), Refresh::InProgress));
+        let meanwhile = cache.get().unwrap();
+        assert!(meanwhile.model.tables.is_empty(), "the previous one");
+        run(&mut b, "COMMIT").await;
     });
     assert!(matches!(first.unwrap(), Refresh::Updated(_)));
-    assert!(matches!(second.unwrap(), Refresh::InProgress));
-    assert!(
-        meanwhile.unwrap().model.tables.is_empty(),
-        "the previous one"
-    );
     assert_eq!(cache.get().unwrap().model.tables.len(), 1);
 
     // Abandoned halfway, it does not block the next one.

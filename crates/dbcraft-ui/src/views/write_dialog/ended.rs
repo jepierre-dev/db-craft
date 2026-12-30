@@ -1,12 +1,14 @@
-use dbcraft_core::{EngineKind, WriteError, WriteReport, ELSEWHERE_ROWS, NEVER_UNDONE};
+use dbcraft_core::{EngineKind, WriteError, WriteReport, ELSEWHERE_ROWS, NEVER_UNDONE, UNDOING};
 use egui::{RichText, ScrollArea, Ui};
 
+use super::place::in_group;
 use super::text::{can_draw, wrapped};
-use super::{paragraph, safe_button, title, Choice, Moment};
+use super::{paragraph, safe_button, title, Choice};
 use crate::state::write_review::{ChangeSummary, WriteEnd};
-use crate::state::write_shown::{shown_line, shown_message, UNCHECKED};
+use crate::state::write_shown::{shown_group, shown_line, shown_message, UNCHECKED};
 use crate::theme::{self, Palette};
 use crate::views::count;
+use crate::views::question::Moment;
 
 pub fn running(
     change: &ChangeSummary,
@@ -83,10 +85,17 @@ pub fn ended(
 }
 
 fn connection(ui: &mut Ui, p: &Palette, change: &ChangeSummary) {
-    let name = ui.fonts_mut(|f| shown_line(&change.connection, |c| can_draw(f, c)));
+    let (name, group) = ui.fonts_mut(|f| {
+        let name = shown_line(&change.connection, |c| can_draw(f, c));
+        let group = change.group.as_deref();
+        (name, group.map(|g| shown_group(g, |c| can_draw(f, c))))
+    });
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Conexión").color(p.text_secondary));
         wrapped(ui, p, &name);
+        if let Some(group) = &group {
+            in_group(ui, p, group);
+        }
     });
     ui.add_space(6.0);
 }
@@ -118,6 +127,10 @@ fn rows_of(report: &WriteReport, statement: usize) -> String {
 }
 
 fn failed(ui: &mut Ui, p: &Palette, change: &ChangeSummary, error: &WriteError) {
+    let (error, what_became) = match error {
+        WriteError::Unconfirmed(inside) => (&**inside, UNDOING),
+        error => (error, "Se deshizo todo."),
+    };
     match error {
         WriteError::Undone { statement, error } => {
             let verb = statement.and_then(|i| Some((i + 1, change.statements.get(i)?)));
@@ -137,9 +150,9 @@ fn failed(ui: &mut Ui, p: &Palette, change: &ChangeSummary, error: &WriteError) 
         }
         WriteError::Withdrawn(why) => message(ui, p, why),
         // It has its own words, and never these.
-        WriteError::Unknown(_) => {}
+        WriteError::Unknown(_) | WriteError::Unconfirmed(_) => {}
     }
-    paragraph(ui, p.text_secondary, "Se deshizo todo.");
+    paragraph(ui, p.text_secondary, what_became);
     if change.engine == EngineKind::Postgres {
         paragraph(ui, p.text_secondary, NEVER_UNDONE);
     }

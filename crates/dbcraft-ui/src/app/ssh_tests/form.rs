@@ -224,12 +224,10 @@ fn test_and_hold(w: &mut World) -> impl FnOnce(&mut World) {
         w.h.app.finish_test(test_id, result);
         let form = &w.h.app.conn_form;
         assert!(matches!(form.test_status, Some(Err(_))));
-        assert!(form.ssh.fix.is_some(), "it wants the keyboard");
+        assert!(form.to_correct.is_some(), "it may want the keyboard");
     }
 }
 
-/// The form moves when the answer arrives, so nobody can look for the name before it and press
-/// after it: the click would fall outside.
 #[test]
 fn who_is_already_writing_elsewhere_is_not_interrupted() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -286,7 +284,7 @@ fn who_is_already_writing_elsewhere_is_not_interrupted() {
         let form = &w.h.app.conn_form;
         assert!(form.name.contains("XYZ"), "{moment:?}: {}", form.name);
         assert_eq!(form.ssh.secret, "hunter2", "{moment:?}");
-        assert!(form.ssh.fix.is_none(), "{moment:?}: it did ask for it");
+        assert!(form.to_correct.is_none() && form.ssh.fix.is_none());
         assert!(w.shows("se detuvo en el servidor SSH"), "{moment:?}");
     }
 }

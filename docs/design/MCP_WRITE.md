@@ -79,7 +79,7 @@ connection, SQL, `max_rows`, client, reason and answer. States:
 
 ```text
 pending ─┬─ claimed by the approver ─ running ─┬─ done
-         ├─ rejected    (or not allowed)       ├─ failed   (all undone)
+         ├─ rejected    (or not allowed)       ├─ failed   (nothing saved)
          ├─ expired                            └─ unknown
          ├─ void        (connection or permission changed, or the application closed)
          └─ withdrawn   (the client cancelled or left)
@@ -154,7 +154,7 @@ change was saved could propose it again.
 | `done` | Approved and saved, with the rows affected by each statement |
 | `rejected` | The user said no. Do not insist or rephrase it |
 | `expired`, `void`, `withdrawn` | Not run. `void` says that something changed, never what, except for a local database that is busy or cannot be used: then it says so, and that the change has to be proposed again. It is everything that stops it before it is claimed: connection, permission, another change still running, DB Craft closed, or that database |
-| `failed` | Approved and claimed, and nothing was saved: an error at statement N, too many rows, a time limit, no connection, «Detener», DB Craft closing, or a connection or permission that changed while it ran. The message of the engine, with the passwords of the connection masked, **may contain values of rows**, as in `Key (email)=(…) already exists` |
+| `failed` | Approved and claimed, and nothing was saved: an error at statement N, too many rows, a time limit, no connection, «Detener», DB Craft closing, or a connection or permission that changed while it ran. The message of the engine, with the passwords of the connection masked, **may contain values of rows**, as in `Key (email)=(…) already exists`. If the server did not confirm that it was undone, it says so and not to propose it again |
 | `unknown` | It may be saved or not. Do not repeat it: ask the user to look |
 | `not_allowed` | No write permission, too many proposals, or DB Craft is closed |
 | `blocked` | Production, or SQL not admitted here. Includes the script, unchanged, to give to the user |
@@ -272,12 +272,23 @@ session is running when it arrives. So whoever cancels only leaves a mark, and t
 asks the server: first it stops sending, then it asks and waits until the request has arrived, and only then
 it sends the `ROLLBACK`. Before the `COMMIT` it closes the door in one step: either somebody had asked, and it
 is undone, or nobody can any more, and no request is ever sent. If it is not known whether a request arrived,
-nothing else is sent and the connection is closed: without a `COMMIT`, that undoes everything. In SQLite the
+nothing else is sent and the connection is closed: without a `COMMIT`, nothing is saved. In SQLite the
 mark and the interruption belong to the operation, and the limit of time shares with them the only function
 that SQLite lets watch its progress.
 
-If an SSH tunnel is cut, PostgreSQL notices when the statement ends, 30 s at most. Until then it keeps its
-locks, and the next proposal on those rows can fail waiting for them.
+**After a cut.** Closing the connection saves nothing, but PostgreSQL does not notice it while a statement
+runs, and until then it keeps the transaction open, with its locks: the next proposal on those rows can fail
+waiting for them. So the transaction sets `client_connection_check_interval` to 1 s, only for itself and
+without raising a lower value, and the server notices in about a second, also when an SSH tunnel is cut. It
+exists since version 14, and the server refuses it where its system cannot tell it that a connection was
+closed, as on Windows. Only trying it tells, so it goes with the `BEGIN`, before anything approved: if that
+fails, the transaction is begun again without it. There, or if a pooler or a network that went silent keeps
+the connection open, it lasts until the statement ends, usually 30 s at most.
+
+«Se deshizo todo» is only said when the server confirmed the `ROLLBACK`. If not, the result is still `failed`,
+because nothing is saved without the `COMMIT`, but the user reads that the database may take a few seconds to
+let the data go, and the agent that it must not propose it again, nor another change of the same data, until
+the user asks (`WriteError::Unconfirmed`). The history says «Error» in both cases.
 
 Not everything can be undone: values taken from a sequence, and whatever a trigger does outside the
 database.
@@ -327,8 +338,9 @@ Un agente quiere cambiar datos
   closing a result wait for those 0.6 s too, so that a press meant for something else does not answer.
 - The 0.6 s start again when the window gets the focus back, and a press that began before they passed
   never approves, however long it is held: the click that brings the window to the front is no answer.
-- Space only counts while the window has the keyboard of the system. The «press» that assistive programs
-  can order on a button does not approve: with a screen reader, the way is Tab and Space.
+  Each frame adds 0.1 s at most, so what is pressed while the app is stalled is no answer either.
+- Space only counts while the window has the keyboard of the system. The «press» that a screen
+  reader orders on the button approves under the same conditions: 0.6 s, and every line seen.
 - Page Up, Page Down, Home and End move the text: the mouse is not needed to get to the end.
 - The connection and the time left are always in sight. If the window is so small, or the zoom so big,
   that the dialog does not fit, it says so at the top and cannot be approved. All of it can be scrolled.
@@ -386,8 +398,12 @@ without frames may have been spent behind another window.
 - It proves that the lines were in front of the user, not that somebody read them.
 
 **The same change twice.** An agent that got no answer, or that insists, can get a change approved twice
-that was only meant to happen once. The same change is the same connection and the same
-`WriteFingerprint`: the SQL without counting blanks, comments, empty statements and the case of what is
+that was only meant to happen once. The same change is the same `Destination` and the same
+`WriteFingerprint`. The destination is the whole `WriteTarget` except the name of the connection, so an
+answer is only for the place that the dialog showed: a connection that now leads to another database is
+asked again, and one that comes back, or was only renamed, is remembered. It is kept as a number, made with
+a key that ends with the program, so that no address, user or password hidden in a URL stays in memory for
+it. The fingerprint is the SQL without counting blanks, comments, empty statements and the case of what is
 not quoted. `max_rows` and the reason do not count. The dialog says whether another one is waiting, and
 whether one was approved in the last 60 minutes (the last 50) and how it ended. Approving one leaves the
 others; rejecting one rejects all of them, as one rejection. All of it is in the memory of the approver
@@ -493,8 +509,8 @@ name, and the names of tables in warnings and errors are drawn like this. «Copi
 | Reason | 300 characters |
 | Waiting | 3 per server process, counting the one that is running, and 5 in total |
 | Expiry | 10 minutes from its creation, also while the dialog is open |
-| The same SQL after a rejection | Refused until the application closes, on that connection, ignoring spaces and comments |
-| 3 rejections in a row on a connection | Refused for 10 minutes |
+| The same SQL after a rejection | Refused until the application closes, on that destination, ignoring spaces and comments |
+| 3 rejections in a row on a connection, wherever it leads | Refused for 10 minutes |
 
 A rejected change with a small variation (`"t"` for `t`, `main.t`, one more parenthesis) is another change,
 and is asked again. Telling whether two texts do the same needs the engine, and a guess would refuse

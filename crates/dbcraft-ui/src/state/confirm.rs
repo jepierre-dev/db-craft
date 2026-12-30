@@ -27,6 +27,8 @@ pub enum ConfirmedAction {
     /// Lets agents read rows of a production connection. Declining leaves what it had.
     AllowAgentRead {
         shown: Box<WriteTarget>,
+        /// Only to say which one it is.
+        group: Option<String>,
         level_shown: AgentAccess,
         /// What agents can do with it now.
         current: AgentAccess,
@@ -34,6 +36,7 @@ pub enum ConfirmedAction {
     /// Lets agents propose changes in the connection that was shown, and in no other.
     AllowAgentWrite {
         shown: Box<WriteTarget>,
+        group: Option<String>,
         level_shown: AgentAccess,
     },
     ClearAgentActivity,
@@ -50,6 +53,15 @@ pub enum ConfirmedAction {
 }
 
 impl ConfirmedAction {
+    /// The connection that agents would get a permission on, with its group.
+    pub fn agent_connection(&self) -> Option<(&WriteTarget, Option<&str>)> {
+        match self {
+            Self::AllowAgentRead { shown, group, .. }
+            | Self::AllowAgentWrite { shown, group, .. } => Some((shown, group.as_deref())),
+            _ => None,
+        }
+    }
+
     /// Name of the safe answer.
     pub fn cancel_label(&self) -> &'static str {
         match self {
