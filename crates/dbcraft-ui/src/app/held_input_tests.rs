@@ -1,5 +1,7 @@
 //! A key that is held and a double click give one order, whatever is on screen by then.
 
+use std::time::{Duration, Instant};
+
 use dbcraft_core::{DbValue, ObjectKind, ObjectPath};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Shape};
 
@@ -32,6 +34,19 @@ fn run(h: &mut Harness, sql: &str) {
 fn settle(h: &mut Harness) {
     h.wait_for("terminar", |app| app.tabs.iter().all(|t| !t.is_running()));
     h.frame(Vec::new(), NONE);
+}
+
+/// The same, almost without time going by for the interface however busy the computer is: for what
+/// has to happen within a double click.
+fn settle_at_once(h: &mut Harness) {
+    let start = Instant::now();
+    while h.app.tabs.iter().any(|t| t.is_running()) {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+        // Each frame adds this much.
+        h.time -= 1.0 / 60.0 - 1e-6;
+        h.frame(Vec::new(), NONE);
+    }
 }
 
 fn marks(h: &mut Harness) -> i64 {
@@ -293,7 +308,7 @@ fn a_double_click_gives_one_order() {
     h.pause(1.0);
     for _ in 0..2 {
         click(&mut h, explain);
-        settle(&mut h);
+        settle_at_once(&mut h);
     }
     assert_eq!(h.app.next_run_id, first + 1);
     h.pause(1.0);
