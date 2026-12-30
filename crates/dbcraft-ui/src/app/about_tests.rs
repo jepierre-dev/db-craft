@@ -111,7 +111,15 @@ fn a_double_click_opens_the_page_once() {
     desk.h.app.open_about();
     let place = desk.h.place(SUPPORT);
     desk.h.click_at(place);
-    desk.wait_for_the_browser();
+    // Without time for the interface: a busy computer would turn the double click into two.
+    let now = desk.h.time;
+    let start = Instant::now();
+    while desk.h.app.about.opening.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(20), "no answer");
+        std::thread::sleep(Duration::from_millis(2));
+        desk.h.time = now;
+        desk.h.frame(Vec::new(), Modifiers::NONE);
+    }
     desk.h.click_at(place);
     desk.wait_for_the_browser();
     assert_eq!(desk.opened().len(), 1);

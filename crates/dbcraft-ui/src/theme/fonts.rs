@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn signs_together_look_as_they_do_apart() {
-        let ctx = egui::Context::default();
+        let ctx = crate::test_frames::context();
         super::install_fonts(&ctx);
         let _ = draw(&ctx, egui::RawInput::default(), |_| {});
         let glyphs = |text: &str, font: &FontId| {

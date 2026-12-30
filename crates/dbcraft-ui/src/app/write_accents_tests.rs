@@ -185,7 +185,7 @@ fn the_time_without_frames_is_not_time_in_front() {
 /// The edge that keeps each row in its place must not cut letters that somebody writes.
 #[test]
 fn the_letters_of_every_day_are_not_cut() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_frames::context();
     crate::theme::fonts::install_fonts(&ctx);
     for zoom in [1.0, 1.25, 1.5, 2.0] {
         ctx.set_zoom_factor(zoom);

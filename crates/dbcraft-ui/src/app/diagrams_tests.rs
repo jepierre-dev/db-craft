@@ -10,7 +10,7 @@ use crate::app::ActiveConnection;
 
 /// The app connected to a database that only answers what each test makes it answer.
 pub fn app() -> (DbCraftApp, egui::Context) {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_frames::context();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
     let store = AppStore::open_in_memory();
     let pool = RowPool::new(usize::MAX, None);
