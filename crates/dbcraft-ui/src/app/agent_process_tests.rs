@@ -114,6 +114,10 @@ impl Agent {
             }
         };
         assert!(said.starts_with("Estado: pending."), "{said}");
+        Self::id_in(&said)
+    }
+
+    fn id_in(said: &str) -> String {
         let is_id = |word: &&str| uuid::Uuid::parse_str(word).is_ok();
         let mut words = said.split(|c: char| !c.is_ascii_hexdigit() && c != '-');
         words.find(is_id).expect("an identifier").to_string()
@@ -265,10 +269,10 @@ fn the_user_decides_what_an_agent_changes() {
     answer(world.window(), "Rechazar");
     let said = world.agent.end_of(&id);
     assert!(said.starts_with("Estado: rejected."), "{said}");
-    // The same again does not even reach the user.
+    // The same again does not even reach the user, so the answer may already be in the first call.
     let sql = "drop table T -- por favor";
-    let id = world.agent.propose("ventas", sql, 1);
-    let said = world.agent.end_of(&id);
+    let said = world.agent.try_to_propose("ventas", sql, 1);
+    let said = world.agent.end_of(&Agent::id_in(&said));
     assert!(said.starts_with("Estado: not_allowed."), "{said}");
     assert_eq!(world.window().app.agent_writes.waiting(), 0);
     assert_eq!(world.rows(), 2);

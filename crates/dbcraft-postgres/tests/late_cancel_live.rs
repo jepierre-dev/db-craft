@@ -341,16 +341,26 @@ async fn cancelling_what_ends_its_own_transaction_leaves_nothing_open() {
     let mut config = config();
     config.read_only = true;
     let mut session = PostgresDriver::new().open_session(&config).await.unwrap();
-    // It has to last longer than a request takes to arrive.
-    let sql = "EXPLAIN ANALYZE SELECT count(*) FROM generate_series(1, 200000)";
-    let (mut cancelled, mut too_late) = (0, 0);
+    let mut size = 200_000;
+    let mut sql = String::new();
+    let (mut cancelled, mut too_late, mut before) = (0, 0, 0);
     let mut whole = Duration::ZERO;
-    for i in 0..300u32 {
+    for i in 0..1_500u32 {
         // The first of each round is let alone to measure it.
         let step = i % 30;
         if step == 0 {
+            if i >= 300 && cancelled > 20 && too_late > 20 {
+                break;
+            }
+            // It has to last longer than a request takes to arrive, and on a busy computer that
+            // is more.
+            if i > 0 && cancelled - before < 5 && size < 3_000_000 {
+                size *= 2;
+            }
+            before = cancelled;
+            sql = format!("EXPLAIN ANALYZE SELECT count(*) FROM generate_series(1, {size})");
             let begin = Instant::now();
-            run(&mut session, sql).await.unwrap();
+            run(&mut session, &sql).await.unwrap();
             whole = begin.elapsed();
             continue;
         }
@@ -364,7 +374,7 @@ async fn cancelling_what_ends_its_own_transaction_leaves_nothing_open() {
             }
             cancel.cancel().await
         });
-        match run(&mut session, sql).await {
+        match run(&mut session, &sql).await {
             Err(DbError::Cancelled) => cancelled += 1,
             other => {
                 other.unwrap();
@@ -375,7 +385,7 @@ async fn cancelling_what_ends_its_own_transaction_leaves_nothing_open() {
         let next = run(&mut session, "SELECT 1").await;
         assert!(next.is_ok(), "{i}: {next:?}");
     }
-    println!("{cancelled} were in time, {too_late} were not");
+    println!("{cancelled} were in time, {too_late} were not, {size}");
     assert!(cancelled > 20 && too_late > 20, "{cancelled} {too_late}");
 }
 
