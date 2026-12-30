@@ -24,8 +24,10 @@ impl DbCraftApp {
         let new_tab = pressed(Key::T);
         let close_tab = pressed(Key::W);
         let toggle_explorer = pressed(Key::B);
-        let previous_tab = pressed_with_shift(Key::Tab);
-        let next_tab = pressed(Key::Tab);
+        // Ctrl on a Mac too: macOS changes application with Cmd+Tab.
+        let with_ctrl = |held| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | held, Key::Tab));
+        let previous_tab = with_ctrl(Modifiers::SHIFT);
+        let next_tab = with_ctrl(Modifiers::NONE);
         let refresh = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5));
 
         if self.command_palette_open && search {

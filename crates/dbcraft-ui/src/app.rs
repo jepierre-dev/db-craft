@@ -13,6 +13,8 @@ mod completion_diagram_tests;
 mod completion_flow_tests;
 mod connections;
 #[cfg(test)]
+mod console_keys_tests;
+#[cfg(test)]
 mod console_results_tests;
 mod consoles;
 mod design;

@@ -152,7 +152,7 @@ fn held_shortcuts_act_once() {
     hold(&mut h, CTRL, Key::T);
     h.release(Key::T);
     assert_eq!(h.app.tabs.len(), 3);
-    hold(&mut h, CTRL, Key::Tab);
+    hold(&mut h, CTRL | Modifiers::CTRL, Key::Tab);
     assert_eq!(h.app.active_tab_idx, 0);
     h.release(Key::Tab);
     hold(&mut h, CTRL, Key::W);

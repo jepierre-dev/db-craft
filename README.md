@@ -31,7 +31,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - Consoles come back the next time, encrypted, even after a crash.
   - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
-  - Keyboard first: `Ctrl+K` search everywhere, `Ctrl+T`/`Ctrl+W`/`Ctrl+Tab` consoles, `Ctrl+B` explorer, `F5` refresh, arrow keys and `Ctrl+C` in the grid. On a Mac it is Cmd instead of Ctrl, except in `Ctrl+Space` for suggestions; switching consoles with the keyboard is not possible there yet, because macOS keeps `Cmd+Tab`.
+  - Keyboard first: `Ctrl+K` search everywhere, `Ctrl+T`/`Ctrl+W`/`Ctrl+Tab` consoles, `Ctrl+B` explorer, `F5` refresh, arrow keys and `Ctrl+C` in the grid. On a Mac it is Cmd instead of Ctrl, except in `Ctrl+Tab` and in `Ctrl+Space` for suggestions, because macOS keeps those two with Cmd for itself.
   - Export to **CSV** (plain or spreadsheet-safe), **JSON**, and **SQL `INSERT`**, per-cell/row clipboard copy, Table Structure/DDL inspector, `EXPLAIN`, and inline grid editing with SQL diff preview, applied all or nothing.
 
 ## Status

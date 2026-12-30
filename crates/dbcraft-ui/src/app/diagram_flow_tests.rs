@@ -238,7 +238,7 @@ fn shortcuts_act_on_what_is_in_front() {
     h.key(SHIFT, Key::S);
     assert!(in_front(&h));
 
-    h.key(Modifiers::COMMAND, Key::Tab);
+    h.key(Modifiers::CTRL | Modifiers::COMMAND, Key::Tab);
     assert!(!in_front(&h) && h.app.diagram.is_some());
     assert_eq!(h.sql(), "SELECT 2", "back to the same console");
     h.frame(Vec::new(), Modifiers::NONE);

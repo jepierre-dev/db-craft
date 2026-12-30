@@ -65,10 +65,10 @@ pub fn handle_shortcuts(app: &mut DbCraftApp, ctx: &egui::Context) {
     let Some(diagram) = visible_diagram(app) else {
         return;
     };
-    let pressed = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
-    if pressed(egui::Key::W) {
+    let pressed = |held, key| ctx.input_mut(|i| i.consume_key(held, key));
+    if pressed(egui::Modifiers::COMMAND, egui::Key::W) {
         app.request_close_diagram(ctx);
-    } else if pressed(egui::Key::Tab) {
+    } else if pressed(egui::Modifiers::CTRL, egui::Key::Tab) {
         diagram.visible = false;
         app.focus_editor = true;
     } else {

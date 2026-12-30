@@ -52,7 +52,7 @@ Cada conexión tiene un solo `SchemaCache`, que vive en `Sessions` y desaparece 
 
 ## Nombres de las teclas
 
-Todo texto de la interfaz que nombre un atajo pasa por `theme::keys`, que recibe las teclas como en Windows (`Ctrl+Mayús+S`) y las da como en el sistema en uso: en un Mac, `Cmd` y `Opción`, salvo `Ctrl+Espacio`. `app/keys_tests.rs` recorre páginas, menús y ayudas en los dos sistemas. En estos documentos los atajos se escriben como en Windows.
+Todo texto de la interfaz que nombre un atajo pasa por `theme::keys`, que recibe las teclas como en Windows (`Ctrl+Mayús+S`) y las da como en el sistema en uso: en un Mac, `Cmd` y `Opción`, salvo `Ctrl+Espacio`, `Ctrl+Tab` y `Ctrl+Mayús+Tab`: con Cmd los reserva macOS para Spotlight y para cambiar de aplicación. `app/keys_tests.rs` recorre páginas, menús y ayudas en los dos sistemas. En estos documentos los atajos se escriben como en Windows.
 
 ## Sugerencias de SQL
 

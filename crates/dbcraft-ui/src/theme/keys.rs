@@ -10,14 +10,15 @@ pub fn keys(ctx: &Context, text: &str) -> String {
 }
 
 pub fn keys_on(os: OperatingSystem, text: &str) -> String {
-    /// macOS keeps this one with Cmd for Spotlight.
-    const SUGGEST: &str = "Ctrl+Espacio";
+    /// These ones are with Ctrl everywhere: with Cmd macOS opens Spotlight and changes application.
+    const WITH_CTRL: [&str; 3] = ["Ctrl+Espacio", "Ctrl+Tab", "Ctrl+Mayús+Tab"];
     if !matches!(os, OperatingSystem::Mac | OperatingSystem::IOS) {
         return text.to_string();
     }
-    let with_cmd = |part: &str| part.replace("Ctrl", "Cmd").replace("Alt", "Opción");
-    let parts: Vec<String> = text.split(SUGGEST).map(with_cmd).collect();
-    parts.join(SUGGEST)
+    let with_cmd = |text: &str| text.replace("Ctrl", "Cmd").replace("Alt", "Opción");
+    WITH_CTRL.iter().fold(with_cmd(text), |text, keys| {
+        text.replace(&with_cmd(keys), keys)
+    })
 }
 
 #[cfg(test)]
@@ -26,7 +27,8 @@ mod tests {
 
     #[test]
     fn each_system_has_its_own_keys() {
-        let text = "Ctrl+Mayús+S, Ctrl+Alt+L, F5, Ctrl+Espacio o Ctrl + rueda";
+        let text =
+            "Ctrl+Mayús+S, Ctrl+Alt+L, F5, Ctrl+Espacio, Ctrl+Tab, Ctrl+Mayús+Tab o Ctrl + rueda";
         for os in [
             OperatingSystem::Windows,
             OperatingSystem::Nix,
@@ -36,7 +38,7 @@ mod tests {
         }
         assert_eq!(
             keys_on(OperatingSystem::Mac, text),
-            "Cmd+Mayús+S, Cmd+Opción+L, F5, Ctrl+Espacio o Cmd + rueda"
+            "Cmd+Mayús+S, Cmd+Opción+L, F5, Ctrl+Espacio, Ctrl+Tab, Ctrl+Mayús+Tab o Cmd + rueda"
         );
     }
 }

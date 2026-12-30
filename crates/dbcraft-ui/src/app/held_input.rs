@@ -143,6 +143,8 @@ fn may_repeat(key: Key, modifiers: Modifiers, target: Target) -> bool {
         Key::Space => matches!(target, Target::Line | Target::Search | Target::Lines),
         // Undo, redo, duplicate the line and erase as Backspace does.
         Key::Z | Key::Y | Key::D | Key::H if modifiers.command => true,
+        // With Ctrl it changes console, and on a Mac Ctrl is not `command`.
+        Key::Tab => !modifiers.ctrl && !modifiers.command,
         Key::Escape => false,
         key if is_function(key) => false,
         // Letters and signs that are being written.
