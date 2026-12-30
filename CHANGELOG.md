@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 - On Linux, another program of the same session could cut the app off from the accessibility service with one message, so a screen reader stopped reading it until the app was opened again, or, with a screen reader on, make it take up several GB of memory and even close (RUSTSEC-2026-0740 and 0741). It gave no access to your data. All earlier versions are affected.
 
+### Fixed
+- On Linux and macOS, if the window cannot be opened, for example because of the graphics driver, a dialog now says why. Until now the app closed without a word if you had not opened it from a terminal. On Windows it already did. On Linux it needs `zenity`.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

@@ -66,7 +66,7 @@ mod turning_buttons_tests;
 mod two_windows_tests;
 pub(crate) mod undo_memory;
 #[cfg(feature = "update-trial")]
-mod update_trial;
+pub(crate) mod update_trial;
 mod updates;
 #[cfg(test)]
 mod updates_tests;

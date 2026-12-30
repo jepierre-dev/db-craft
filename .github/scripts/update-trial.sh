@@ -82,4 +82,9 @@ echo "check-package.sh rejects the packages of the trial"
 DBCRAFT_TRIAL_OLDER=$(native "$packages/dbcraft-v$older-$target")
 DBCRAFT_TRIAL_NEWER=$(native "$package")
 export DBCRAFT_TRIAL_OLDER DBCRAFT_TRIAL_NEWER
-cargo test --locked -p dbcraft-update --test trial -- --ignored --test-threads "${TEST_THREADS:-2}"
+trial() { cargo test --locked -p dbcraft-update --test trial -- --ignored "$@"; }
+# If this one does not work, the others would only wait one after another. It also says whether the
+# app has a window here.
+first=the_older_version_updates_itself_and_opens_the_newer_one
+trial --exact "$first" --nocapture
+trial --skip "$first" --test-threads "${TEST_THREADS:-2}"

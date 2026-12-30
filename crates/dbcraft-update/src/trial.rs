@@ -73,6 +73,11 @@ pub fn cannot_open() -> bool {
     read("cannot-open").is_some_and(|version| version == env!("CARGO_PKG_VERSION"))
 }
 
+/// As if this computer had no usable graphics. Only Windows has something to do it with.
+pub fn has_no_graphics() -> bool {
+    file("no-graphics").is_some_and(|path| path.exists())
+}
+
 /// With one program replaced and the other one not: the moment to pull the plug.
 pub(crate) fn wait_if_halfway() {
     if file("stop-halfway").is_some_and(|path| path.exists()) {

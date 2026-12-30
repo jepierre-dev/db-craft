@@ -136,14 +136,25 @@ window_visible() {
   esac
 }
 
+# Then the app shows a dialog, which has the same title and would pass for its window.
+no_window() { grep -q 'No se pudo abrir la ventana' "$log"; }
+
 started=false
 for _ in $(seq 60); do
-  kill -0 "$pid" 2>/dev/null || break
+  if no_window || ! kill -0 "$pid" 2>/dev/null; then break; fi
   if [[ -s "$data/dbcraft.sqlite" ]]; then started=true; break; fi
   sleep 1
 done
 sleep 5
 
+if no_window; then
+  echo "--- output of the app"; cat "$log"; echo "---"
+  if [[ "${REQUIRE_WINDOW:-true}" == false ]]; then
+    untested "the window. The executable runs and says that this machine has no usable graphics"
+    exit 0
+  fi
+  fail "it could not open its window"
+fi
 if ! kill -0 "$pid" 2>/dev/null; then
   code=0; wait "$pid" || code=$?
   pid=

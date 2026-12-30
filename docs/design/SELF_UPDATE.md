@@ -373,6 +373,13 @@ trial does it with the real programs: **Actions → Update trial → Run workflo
    signs the newer one with it and serves it on this computer in the place of GitHub.
 3. It opens the older app, with data of its own. The app presses its own buttons, in its real window,
    and writes down what happens: checks, downloads, verifies, replaces both programs and starts again.
+4. If the first trial, with all in order, does not work, the others are not tried. If the app ends
+   without having got there, it is known in 20 seconds.
+
+**Without graphics there is no window**, and some machines have none, such as those of GitHub for
+Windows may be. The app says why, and in the trial it goes on without a window: the same frames and
+the same buttons, painted nowhere. The result then has the warning «NOT TESTED: the window». Any other
+build of the app tells the user in a dialog, and ends.
 
 | Trial | What has to happen |
 |---|---|
@@ -380,6 +387,7 @@ trial does it with the real programs: **Actions → Update trial → Run workflo
 | An agent is using `dbcraft-mcp` | Its server goes on answering, and the next one that starts is the new one |
 | Signed with another key; a changed byte in the package; signed sums of an older version; a program for another system | It says why, and nothing changes |
 | An older version is published | It is not offered |
+| There are no usable graphics (only on Windows) | It says why, and the update is tried without a window |
 | A folder without write permission | Only the download page is offered |
 | The app is killed halfway through the download | Nothing has changed, and the next attempt works |
 | It is killed between the two programs | The next start puts the previous one back |
@@ -393,7 +401,9 @@ not given a folder behaves like any other. A test checks that `release.yml` buil
 `check-package.sh`, which every package goes through before being published, looks for the name of that
 folder inside both programs and rejects them. The trial starts by checking that it does reject its own.
 
-It has passed on Windows, on 2026-12-30. On Linux and macOS it has not run yet.
+On 2026-12-30 it passed on Linux and macOS in GitHub, and on Windows in a computer of the maintainer. In
+GitHub it did not pass on Windows: the app stopped before having a window. It has not been run there
+again since it can go on without one.
 
 What it does not show, and somebody has to do once by hand with a copy in a folder of their own:
 
