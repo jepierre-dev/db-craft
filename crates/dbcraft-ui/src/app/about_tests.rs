@@ -53,16 +53,6 @@ impl Desk {
         }
     }
 
-    /// Without drawing, so that for the app no time goes by, however long the thread takes.
-    fn wait_with_the_clock_stopped(&mut self) {
-        let start = Instant::now();
-        while self.h.app.about.opening.is_some() {
-            assert!(start.elapsed() < Duration::from_secs(20), "no answer");
-            std::thread::sleep(Duration::from_millis(2));
-            self.h.app.about.attend();
-        }
-    }
-
     fn choose(&mut self, action: &str) {
         self.h.key(Modifiers::COMMAND, Key::K);
         self.h.type_text(action);
@@ -121,9 +111,9 @@ fn a_double_click_opens_the_page_once() {
     desk.h.app.open_about();
     let place = desk.h.place(SUPPORT);
     desk.h.click_at(place);
-    desk.wait_with_the_clock_stopped();
+    desk.wait_for_the_browser();
     desk.h.click_at(place);
-    desk.wait_with_the_clock_stopped();
+    desk.wait_for_the_browser();
     assert_eq!(desk.opened().len(), 1);
 }
 
