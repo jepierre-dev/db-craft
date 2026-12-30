@@ -15,7 +15,12 @@ pub fn keys_on(os: OperatingSystem, text: &str) -> String {
     if !matches!(os, OperatingSystem::Mac | OperatingSystem::IOS) {
         return text.to_string();
     }
-    let with_cmd = |text: &str| text.replace("Ctrl", "Cmd").replace("Alt", "Opción");
+    // There is no Insert on their keyboards.
+    let with_cmd = |text: &str| {
+        text.replace("Ctrl", "Cmd")
+            .replace("Alt", "Opción")
+            .replace("Insert", "Cmd+N")
+    };
     WITH_CTRL.iter().fold(with_cmd(text), |text, keys| {
         text.replace(&with_cmd(keys), keys)
     })
@@ -28,7 +33,7 @@ mod tests {
     #[test]
     fn each_system_has_its_own_keys() {
         let text =
-            "Ctrl+Mayús+S, Ctrl+Alt+L, F5, Ctrl+Espacio, Ctrl+Tab, Ctrl+Mayús+Tab o Ctrl + rueda";
+            "Insert, Ctrl+Mayús+S, Ctrl+Alt+L, F5, Ctrl+Espacio, Ctrl+Tab, Ctrl+Mayús+Tab o Ctrl + rueda";
         for os in [
             OperatingSystem::Windows,
             OperatingSystem::Nix,
@@ -38,7 +43,7 @@ mod tests {
         }
         assert_eq!(
             keys_on(OperatingSystem::Mac, text),
-            "Cmd+Mayús+S, Cmd+Opción+L, F5, Ctrl+Espacio, Ctrl+Tab, Ctrl+Mayús+Tab o Cmd + rueda"
+            "Cmd+N, Cmd+Mayús+S, Cmd+Opción+L, F5, Ctrl+Espacio, Ctrl+Tab, Ctrl+Mayús+Tab o Cmd + rueda"
         );
     }
 }
