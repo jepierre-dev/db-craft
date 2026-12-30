@@ -40,6 +40,8 @@ make_package() {
   cp "$built/dbcraft-mcp$exe" "$packages/$stage/"
   cp README.md LICENSE-MIT LICENSE-APACHE CHANGELOG.md "$packages/$stage/"
   cp crates/dbcraft-ui/assets/fonts/*-OFL.txt "$packages/$stage/licenses/"
+  (cd "$source" && cargo run --locked -p dbcraft-notices -- "$target" \
+    "$(native "$packages/$stage/licenses/THIRD-PARTY.txt")")
   if [[ -n $exe ]]; then
     if command -v pwsh > /dev/null; then
       STAGE=$(cygpath -w "$packages/$stage") pwsh -NoProfile -Command \

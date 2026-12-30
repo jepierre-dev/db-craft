@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - "Agentes de IA" shows the connections in the same groups as the explorer. Each group says how many of them agents can use and up to which level, also when it is folded. Each connection shows its environment, whether it is read-only and its server. The filter also looks for the group, the server and the environment, without needing accents.
 - The group of a connection is also shown in the activity of the agents, in the questions that give a permission and when a change is approved, to tell apart two connections with the same name. Agents receive it too, in `list_connections`.
 - The questions that give agents a permission say the server, the database, the user and the environment of the connection, with any invisible or misleading character marked, as when a change is approved.
+- Each package has `licenses/THIRD-PARTY.txt`, with the licenses and notices of what others made and is inside the programs: libraries, fonts, SQLite, the standard library of Rust and, on Windows, the C runtime of Microsoft. An update from the app does not replace that file yet: the one of each version is in its package.
 
 ### Changed
 - The explorer folds a group with a click anywhere on its title, not only on the arrow.

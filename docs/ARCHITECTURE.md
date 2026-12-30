@@ -16,6 +16,7 @@
 - **`dbcraft-postgres`**: wrapper sobre `tokio-postgres` con `CancelToken`, tipado exacto por `Type`/OID, `prepare()` para obtener columnas incluso con 0 filas, e introspección vía `pg_catalog`.
 - **`dbcraft-ssh`**: túneles SSH con `russh`, que dan al driver un flujo en vez de abrir un puerto local. Ver [SSH.md](./SSH.md).
 - **`dbcraft-update`**: pregunta a GitHub por versiones nuevas, comprueba su firma y sustituye los programas instalados. Ver [design/SELF_UPDATE.md](./design/SELF_UPDATE.md).
+- **`dbcraft-notices`**: herramienta para empaquetar, que no va dentro de los programas. Escribe `licenses/THIRD-PARTY.txt` con las licencias de lo que hicieron otros y llevan dentro: los crates de `Cargo.lock`, las fuentes, SQLite, la biblioteca estándar de Rust y, en Windows, el runtime de C. Si una dependencia no trae el texto de la suya, falla, y también su test: hay que buscarlo en su repositorio y añadirlo en `src/gaps.rs`.
 - **`dbcraft-ui`**: interfaz nativa con `eframe`/`egui`, runtime `tokio` en segundo plano comunicado por canales `mpsc` (`UiCommand` -> worker, `AppEvent` + `ctx.request_repaint()` -> UI) y una grilla propia que solo da formato y pinta las celdas visibles.
 
 ## Llavero del sistema

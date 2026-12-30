@@ -23,8 +23,8 @@ warning soon**; only the Store does.
 
 | Condition | Today | What is missing |
 |---|---|---|
-| Free licence, without commercial dual licensing, in all components | Almost: see [Licences](#licences) | Ask about two components |
-| No proprietary code, no malware, not a hacking tool | Yes | – |
+| Free licence, without commercial dual licensing, in all components | Almost: see [Licences](#licences) | Ask about two components and the C runtime |
+| No proprietary code, no malware, not a hacking tool | Yes, except the C runtime of Microsoft: see [Licences](#licences) | Ask |
 | Maintained, and already released in the form to be signed | Yes: 7 releases, 0.1.0 to 0.4.0 | – |
 | What it does is described where it is downloaded | Yes, in the README | A line and a link in the notes of each release |
 | **A verifiable reputation**, which they do not define | **Weak**: public since 2026-12-23, 1 star, one contributor, few downloads | Time, users, and somebody else writing about it |
@@ -51,9 +51,21 @@ ISC, Zlib, BSL-1.0, 0BSD or Unicode-3.0; `option-ext` is MPL-2.0, and SQLite is 
   It could be taken out by choosing our own fallback fonts.
 - **`webpki-roots`**: Mozilla's list of authorities, with a licence for data (CDLA-Permissive-2.0), not OSI either.
 
-Inter and JetBrains Mono have the SIL Open Font License 1.1, which the OSI approves, and their texts go in the
-package. **The texts of the fonts of egui, and the notices of the other crates, do not**, and most of those
-licences ask for them. That is worth fixing with or without a signature.
+Inter and JetBrains Mono have the SIL Open Font License 1.1, which the OSI approves. The licences
+of the crates, the fonts, SQLite and the standard library of Rust go in the package, in
+`licenses/THIRD-PARTY.txt`, which `dbcraft-notices` makes.
+
+**The C runtime of Microsoft is not free software**, and it is inside both Windows programs, so that they
+work in a clean Windows. What its terms say, read on 2026-12-30:
+
+- The [list of the Windows SDK](https://learn.microsoft.com/en-us/legal/windows-sdk/redist) allows its static
+  libraries, with the Universal C Runtime among them, "when built as part of your program".
+- The [list of Visual Studio 2022](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution)
+  names the DLLs of the C++ runtime. We did not find its static libraries there, although Microsoft
+  [documents linking them](https://learn.microsoft.com/en-us/cpp/windows/deployment-in-visual-cpp).
+- The [licence](https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/) asks that whoever receives
+  the program agrees to terms that protect that code. `THIRD-PARTY.txt` says that it is of Microsoft and that our
+  licence does not cover it. **Whether that is enough is not settled**, nor whether SignPath takes it as a part of the system.
 
 ### Privacy
 
@@ -229,7 +241,7 @@ opening it in a browser. These are the answers to what the conditions ask:
 | Privacy | The text above, with a link |
 | Name and email of the applicant | **The user writes them, only in the form** |
 
-Questions to send with it: one person in every role, runs of a tag, Ubuntu Light and `webpki-roots`.
+Questions to send with it: one person in every role, runs of a tag, Ubuntu Light, `webpki-roots` and the C runtime of Microsoft.
 
 ## What the user has to decide
 
