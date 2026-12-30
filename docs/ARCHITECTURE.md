@@ -52,7 +52,11 @@ Cada conexión tiene un solo `SchemaCache`, que vive en `Sessions` y desaparece 
 
 ## Nombres de las teclas
 
-Todo texto de la interfaz que nombre un atajo pasa por `theme::keys`, que recibe las teclas como en Windows (`Ctrl+Mayús+S`) y las da como en el sistema en uso: en un Mac, `Cmd` y `Opción`, salvo `Ctrl+Espacio`, `Ctrl+Tab` y `Ctrl+Mayús+Tab`: con Cmd los reserva macOS para Spotlight y para cambiar de aplicación. `app/keys_tests.rs` recorre páginas, menús y ayudas en los dos sistemas. En estos documentos los atajos se escriben como en Windows.
+Todo texto de la interfaz que nombre un atajo pasa por `theme::keys`, que recibe las teclas como en Windows (`Ctrl+Mayús+S`) y las da como en el sistema en uso: en un Mac, `Cmd` y `Opción`, salvo `Ctrl+Espacio`, `Ctrl+Tab` y `Ctrl+Mayús+Tab`: con Cmd los reserva macOS para Spotlight y para cambiar de aplicación. `Insert`, que sus teclados no tienen, es `Cmd+N` en el diagrama. `app/keys_tests.rs` recorre páginas, menús y ayudas en los dos sistemas. En estos documentos los atajos se escriben como en Windows.
+
+## Salir en un Mac
+
+Cmd+Q, el menú, el Dock y el cierre de sesión no pasan por el cierre de la ventana: macOS pregunta a la aplicación si puede terminar. `runtime/mac_quit.rs` responde con lo que dice `app/quit.rs`: si no hay nada que perder, termina; si lo hay, cancela y la ventana hace la misma pregunta que al cerrarla. Si la ventana lleva 10 s sin atender esa petición, la siguiente termina el programa. Un cierre de sesión cancelado así se repite tras contestar.
 
 ## Sugerencias de SQL
 
