@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `dbcraft --version` and `dbcraft-mcp --version`. On Windows, `dbcraft` has no terminal of its own and only answers to another program or a file, as in `dbcraft --version | more`.
 - "Acerca de DB Craft", in `Ctrl+K` and by clicking the name of the app in the title bar: version, licenses, and links to the repository and to report a problem. It also has an optional link to support the project. It unlocks nothing, the app never reminds you of it, and it only opens your browser when you press it.
 
+### Security
+- On Linux, another program of the same session could cut the app off from the accessibility service with one message, so a screen reader stopped reading it until the app was opened again, or, with a screen reader on, make it take up several GB of memory and even close (RUSTSEC-2026-0740 and 0741). It gave no access to your data. All earlier versions are affected.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

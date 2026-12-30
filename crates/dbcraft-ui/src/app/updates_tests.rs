@@ -365,9 +365,11 @@ fn a_bad_signature_is_told_and_nothing_changes() {
 #[test]
 fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
     let mut desk = Desk::new();
+    // The programs of the tests are scripts outside Windows, so the package may be tiny.
+    let package = desk.world.good_package("0.5.0");
     desk.world.publish_package(Answer {
-        stop_at: Some(1_000),
-        ..Answer::ok(desk.world.good_package("0.5.0"))
+        stop_at: Some(package.len() / 2),
+        ..Answer::ok(package)
     });
     desk.look();
     desk.wait_until(UpdateStep::Offer);
