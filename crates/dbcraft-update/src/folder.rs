@@ -422,6 +422,23 @@ mod tests {
         }
     }
 
+    /// The programs of the last attempt may still be starting, and then they cannot be touched.
+    #[test]
+    fn each_attempt_has_a_folder_of_its_own() {
+        let world = World::new();
+        let folder = world.with_new();
+        let first = folder.path.join("new-1");
+        let second = folder.new_programs().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read_dir(&second).unwrap().count(), 0);
+        for name in &world.names {
+            assert_eq!(fs::read_to_string(first.join(name)).unwrap(), "new");
+        }
+        drop(folder);
+        world.tidy();
+        assert!(world.is_clean());
+    }
+
     #[test]
     fn replaces_everything_and_keeps_the_previous_one_until_the_next_start() {
         let world = World::new();

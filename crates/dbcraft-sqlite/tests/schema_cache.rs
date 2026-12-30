@@ -70,9 +70,10 @@ async fn it_is_read_again_only_if_somebody_changed_it() {
         panic!("it was the same");
     };
     assert!(Arc::ptr_eq(&same.model, &first.model));
-    // Both get older while this runs, but the one confirmed later is always younger.
+    // Both get older while this runs, but the one confirmed later is younger by the pause above.
     let confirmed = cache.get().unwrap().age();
-    assert!(confirmed < first.age(), "confirmed again");
+    let pause = Duration::from_millis(20);
+    assert!(confirmed + pause <= first.age(), "confirmed again");
 
     for sql in [
         "CREATE INDEX i ON t (a)",
