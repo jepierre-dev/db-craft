@@ -159,7 +159,9 @@ if ! kill -0 "$pid" 2>/dev/null; then
   code=0; wait "$pid" || code=$?
   pid=
   echo "--- output of the app"; cat "$log"; echo "---"
-  if [[ "${REQUIRE_WINDOW:-true}" == false ]] && grep -Eqi 'opengl|glutin|glow' "$log"; then
+  # Once it has started, it had graphics, whatever it says.
+  if [[ "${REQUIRE_WINDOW:-true}" == false && $started != true ]] &&
+    grep -Eqi 'opengl|glutin|glow' "$log"; then
     untested "the window. The executable runs, but this machine has no usable OpenGL (exit code $code)"
     exit 0
   fi
