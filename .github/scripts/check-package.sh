@@ -88,6 +88,9 @@ if [[ $os == windows ]]; then
     dlls=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-dlls.ps1")" \
       -Exe "$(cygpath -w "$app/$file")" 2>&1) || fail "$file: $dlls"
     report "$file needs $dlls"
+    metadata=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-metadata.ps1")" \
+      -Exe "$(cygpath -w "$app/$file")" -Version "$version" 2>&1) || fail "$file: $metadata"
+    report "$file says it is $metadata"
   done
 fi
 
