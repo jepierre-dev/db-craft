@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use dbcraft_core::{WriteError, WriteFingerprint};
+use dbcraft_core::{Destination, WriteError, WriteFingerprint, WriteTarget};
 use uuid::Uuid;
 
 use crate::state::write_review::{WriteEnd, WriteProposal};
@@ -12,6 +12,23 @@ use crate::state::write_review::{WriteEnd, WriteProposal};
 /// How long an approval is remembered to say it.
 const REMEMBERED: Duration = Duration::from_secs(60 * 60);
 const MAX_REMEMBERED: usize = 50;
+
+/// What makes two proposals the same change: the SQL, and where it goes. The name of the connection
+/// does not count, nor does the maximum of rows. Without `Debug`: the SQL must not reach a log.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Change {
+    destination: Destination,
+    fingerprint: WriteFingerprint,
+}
+
+impl Change {
+    pub fn new(target: &WriteTarget, fingerprint: WriteFingerprint) -> Self {
+        Self {
+            destination: target.destination(),
+            fingerprint,
+        }
+    }
+}
 
 /// How an approved change ended, as far as repeating it matters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,8 +41,7 @@ enum Ended {
 
 struct Approval {
     id: Uuid,
-    connection: Uuid,
-    fingerprint: WriteFingerprint,
+    change: Change,
     at: Instant,
     ended: Ended,
 }
@@ -41,8 +57,7 @@ impl Approvals {
         }
         self.0.push_back(Approval {
             id: proposal.id(),
-            connection: proposal.target().connection_id,
-            fingerprint: proposal.fingerprint().clone(),
+            change: proposal.change().clone(),
             at: Instant::now(),
             ended: Ended::NotYet,
         });
@@ -60,9 +75,7 @@ impl Approvals {
 
     fn last(&self, proposal: &WriteProposal) -> Option<Approved> {
         let same = |approval: &&Approval| {
-            approval.connection == proposal.target().connection_id
-                && approval.at.elapsed() < REMEMBERED
-                && approval.fingerprint == *proposal.fingerprint()
+            approval.at.elapsed() < REMEMBERED && approval.change == *proposal.change()
         };
         // One that was saved matters more than a later one that changed nothing.
         let all = || self.0.iter().rev().filter(same);
@@ -87,10 +100,6 @@ pub struct Repeats {
     approved: Option<Approved>,
 }
 
-pub fn is_same_change(a: &WriteProposal, b: &WriteProposal) -> bool {
-    a.target().connection_id == b.target().connection_id && a.fingerprint() == b.fingerprint()
-}
-
 impl Repeats {
     pub fn of<'a>(
         proposal: &WriteProposal,
@@ -98,7 +107,7 @@ impl Repeats {
         approvals: &Approvals,
     ) -> Self {
         Self {
-            waiting: waiting.filter(|p| is_same_change(p, proposal)).count(),
+            waiting: waiting.filter(|p| p.change() == proposal.change()).count(),
             approved: approvals.last(proposal),
         }
     }

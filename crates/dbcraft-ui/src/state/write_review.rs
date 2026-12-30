@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use dbcraft_core::{
     leading_keywords, review_write, EngineKind, Foresight, ReviewedStatement, WriteError,
-    WriteFingerprint, WriteReport, WriteReview, WriteTarget,
+    WriteReport, WriteReview, WriteTarget,
 };
 use dbcraft_storage::{ProposalContent, PROPOSAL_LIFETIME};
 use uuid::Uuid;
 
 use crate::state::write_reading::{CodeRows, Page, Reading};
-use crate::state::write_repeats::{is_same_change, Approvals, Repeats};
+use crate::state::write_repeats::{Approvals, Change, Repeats};
 use crate::state::write_shown::ShownProposal;
 
 pub const EXPIRED: &str =
@@ -31,6 +31,7 @@ pub struct WriteProposal {
     /// Of the connection, so that the user knows which one it is. It decides nothing.
     group: Option<String>,
     review: WriteReview,
+    change: Change,
     /// What its statements would change in tables they do not name. Empty until it is looked at.
     foresight: Foresight,
     max_rows: Option<u64>,
@@ -56,6 +57,7 @@ impl WriteProposal {
         Ok(Self {
             id,
             sql: content.sql.into(),
+            change: Change::new(&target, review.fingerprint.clone()),
             target,
             group: None,
             review,
@@ -112,8 +114,8 @@ impl WriteProposal {
     }
 
     /// To recognise it if it is proposed again.
-    pub fn fingerprint(&self) -> &WriteFingerprint {
-        &self.review.fingerprint
+    pub fn change(&self) -> &Change {
+        &self.change
     }
 
     pub fn changes_rows(&self) -> bool {
@@ -407,8 +409,7 @@ impl AgentWrites {
             withdraw_permission,
         });
         // The answer is for the change, however many times it was proposed.
-        self.waiting
-            .retain(|other| !is_same_change(other, proposal));
+        self.waiting.retain(|other| other.change != proposal.change);
         self.dialog = None;
     }
 
@@ -512,6 +513,55 @@ mod tests {
         });
         let ids = ids.collect();
         (writes, ids)
+    }
+
+    /// The connection was changed between the two, and maybe only its name.
+    #[test]
+    fn a_copy_that_goes_to_another_place_has_its_own_answer() {
+        let elsewhere = |change: fn(&mut WriteTarget)| {
+            let mut target = samples::target();
+            target.connection_id = Uuid::nil();
+            change(&mut target);
+            let content = ProposalContent {
+                connection_id: target.connection_id,
+                sql: "DELETE FROM a".to_string(),
+                max_rows: Some(1),
+                client: None,
+                reason: None,
+            };
+            let expires_at = Utc::now() + PROPOSAL_LIFETIME;
+            WriteProposal::new(Uuid::new_v4(), content, target, expires_at).unwrap()
+        };
+        let other = |target: &mut WriteTarget| target.database = "otra".to_string();
+        let renamed = |target: &mut WriteTarget| target.name = "otro nombre".to_string();
+        let mut writes = AgentWrites::default();
+        writes.receive(elsewhere(|_| {}));
+        writes.receive(elsewhere(other));
+        writes.receive(elsewhere(renamed));
+        let left = writes.waiting[1].id;
+        writes.review();
+        let notes = |writes: &AgentWrites| writes.dialog.as_ref().unwrap().repeats.notes();
+        assert!(notes(&writes)[0].contains("dos veces"), "only the renamed");
+        writes.reject(false);
+        assert_eq!(writes.take_decisions().len(), 1);
+        assert_eq!(writes.waiting(), 1);
+        writes.review();
+        assert!(matches!(stage(&writes), Stage::Asking(p) if p.id == left));
+
+        // Neither does an approval count for the other place.
+        read(&mut writes);
+        writes.approve();
+        let decisions = writes.take_decisions();
+        assert!(matches!(&decisions[..], [WriteDecision::Approve(p)] if p.id == left));
+        writes.finish(left, WriteEnd::NotRun(String::new()));
+        writes.close();
+        writes.receive(elsewhere(|_| {}));
+        writes.review();
+        assert!(notes(&writes).is_empty());
+        writes.reject(false);
+        writes.receive(elsewhere(other));
+        writes.review();
+        assert!(notes(&writes)[0].contains("Ya aprobaste"));
     }
 
     fn read(writes: &mut AgentWrites) {

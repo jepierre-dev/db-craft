@@ -156,6 +156,30 @@ impl Scene {
         });
     }
 
+    /// Saves a connection that leads to another place, which takes the permission away, and gives it.
+    fn save_and_let_write(&self, config: &ConnectionConfig) {
+        self.store.save_connection(config).unwrap();
+        let level = self.store.agent_grant(config.id).unwrap().level;
+        assert_ne!(level, AgentAccess::Write, "it was for the other place");
+        let write = AgentAccess::Write;
+        self.store.set_agent_access(config.id, write).unwrap();
+    }
+
+    /// Which proposal reached the user, or `None` if it was refused without asking.
+    fn received_or_refused(&self, sent: &mut SentProposal) -> Option<Uuid> {
+        until("a question or a refusal", || {
+            let event = self.desk.as_ref().unwrap().events.try_recv();
+            if let Ok(DeskEvent::Received(proposal)) = event {
+                return Some(Some(proposal.id()));
+            }
+            match sent.check(&self.store).unwrap() {
+                ProposalStatus::Answered(ProposalAnswer::NotAllowed { .. }) => Some(None),
+                ProposalStatus::Answered(answer) => panic!("{answer:?}"),
+                _ => None,
+            }
+        })
+    }
+
     fn answer(&self, sent: &mut SentProposal) -> ProposalAnswer {
         until("an answer", || match sent.check(&self.store).unwrap() {
             ProposalStatus::Answered(answer) => Some(answer),
@@ -462,6 +486,82 @@ fn a_no_is_remembered() {
         let grant = scene.store.agent_grant(scene.config.id).unwrap();
         (grant.level == AgentAccess::Read).then_some(())
     });
+    assert_eq!(scene.values(), [1, 2, 3]);
+}
+
+/// The user said no to a change in one database. Then the same connection leads to another one, and
+/// they let agents write there.
+#[test]
+fn a_no_is_only_for_the_database_it_was_said_about() {
+    let scene = Scene::new();
+    let sql = "DELETE FROM t";
+    let mut sent = scene.propose(sql, 9);
+    scene.reject(scene.received().id(), false);
+    assert_eq!(scene.answer(&mut sent), ProposalAnswer::Rejected);
+
+    let mut moved = scene.config.clone();
+    let other = scene.folder.0.join("copia.db");
+    std::fs::copy(&moved.database, &other).unwrap();
+    moved.database = other.to_str().unwrap().to_string();
+    scene.save_and_let_write(&moved);
+    let mut sent = scene.propose(sql, 9);
+    let id = scene.received_or_refused(&mut sent).expect("a question");
+    // Without an answer: a second «no» would be for the other database.
+    sent.withdraw(&scene.store).unwrap();
+    scene.withdrawn(id);
+
+    // Back to the first one, the «no» is still there.
+    scene.save_and_let_write(&scene.config);
+    let mut sent = scene.propose(sql, 9);
+    assert_eq!(scene.received_or_refused(&mut sent), None);
+}
+
+#[test]
+fn a_no_is_remembered_after_renaming_the_connection() {
+    let scene = Scene::new();
+    let mut sent = scene.propose("DELETE FROM t", 9);
+    scene.reject(scene.received().id(), false);
+    assert_eq!(scene.answer(&mut sent), ProposalAnswer::Rejected);
+    let mut renamed = scene.config.clone();
+    renamed.name = "otro nombre".to_string();
+    scene.store.save_connection(&renamed).unwrap();
+    let mut sent = scene.propose("DELETE FROM t", 9);
+    assert_eq!(scene.received_or_refused(&mut sent), None);
+}
+
+/// Two connections with the same tables, as test and production often are.
+#[test]
+fn an_answer_is_only_for_its_own_connection() {
+    let scene = Scene::new();
+    let mut other = scene.config.clone();
+    other.id = Uuid::new_v4();
+    other.database = scene.folder.0.join("copia.db").to_str().unwrap().into();
+    std::fs::copy(&scene.config.database, &other.database).unwrap();
+    scene.save_and_let_write(&other);
+    let sql = "DELETE FROM t WHERE a = 1";
+    let propose_there = || {
+        let content = ProposalContent {
+            connection_id: other.id,
+            sql: sql.to_string(),
+            max_rows: Some(1),
+            client: None,
+            reason: None,
+        };
+        let deliver = || scene.store.deliver_proposal(scene.server, &content);
+        until("a window", || deliver().unwrap())
+    };
+    let mut here = scene.propose(sql, 1);
+    let shown_here = scene.received();
+    let mut there = propose_there();
+    let shown_there = scene.received();
+    scene.reject(shown_here.id(), false);
+    assert_eq!(scene.answer(&mut here), ProposalAnswer::Rejected);
+    // It is still waiting, and approving it changes nothing in the first one.
+    let id = shown_there.id();
+    scene.approve(shown_there);
+    assert!(matches!(scene.ended(id), WriteEnd::Ran(Ok(_))));
+    let done = scene.answer(&mut there);
+    assert!(matches!(done, ProposalAnswer::Done { .. }));
     assert_eq!(scene.values(), [1, 2, 3]);
 }
 

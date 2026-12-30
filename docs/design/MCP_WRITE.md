@@ -387,8 +387,12 @@ without frames may have been spent behind another window.
 - It proves that the lines were in front of the user, not that somebody read them.
 
 **The same change twice.** An agent that got no answer, or that insists, can get a change approved twice
-that was only meant to happen once. The same change is the same connection and the same
-`WriteFingerprint`: the SQL without counting blanks, comments, empty statements and the case of what is
+that was only meant to happen once. The same change is the same `Destination` and the same
+`WriteFingerprint`. The destination is the whole `WriteTarget` except the name of the connection, so an
+answer is only for the place that the dialog showed: a connection that now leads to another database is
+asked again, and one that comes back, or was only renamed, is remembered. It is kept as a number, made with
+a key that ends with the program, so that no address, user or password hidden in a URL stays in memory for
+it. The fingerprint is the SQL without counting blanks, comments, empty statements and the case of what is
 not quoted. `max_rows` and the reason do not count. The dialog says whether another one is waiting, and
 whether one was approved in the last 60 minutes (the last 50) and how it ended. Approving one leaves the
 others; rejecting one rejects all of them, as one rejection. All of it is in the memory of the approver
@@ -494,8 +498,8 @@ name, and the names of tables in warnings and errors are drawn like this. «Copi
 | Reason | 300 characters |
 | Waiting | 3 per server process, counting the one that is running, and 5 in total |
 | Expiry | 10 minutes from its creation, also while the dialog is open |
-| The same SQL after a rejection | Refused until the application closes, on that connection, ignoring spaces and comments |
-| 3 rejections in a row on a connection | Refused for 10 minutes |
+| The same SQL after a rejection | Refused until the application closes, on that destination, ignoring spaces and comments |
+| 3 rejections in a row on a connection, wherever it leads | Refused for 10 minutes |
 
 A rejected change with a small variation (`"t"` for `t`, `main.t`, one more parenthesis) is another change,
 and is asked again. Telling whether two texts do the same needs the engine, and a guess would refuse
