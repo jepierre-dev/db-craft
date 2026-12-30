@@ -246,18 +246,81 @@ Measured on Windows (GNU, release profile): `dbcraft.exe` goes from 21,098,496 t
 
 Without a key in `RELEASE_KEYS`, a tag publishes as always. With one, `release.yml` finds it and
 leaves the release as a **draft**, which neither people nor the app can see. A rehearsal says in its
-first job which of the two it would do. Then, on the computer that has the key:
+first job which of the two it would do. Then, on the computer that has the key. These steps are for Windows with the key in Ubuntu (WSL), in
+`~/dbcraft-claves/principal.pem`. The key never leaves that folder: only the checksums and their
+signature, which are public, go from one side to the other.
 
-1. Wait for the workflow of the tag to end, and download the checksums of the draft:
-   `gh release download v0.5.0 --pattern SHA256SUMS.txt`
-2. Sign them. It checks the version and the three packages, asks for the passphrase, signs and
-   verifies: `.github/scripts/sign-release.sh 0.5.0 SHA256SUMS.txt dbcraft-release.pem`
-3. Better, compare those sums with a build of your own before signing. The builds are not
-   reproducible yet, so today this means trusting the workflow.
+1. Wait for the workflow of the tag to end. In PowerShell, in the folder of the repository, download the
+   checksums of the draft to a new folder:
+
+   ```powershell
+   gh release download v0.5.0 --pattern SHA256SUMS.txt --dir "$HOME\dbcraft-firma\0.5.0"
+   ```
+
+2. In Ubuntu, go to the same repository, which is under `/mnt/c`, and sign. Write your Windows user
+   where it says `USER`:
+
+   ```bash
+   cd /mnt/c/Users/USER/path/to/db-craft
+   .github/scripts/sign-release.sh 0.5.0 /mnt/c/Users/USER/dbcraft-firma/0.5.0/SHA256SUMS.txt ~/dbcraft-claves/principal.pem
+   ```
+
+   It checks the version and the three packages, asks for the passphrase **twice**, signs and verifies.
+   `Signed with the key …` has to show the first line of `RELEASE_KEYS`.
+3. In PowerShell, check it with the code of the app, from a copy of the sources of that version:
+
+   ```powershell
+   $env:DBCRAFT_SIGNED_SUMS = "$HOME\dbcraft-firma\0.5.0\SHA256SUMS.txt"
+   cargo test --locked -p dbcraft-update signed_by_the_maintainer -- --ignored --nocapture
+   ```
+
+   It has to say `DB Craft 0.5.0: accepted, signed with key 1` and `1 passed`. If not, do not publish.
 4. Add the signature and publish:
-   `gh release upload v0.5.0 SHA256SUMS.txt.sig` and `gh release edit v0.5.0 --draft=false`
+
+   ```powershell
+   gh release upload v0.5.0 "$HOME\dbcraft-firma\0.5.0\SHA256SUMS.txt.sig"
+   gh release edit v0.5.0 --draft=false
+   ```
+
+Signing says that these sums are the good ones. The builds are not reproducible yet, so today that
+means trusting the workflow that made them.
 
 Only versions with a hyphen, like `0.5.0-rc.1`, get the «Pre-release» mark. The app never offers them.
+
+### Rehearsing a signature
+
+Once with each key, before the first real release. The sample says version 0.0.0, which no app would
+ever install, so its signature is of no use to anybody. Nothing is published.
+
+1. In Ubuntu, write the sample and sign it. Change `USER` as before:
+
+   ```bash
+   cd /mnt/c/Users/USER/path/to/db-craft
+   sample=/mnt/c/Users/USER/dbcraft-firma/ensayo
+   mkdir -p "$sample"
+   {
+     echo "# DB Craft 0.0.0"
+     for package in linux-x86_64.tar.gz macos-aarch64.tar.gz windows-x86_64.zip; do
+       echo "$(echo "$package" | sha256sum | cut -d' ' -f1)  dbcraft-v0.0.0-$package"
+     done
+   } > "$sample/SHA256SUMS.txt"
+   .github/scripts/sign-release.sh 0.0.0 "$sample/SHA256SUMS.txt" ~/dbcraft-claves/principal.pem
+   ```
+
+2. In PowerShell, in a copy of the sources that has the public lines in `RELEASE_KEYS` (until they are
+   joined, the branch `feat/release-keys`):
+
+   ```powershell
+   $env:DBCRAFT_SIGNED_SUMS = "$HOME\dbcraft-firma\ensayo\SHA256SUMS.txt"
+   cargo test --locked -p dbcraft-update signed_by_the_maintainer -- --ignored --nocapture
+   ```
+
+   It has to say `DB Craft 0.0.0: accepted, signed with key 1`.
+3. Repeat the last line of step 1 with the file of the spare key, and then step 2. Now it has to say
+   `signed with key 2`.
+4. Delete the folder `dbcraft-firma\ensayo`.
+
+If it says `BadSignature`, the public line of the app is not the one of that `.pem`.
 
 ### Creating the keys
 
@@ -280,47 +343,52 @@ for the repository, nor for GitHub, nor for whoever helps with the code, person 
 **The keys are the switch.** The version that carries them installs updates in the three systems, so
 they go in last, when the rest of this list is done:
 
-1. **Try a real update on Linux and on macOS.** Until now it has only been done by hand on Windows. The
-   tests of CI do run on the three systems, with everything else for real: the replacement, a server
-   that goes on running, going back. But their programs are tiny stand-ins, not DB Craft.
-2. **Create the two keys** and hand over their public lines, as above.
-3. **Sign something with each key and check it**, before any release depends on them. The script does
-   it, with any `SHA256SUMS.txt` of a rehearsal of that version.
+1. **Run the trial of an update in the three systems**: «How it is tried», below.
+2. **Create the two keys** and hand over their public lines, as above. Done on 2026-12-30. They wait in
+   the branch `feat/release-keys`, which is joined when the trial has passed in the three systems.
+3. **Rehearse a signature with each key**, before any release depends on them: «Rehearsing a signature».
 4. **Publish that version as a signed draft.** Nobody updates to it by themselves: earlier versions do
    not know how. The first real update is the one to the next version, and if it failed, the way out is
    the download page, as today.
 
-### How to try it in CI without publishing
+### How it is tried
 
-None of this is written yet. It would be one more job of `release.yml`, after `checksums`, in the
-three systems, so a rehearsal (**Run workflow**) also runs it. It has the read-only permission of the
-rest of the workflow: it can neither create a release nor a tag.
+`tests/flow.rs` runs with every other test, in the three systems, with stand-ins of a few bytes. The
+trial does it with the real programs: **Actions → Update trial → Run workflow**, or
+`.github/scripts/update-trial.sh` in any of the systems. It is only started by hand.
 
-1. **The real package, with a key of its own.** An ignored test in `crates/dbcraft-update/tests/flow.rs`
-   that receives the package of that run in a variable. What there is in `tests/common` does the rest: a
-   local HTTPS server that takes the place of GitHub, and a key made for the test, which is only known
-   to the `Source` of that test and never gets into a program. It starts from two stand-ins of an older
-   version, with the server running, installs the package and checks that the folder has exactly the
-   two programs of the package, that they can be executed and that they say their version.
-2. **The updated copy opens.** `check-package.sh` already knows how to start both programs and look for
-   the window. It would need to accept a folder, besides a package. On macOS it also tells whether the
-   system still accepts the signature of the programs after replacing them, because it kills the ones
-   that it does not accept.
-3. **From one real version to another.** The same, but starting from the package of the last published
-   release, which is only downloaded. It is what a user has, and it also tests that its `--version`
-   answers. It can start with 0.5.0, once it is out: earlier ones do not know that option.
+1. It builds and packages the current version as `release.yml` does, and again with the next number.
+   That changes in a copy of the sources, in `target/update-trial`.
+2. `crates/dbcraft-update/tests/trial.rs` copies the older one to a temporary folder, makes a key,
+   signs the newer one with it and serves it on this computer in the place of GitHub.
+3. It opens the older app, with data of its own. The app presses its own buttons, in its real window,
+   and writes down what happens: checks, downloads, verifies, replaces both programs and starts again.
 
-What CI cannot show, and somebody has to do once by hand on each system with a copy in a folder of
-their own:
+| Trial | What has to happen |
+|---|---|
+| All in order | The newer app opens, both programs say the new version and the folder is left clean |
+| An agent is using `dbcraft-mcp` | Its server goes on answering, and the next one that starts is the new one |
+| Signed with another key; a changed byte in the package; signed sums of an older version; a program for another system | It says why, and nothing changes |
+| An older version is published | It is not offered |
+| A folder without write permission | Only the download page is offered |
+| The app is killed halfway through the download | Nothing has changed, and the next attempt works |
+| It is killed between the two programs | The next start puts the previous one back |
+| The new version is installed but does not open | The previous app says so. **Going back is not automatic here**: the trial moves the two files of `old-1`, as a user would have to |
+
+**No published program can do this.** The address and the key come from a folder that is given to the
+program, so whoever could choose it would choose whom to trust. That code only exists with the build
+option `update-trial`, which is off. A test checks that `release.yml` builds without options, and
+`check-package.sh`, which every package goes through before being published, looks for the name of that
+folder inside both programs and rejects them. The trial starts by checking that it does reject its own.
+
+It has passed on Windows, on 2026-12-30. On Linux and macOS it has not run yet.
+
+What it does not show, and somebody has to do once by hand with a copy in a folder of their own:
 
 - On macOS, a package downloaded with the browser, which the system puts in quarantine, and a folder
   in `/Applications`. Both in a Mac with Apple silicon.
-- On Linux, a desktop with Wayland and another one with X11: «Reiniciar ahora», and that the new window
-  opens with the consoles as they were.
-
-For that trial there has to be a program that trusts a test key and asks a local server, built only
-for it. Better as a branch that is never merged than as an option of the real program, which would be
-a way around the signature.
+- On Linux, a real desktop, with Wayland and with X11: the trial uses a virtual screen.
+- That the consoles are as they were after «Reiniciar ahora».
 
 ## Decisions
 
@@ -334,10 +402,9 @@ Of the maintainer, on 2026-12-29:
 3. **Finished versions do not carry the «Pre-release» mark.** It is only for the ones with a hyphen, and
    so `/releases/latest` leads to a version. The README says how mature the project is.
 
-Still open:
-
-4. **Attestations** in `release.yml`. Recommended as an addition; it needs two more permissions in
-   that workflow.
+4. **Attestations are left for later.** They are still recommended as an addition for people who
+   download by hand. They need two more permissions in `release.yml`: `id-token: write` and
+   `attestations: write`.
 
 ## Known limits
 

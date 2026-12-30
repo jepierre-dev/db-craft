@@ -169,6 +169,37 @@ mod tests {
         assert_eq!(sum.unwrap(), [0xab; 32]);
     }
 
+    /// Before publishing: see «Publishing a release» in `docs/design/SELF_UPDATE.md`.
+    #[test]
+    #[ignore = "needs DBCRAFT_SIGNED_SUMS, a SHA256SUMS.txt with its .sig next to it"]
+    fn signed_by_the_maintainer() {
+        let path = std::env::var("DBCRAFT_SIGNED_SUMS").expect("DBCRAFT_SIGNED_SUMS");
+        let sums = std::fs::read(&path).expect("the checksums");
+        let signatures = std::fs::read(path + ".sig").expect("their signature");
+        assert!(
+            !RELEASE_KEYS.is_empty(),
+            "these sources have no release key"
+        );
+        let text = std::str::from_utf8(&sums).unwrap();
+        let version = text.lines().next().unwrap().strip_prefix("# DB Craft ");
+        let version = Version::parse(version.expect("the version")).unwrap();
+        for package in [
+            "windows-x86_64.zip",
+            "linux-x86_64.tar.gz",
+            "macos-aarch64.tar.gz",
+        ] {
+            let package = format!("dbcraft-v{version}-{package}");
+            let sum = signed_sum(&sums, &signatures, &release_keys(), &version, &package);
+            sum.unwrap_or_else(|error| panic!("{package}: {error:?}"));
+        }
+        for (index, key) in release_keys().iter().enumerate() {
+            if is_signed(&sums, &signatures, &[*key]) {
+                let number = index + 1;
+                println!("DB Craft {version}: accepted, signed with key {number}");
+            }
+        }
+    }
+
     #[test]
     fn a_key_can_be_replaced_while_both_sign() {
         let ((old, old_public), (new, new_public)) = (pair(1), pair(2));
