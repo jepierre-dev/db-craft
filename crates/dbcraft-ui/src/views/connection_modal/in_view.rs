@@ -3,6 +3,7 @@
 use egui::text_edit::TextEditState;
 use egui::{Context, Id, Rect, TextEdit, Ui};
 
+use super::lost_writing;
 use crate::views::question;
 
 /// Space left between the field and the edge of the form.
@@ -74,6 +75,11 @@ pub(super) fn return_keyboard(ctx: &Context, is_another_form: bool) {
         false => ctx.data(|d| d.get_temp(keyboard_id()).unwrap_or(0_u8)),
     };
     ctx.data_mut(|d| d.insert_temp(keyboard_id(), left.saturating_sub(1)));
+    if is_back {
+        let text = had.as_ref().filter(|(_, state)| state.is_some());
+        let lost = question::take_lost_writing(ctx) && !is_another_form;
+        lost_writing::note(ctx, text.filter(|_| lost).map(|(id, _)| *id));
+    }
     let Some((id, state)) = had.filter(|_| left > 0) else {
         return;
     };
@@ -86,4 +92,6 @@ pub(super) fn return_keyboard(ctx: &Context, is_another_form: bool) {
 
 pub(super) fn forget_keyboard(ctx: &Context) {
     ctx.data_mut(|d| d.insert_temp(keyboard_id(), Keyboard::None));
+    question::take_lost_writing(ctx);
+    lost_writing::note(ctx, None);
 }

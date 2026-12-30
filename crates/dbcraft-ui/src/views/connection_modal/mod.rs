@@ -1,6 +1,7 @@
 mod answer;
 mod fields;
 mod in_view;
+mod lost_writing;
 mod ssh_fields;
 
 use dbcraft_core::EngineKind;

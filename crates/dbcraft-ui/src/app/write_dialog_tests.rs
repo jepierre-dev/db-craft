@@ -165,10 +165,17 @@ fn what_was_on_its_way_when_it_opened_decides_nothing() {
     h.key(NONE, Key::Space);
     let approve = place(&mut h, APPROVE);
     click(&mut h, approve);
-    focus(&mut h, APPROVE);
+    for _ in 0..6 {
+        h.key(NONE, Key::Tab);
+        h.key(NONE, Key::Space);
+    }
+    // Nor does it when it has settled: the keyboard is still at rejecting.
+    h.pause(1.0);
     h.key(NONE, Key::Space);
-    assert_eq!(approvals(&mut h), 0);
-    assert!(matches!(stage(&h), Stage::Asking(_)));
+    assert!(matches!(
+        h.app.agent_writes.take_decisions()[..],
+        [WriteDecision::Reject { .. }]
+    ));
 }
 
 #[test]
@@ -178,13 +185,15 @@ fn a_held_space_neither_approves_nor_stops() {
     review(&mut h);
     // It has been read, and the question is not settled yet.
     h.pause(0.4);
-    focus(&mut h, APPROVE);
     for _ in 0..3 {
         h.press(NONE, Key::Space);
         h.pause(1.0);
     }
     assert_eq!(approvals(&mut h), 0);
+    assert!(matches!(stage(&h), Stage::Asking(_)), "nor rejects");
     h.release(Key::Space);
+    h.pause(1.0);
+    focus(&mut h, APPROVE);
     for _ in 0..3 {
         h.press(NONE, Key::Space);
         h.pause(1.0);

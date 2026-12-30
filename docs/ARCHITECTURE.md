@@ -58,6 +58,15 @@ Todo texto de la interfaz que nombre un atajo pasa por `theme::keys`, que recibe
 
 Cmd+Q, el menú, el Dock y el cierre de sesión no pasan por el cierre de la ventana: macOS pregunta a la aplicación si puede terminar. `runtime/mac_quit.rs` responde con lo que dice `app/quit.rs`: si no hay nada que perder, termina; si lo hay, cancela y la ventana hace la misma pregunta que al cerrarla. Si la ventana lleva 10 s sin atender esa petición, la siguiente termina el programa. Un cierre de sesión cancelado así se repite tras contestar.
 
+## Preguntas
+
+Todo lo que se acepta o se rechaza pasa por `views/question.rs`: servidores SSH, cambios y permisos de agentes, producción, borrar, salir, descartar y aplicar filas editadas.
+
+- Una pregunta se asienta tras 0,6 s sin teclas. Cualquier tecla, también una mantenida desde antes, reinicia la espera. Hasta entonces el teclado sigue en la respuesta que no hace nada.
+- Esas teclas se quitan en `raw_input_hook`, antes de que egui mueva el foco con ellas. Quitarlas al dibujar el diálogo llega tarde.
+- `Moment::accepts` solo admite un clic que empezó con la pregunta asentada, un espacio nuevo sobre el botón o un lector de pantalla. `accepts_with_enter` admite también Enter; no se usa para confiar en un servidor ni para aprobar un cambio.
+- Si se perdió algo que se escribía en el formulario de conexión, `connection_modal/lost_writing.rs` lo dice junto al campo y vacía las contraseñas.
+
 ## Sugerencias de SQL
 
 La lógica está en `state/completion.rs` y `state/schema_watch.rs`, las teclas en `views/completion_field.rs` y `views/completion_events.rs`, el dibujo en `views/completion_popup.rs` y el trabajo de fondo en `runtime/completion.rs`.

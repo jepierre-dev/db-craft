@@ -129,12 +129,11 @@ fn a_held_ctrl_enter_accepts_no_dialog() {
     h.write("DELETE FROM marcas");
     hold(&mut h, CTRL, Key::Enter);
     assert!(h.app.confirmation.is_some());
+    h.release(Key::Enter);
+    h.pause(1.0);
     // Not even with Ctrl up and the dangerous button chosen.
     h.key(Modifiers::SHIFT, Key::Tab);
     h.frame(Vec::new(), NONE);
-    hold(&mut h, NONE, Key::Enter);
-    assert!(h.app.confirmation.is_some());
-    h.release(Key::Enter);
     h.key(NONE, Key::Enter);
     assert!(h.app.confirmation.is_none());
     settle(&mut h);

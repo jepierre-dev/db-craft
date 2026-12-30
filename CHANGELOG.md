@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- A key on its way to something else can no longer accept an unknown SSH server. If you were writing when the question appeared, an arrow or Tab could move the keyboard from "Cancelar" to the button that trusts the server, and a space pressed more than half a second later accepted it and saved its fingerprint, without you having read the question. Versions 0.3.0 to 0.4.0 are affected. If you use SSH tunnels and do not remember accepting a server, compare its fingerprint with whoever manages it: "Olvidar la huella guardada" in the connection makes the app ask again. A server whose key had changed could not be accepted this way.
+- Now no question accepts anything until 0.6 seconds have gone by without any key, also one that is held, and a click has to begin after that. It is the same for SSH servers, changes and permissions of agents, production, deleting, quitting, discarding and applying edited rows. "Cancelar" has the keyboard until then, and Escape always closes the ones that you opened. Everything can still be accepted with the keyboard alone, and the button that trusts a server or approves a change can now be pressed from a screen reader too.
+- If a question appears while you write in the connection form, the form says next to the field that something was lost. A password with letters missing is emptied, because you could not see it. Until now, nothing said it.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

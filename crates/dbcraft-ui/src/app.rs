@@ -50,6 +50,8 @@ pub(crate) mod postgres_turn;
 mod protection;
 mod queries;
 #[cfg(test)]
+mod question_tests;
+#[cfg(test)]
 mod quit_tests;
 // Only a Mac says it apart from closing the window.
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
@@ -431,22 +433,23 @@ impl DbCraftApp {
 
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.confirmation.is_some()
-            || self.ssh_prompt.is_some()
+        self.question_open()
             || self.agents.detail.is_some()
-            || self.agent_writes.dialog.is_some()
-            || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
-            || self
-                .diagram
-                .as_ref()
-                .is_some_and(|d| d.refresh_prompt.is_some())
             || self.command_palette_open
-            || self
-                .tabs
-                .get(self.active_tab_idx)
-                .is_some_and(|t| t.show_diff_modal)
+    }
+
+    /// True while something waits to be accepted or refused.
+    fn question_open(&self) -> bool {
+        let diagram = self.diagram.as_ref();
+        let tab = self.tabs.get(self.active_tab_idx);
+        self.confirmation.is_some()
+            || self.ssh_prompt.is_some()
+            || self.agent_writes.dialog.is_some()
+            || self.discard_prompt.is_some()
+            || diagram.is_some_and(|d| d.refresh_prompt.is_some())
+            || tab.is_some_and(|t| t.show_diff_modal)
     }
 
     pub(crate) fn active_engine(&self) -> EngineKind {

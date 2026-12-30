@@ -199,12 +199,6 @@ pub struct WriteDialog {
     pub number: u64,
     /// The same for what it says.
     pub step: u32,
-    /// When it appeared. A click already on its way must not decide anything.
-    pub shown_at: f64,
-    /// When the button of the mouse last went down.
-    pub pressed_at: f64,
-    /// The window had the keyboard in the last frame.
-    pub had_focus: bool,
     /// Which lines have been on screen, and on which page: another one starts over.
     pub reading: Reading,
     pub page: Option<Page>,
@@ -332,9 +326,6 @@ impl AgentWrites {
                 stage: Stage::Asking(proposal),
                 number: self.opened,
                 step: 0,
-                shown_at: 0.0,
-                pressed_at: 0.0,
-                had_focus: true,
                 reading: Reading::default(),
                 page: None,
                 rows: CodeRows::default(),

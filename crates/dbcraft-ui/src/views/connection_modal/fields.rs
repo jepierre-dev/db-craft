@@ -2,7 +2,7 @@ use dbcraft_core::{ConnectionMode, TlsMode};
 use egui::{CornerRadius, RichText, Sense, Stroke, TextEdit, Vec2};
 
 use super::ssh_fields::focus_if_wrong;
-use super::FIELD_WIDTH;
+use super::{lost_writing, FIELD_WIDTH};
 use crate::app::DbCraftApp;
 use crate::state::{ConnectionForm, FormField, SshFix};
 use crate::theme::{self, exact_text, Palette};
@@ -111,13 +111,45 @@ pub(super) fn text_field(
     value: &mut String,
     hint: &str,
 ) -> egui::Response {
-    ui.add(
-        TextEdit::singleline(value)
-            .layouter(&mut exact_text::line())
-            .desired_width(FIELD_WIDTH + 8.0)
-            .margin(theme::FIELD_MARGIN)
-            .hint_text(theme::placeholder(hint, p)),
-    )
+    ui.vertical(|ui| {
+        let edit = ui.add(
+            TextEdit::singleline(value)
+                .layouter(&mut exact_text::line())
+                .desired_width(FIELD_WIDTH + 8.0)
+                .margin(theme::FIELD_MARGIN)
+                .hint_text(theme::placeholder(hint, p)),
+        );
+        lost_writing::below_text(ui, p, &edit);
+        edit
+    })
+    .inner
+}
+
+pub(super) fn password_field(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    value: &mut String,
+    show: &mut bool,
+    hint: &str,
+) -> egui::Response {
+    ui.vertical(|ui| {
+        let before = value.clone();
+        let edit = ui.horizontal(|ui| {
+            let edit = ui.add(
+                TextEdit::singleline(value)
+                    .layouter(&mut exact_text::password(!*show))
+                    .password(!*show)
+                    .hint_text(theme::placeholder(hint, p))
+                    .desired_width(FIELD_WIDTH - 74.0)
+                    .margin(theme::FIELD_MARGIN),
+            );
+            ui.toggle_value(show, "Mostrar");
+            edit
+        });
+        lost_writing::below_password(ui, p, &edit.inner, &before, value);
+        edit.inner
+    })
+    .inner
 }
 
 /// Field that shows its validation problem right below it.
@@ -180,8 +212,8 @@ fn engine_selector(app: &mut DbCraftApp, ui: &mut egui::Ui) {
 fn file_field(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette, extensions: &[String]) {
     label(ui, p, "Archivo");
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            ui.add(
+        let edit = ui.horizontal(|ui| {
+            let edit = ui.add(
                 TextEdit::singleline(&mut form.database)
                     .layouter(&mut exact_text::line())
                     .desired_width(FIELD_WIDTH - 74.0)
@@ -196,7 +228,9 @@ fn file_field(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette, extensi
                     form.database = path.to_string_lossy().into_owned();
                 }
             }
+            edit
         });
+        lost_writing::below_text(ui, p, &edit.inner);
         let hint = match form.full_path() {
             Some(path) => format!("Se guardará con su ruta completa: {path}"),
             None => ":memory: crea una base temporal que se borra al desconectar".to_string(),
@@ -242,22 +276,11 @@ fn network_fields(form: &mut ConnectionForm, ui: &mut egui::Ui, p: &Palette) {
     }
 
     label(ui, p, "Contraseña");
-    ui.horizontal(|ui| {
-        let hint = if form.editing_id.is_some() {
-            "Vacío: conservar la actual"
-        } else {
-            ""
-        };
-        ui.add(
-            TextEdit::singleline(&mut form.password)
-                .layouter(&mut exact_text::password(!form.show_password))
-                .password(!form.show_password)
-                .hint_text(theme::placeholder(hint, p))
-                .desired_width(FIELD_WIDTH - 74.0)
-                .margin(theme::FIELD_MARGIN),
-        );
-        ui.toggle_value(&mut form.show_password, "Mostrar");
-    });
+    let hint = match form.editing_id {
+        Some(_) => "Vacío: conservar la actual",
+        None => "",
+    };
+    password_field(ui, p, &mut form.password, &mut form.show_password, hint);
     ui.end_row();
 }
 

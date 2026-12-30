@@ -117,15 +117,16 @@ fn a_question_that_replaces_another_starts_at_the_safe_answer() {
         for title in ["Otra", "Una"] {
             let mut h = Harness::in_memory();
             h.app.confirmation = Some(question("Una", ConfirmedAction::CloseApp));
+            h.frame(Vec::new(), NONE);
+            h.pause(1.0);
             tab_to(&mut h, "Sí");
             h.app.cancel_confirmation();
             h.app.confirmation = Some(question(title, ConfirmedAction::CloseApp));
             h.key(NONE, key);
             assert!(!h.app.close_confirmed, "{key:?} {title}");
-            if h.app.confirmation.is_some() {
-                assert_eq!(focused(&mut h).as_deref(), Some("Cancelar"));
-                h.key(NONE, key);
-            }
+            assert_eq!(focused(&mut h).as_deref(), Some("Cancelar"));
+            h.pause(1.0);
+            h.key(NONE, key);
             assert!(h.app.confirmation.is_none() && !h.app.close_confirmed);
         }
     }
@@ -144,6 +145,7 @@ fn refreshing_a_design_with_changes_starts_at_the_answer_that_does_nothing() {
         diagram.refresh_prompt = Some(RefreshPrompt { conflicts });
         h.frame(Vec::new(), NONE);
         assert_eq!(focused(&mut h).as_deref(), Some(safe));
+        h.pause(1.0);
         h.key(NONE, Key::Enter);
         let diagram = h.app.diagram.as_ref().unwrap();
         assert!(diagram.refresh_prompt.is_none() && diagram.reading.is_none());

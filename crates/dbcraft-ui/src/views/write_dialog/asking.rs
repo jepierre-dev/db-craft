@@ -1,19 +1,19 @@
 use std::time::Duration;
 
 use egui::{
-    vec2, Align, Color32, CornerRadius, Key, Layout, Margin, PointerButton, RichText, ScrollArea,
-    Sense, TextStyle, Ui,
+    vec2, Align, Color32, CornerRadius, Key, Layout, Margin, RichText, ScrollArea, Sense,
+    TextStyle, Ui,
 };
 
 use super::code::{self, Memory};
 use super::text::{can_draw, countdown, font, wrapped};
-use super::{paragraph, pressed, safe_button, title, Choice, Moment};
+use super::{paragraph, pressed, safe_button, title, Choice};
 use crate::state::write_reading::Reading;
 use crate::state::write_review::{Stage, WriteDialog, WriteProposal};
 use crate::state::write_shown::{row_notes, ShownProposal};
 use crate::theme::{self, Palette};
 use crate::views::count;
-use crate::views::question::{deliberate, show_focus};
+use crate::views::question::{show_focus, Moment};
 
 const LABEL_WIDTH: f32 = 78.0;
 /// Around the dialog, its frame included.
@@ -356,8 +356,5 @@ fn reject(ui: &mut Ui, p: &Palette, moment: Moment) -> Option<Choice> {
 fn approve(ui: &mut Ui, p: &Palette, is_read: bool, moment: Moment) -> Option<Choice> {
     let button = ui.add_enabled(is_read, theme::primary_button(p, APPROVE));
     show_focus(ui, p, &button);
-    // A press that began before the question was settled does not count, however long it is.
-    let in_time = moment.pressed_in_time || !button.clicked_by(PointerButton::Primary);
-    let is_meant = is_read && moment.settled && in_time && deliberate(&button);
-    is_meant.then_some(Choice::Approve)
+    (is_read && moment.accepts(&button)).then_some(Choice::Approve)
 }

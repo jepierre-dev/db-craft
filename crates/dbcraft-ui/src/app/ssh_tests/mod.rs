@@ -7,6 +7,7 @@ mod database;
 mod design;
 mod flow;
 mod form;
+mod on_the_way;
 mod plain;
 #[path = "../../../../dbcraft-ssh/tests/tunnel/support/mod.rs"]
 #[allow(dead_code)]
