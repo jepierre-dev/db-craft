@@ -81,7 +81,7 @@ mod turning_buttons_tests;
 mod two_windows_tests;
 pub(crate) mod undo_memory;
 #[cfg(feature = "update-trial")]
-mod update_trial;
+pub(crate) mod update_trial;
 mod updates;
 #[cfg(test)]
 mod updates_tests;
@@ -609,8 +609,10 @@ impl eframe::App for DbCraftApp {
         if let Some(problem) = self.start_again() {
             tracing::error!("{problem}");
             #[cfg(feature = "update-trial")]
-            dbcraft_update::trial::tell(&format!("not opened again: {problem}"));
-            #[cfg(not(feature = "update-trial"))]
+            if dbcraft_update::trial::is_on() {
+                dbcraft_update::trial::tell(&format!("not opened again: {problem}"));
+                return;
+            }
             // There is no window left where it could be told.
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)

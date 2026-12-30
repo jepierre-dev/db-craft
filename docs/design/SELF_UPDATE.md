@@ -72,7 +72,11 @@ only safe within the same disk.
    antivirus or of another version is found out here, with nothing replaced yet.
 6. **Replace**, first `dbcraft-mcp` and then `dbcraft`.
 
-It can be cancelled until step 6, also while a new program does not answer. Closing the app only
+It can be cancelled until step 6, also while a new program does not answer or the antivirus is still
+looking at it: Windows does not return from starting a program until then, which takes several
+seconds, so that is done apart. If it starts after all, it is stopped at once. Each attempt has a
+folder of its own, `new-N`, because the files of the one before may still be in use; they are deleted
+when it ends. Closing the app only
 waits, up to 10 seconds, during step 6, which only takes some renames. `dbcraft-mcp` is only replaced if
 it was there: whoever deleted it does not get it back. The licences and the readme of the folder
 are not touched.
@@ -249,9 +253,10 @@ Measured on Windows (GNU, release profile): `dbcraft.exe` goes from 21,098,496 t
 
 Without a key in `RELEASE_KEYS`, a tag publishes as always. With one, `release.yml` finds it and
 leaves the release as a **draft**, which neither people nor the app can see. A rehearsal says in its
-first job which of the two it would do. Then, on the computer that has the key. These steps are for Windows with the key in Ubuntu (WSL), in
-`~/dbcraft-claves/principal.pem`. The key never leaves that folder: only the checksums and their
-signature, which are public, go from one side to the other.
+first job which of the two it would do. The rest is done on the computer that has the key. These steps
+are for Windows with the key in Ubuntu (WSL), in `~/dbcraft-claves/principal.pem`. The key
+never leaves that folder: only the checksums and their signature, which are public, go from one side to
+the other.
 
 1. Wait for the workflow of the tag to end. In PowerShell, in the folder of the repository, download the
    checksums of the draft to a new folder:
@@ -278,15 +283,22 @@ signature, which are public, go from one side to the other.
    ```
 
    It has to say `DB Craft 0.5.0: accepted, signed with key 1` and `1 passed`. If not, do not publish.
-4. Add the signature and publish:
+4. Add the signature, and see which versions are already published:
 
    ```powershell
    gh release upload v0.5.0 "$HOME\dbcraft-firma\0.5.0\SHA256SUMS.txt.sig"
+   gh release list --exclude-drafts --limit 100
+   ```
+
+5. Publish. If that list has a version **higher** than this one, write `--latest=false`: it would take
+   the mark from it.
+
+   ```powershell
    gh release edit v0.5.0 --draft=false --latest=true
    ```
 
-   The summary of the workflow gives this last line ready to copy. For a fix of an older branch it says
-   `--latest=false`: without it, GitHub would take the mark from the highest version.
+   The summary of the workflow has this line too, but it was worked out when the draft was made. Another
+   draft may have been published since, and nothing of ours runs at this moment to look again.
 
 Signing says that these sums are the good ones. The builds are not reproducible yet, so today that
 means trusting the workflow that made them.
@@ -361,7 +373,8 @@ they go in last, when the rest of this list is done:
 
 `tests/flow.rs` runs with every other test, in the three systems, with stand-ins of a few bytes. The
 trial does it with the real programs: **Actions → Update trial → Run workflow**, or
-`.github/scripts/update-trial.sh` in any of the systems. It starts by hand, and when a pull request touches the updater.
+`.github/scripts/update-trial.sh` in any of the systems. It starts by hand, and when a pull request
+touches the updater, its interface, how the app starts or the dependencies.
 
 1. It builds and packages the current version as `release.yml` does, and again with the next number.
    That changes in a copy of the sources, in `target/update-trial`.
@@ -369,6 +382,13 @@ trial does it with the real programs: **Actions → Update trial → Run workflo
    signs the newer one with it and serves it on this computer in the place of GitHub.
 3. It opens the older app, with data of its own. The app presses its own buttons, in its real window,
    and writes down what happens: checks, downloads, verifies, replaces both programs and starts again.
+4. If the first trial, with all in order, does not work, the others are not tried. If the app ends
+   without having got there, it is known in 20 seconds.
+
+**Without graphics there is no window**, and some machines have none, such as those of GitHub for
+Windows may be. The app says why, and in the trial it goes on without a window: the same frames and
+the same buttons, painted nowhere. The result then has the warning «NOT TESTED: the window». Any other
+build of the app tells the user in a dialog, and ends.
 
 | Trial | What has to happen |
 |---|---|
@@ -376,6 +396,7 @@ trial does it with the real programs: **Actions → Update trial → Run workflo
 | An agent is using `dbcraft-mcp` | Its server goes on answering, and the next one that starts is the new one |
 | Signed with another key; a changed byte in the package; signed sums of an older version; a program for another system | It says why, and nothing changes |
 | An older version is published | It is not offered |
+| There are no usable graphics (only on Windows) | It says why, and the update is tried without a window |
 | A folder without write permission | Only the download page is offered |
 | The app is killed halfway through the download | Nothing has changed, and the next attempt works |
 | It is killed between the two programs | The next start puts the previous one back |
@@ -383,11 +404,15 @@ trial does it with the real programs: **Actions → Update trial → Run workflo
 
 **No published program can do this.** The address and the key come from a folder that is given to the
 program, so whoever could choose it would choose whom to trust. That code only exists with the build
-option `update-trial`, which is off. A test checks that `release.yml` builds without options, and
+option `update-trial`, which is off. It does not compile either, not even with `--all-features`, unless
+`DBCRAFT_BUILD_UPDATE_TRIAL` is set, as only `update-trial.sh` does; and a program that has it but is
+not given a folder behaves like any other. A test checks that `release.yml` builds without options, and
 `check-package.sh`, which every package goes through before being published, looks for the name of that
 folder inside both programs and rejects them. The trial starts by checking that it does reject its own.
 
-It has passed on Windows, on 2026-12-30. On Linux and macOS it has not run yet.
+On 2026-12-30 it passed on Linux and macOS in GitHub, and on Windows in a computer of the maintainer. In
+GitHub it did not pass on Windows: the app stopped before having a window. It has not been run there
+again since it can go on without one.
 
 What it does not show, and somebody has to do once by hand with a copy in a folder of their own:
 

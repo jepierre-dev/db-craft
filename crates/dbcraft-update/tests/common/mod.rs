@@ -190,6 +190,16 @@ impl World {
         })
     }
 
+    /// Until only the programs are left. If it was cancelled while one was starting, what was
+    /// downloaded can only be deleted once it has.
+    pub fn wait_until_tidy(&self) {
+        let start = std::time::Instant::now();
+        while self.files().len() != 2 {
+            assert!(start.elapsed().as_secs() < 120, "{:?}", self.files());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Names in the installed folder.
     pub fn files(&self) -> Vec<String> {
         let entries = std::fs::read_dir(&self.dir.0).unwrap();

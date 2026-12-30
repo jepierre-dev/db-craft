@@ -9,7 +9,7 @@ use dbcraft_storage::{
     AppStore, MemorySecretStore, ProposalAnswer, ProposalContent, ProposalStatus, SentProposal,
 };
 use dbcraft_update::{Source, Updater, Version};
-use egui::{RawInput, ViewportCommand, ViewportEvent, ViewportId};
+use egui::{ViewportCommand, ViewportId};
 use uuid::Uuid;
 
 use super::held_input_tests::{click, place};
@@ -79,12 +79,12 @@ impl World {
     fn approve(&mut self) {
         for label in ["Revisar", "Aprobar y ejecutar"] {
             let window = self.window.as_mut().unwrap();
-            let button = place(window, label);
-            click(window, button);
             // Reading it to the end enables the button, and then it has to settle.
             for _ in 0..3 {
                 window.pause(1.0);
             }
+            let button = place(window, label);
+            click(window, button);
         }
     }
 
@@ -135,15 +135,19 @@ fn a_change_goes_from_the_agent_to_the_database_through_the_button() {
 /// Whether closing the window asks first, and why.
 fn asks_to_close(window: &mut Harness) -> Option<Vec<String>> {
     window.app.confirmation = None;
-    let mut input = RawInput::default();
-    let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
-    viewport.events = vec![ViewportEvent::Close];
-    let output = window.frame_with(input);
-    let mut commands = output.viewport_output.values().flat_map(|v| &v.commands);
-    let is_kept = commands.any(|c| *c == ViewportCommand::CancelClose);
-    let question = window.app.confirmation.take();
-    assert_eq!(is_kept, question.is_some());
-    question.map(|question| question.reasons)
+    let start = Instant::now();
+    loop {
+        let output = window.close_window();
+        let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+        let is_kept = commands.contains(&ViewportCommand::CancelClose);
+        let question = window.app.confirmation.take();
+        if is_kept == question.is_some() {
+            return question.map(|question| question.reasons);
+        }
+        // It first waits for the consoles to be saved, and only then asks.
+        assert!(is_kept && start.elapsed().as_secs() < 60);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The user must not believe that a permission is gone if it could not be written.
@@ -217,11 +221,15 @@ fn an_update_never_restarts_over_a_change_that_runs() {
     world.propose(endless);
     world.approve();
     let window = world.window.as_mut().unwrap();
+    // A change is stopped after 30 seconds. Without the desk the window does not find out, so here it
+    // goes on for as long as these frames take.
+    let desk = window.app.write_desk.take().unwrap();
+    assert!(window.app.write_lost_on_exit().is_some());
     restart_is_held(window, "un cambio que aprobaste");
     assert!(window.app.write_lost_on_exit().is_some(), "it goes on");
     // Closing for another reason still asks, as always.
     assert!(asks_to_close(window).is_some());
-    window.app.write_desk.take().unwrap().finish();
+    desk.finish();
 }
 
 #[test]
@@ -253,9 +261,8 @@ fn an_update_never_restarts_over_a_permission_that_is_being_saved() {
     window.wait_for("el panel", |app| !app.is_saving_agent_access());
     assert!(!world.store.agents_enabled().unwrap());
     window.app.restart_to_update();
-    let output = window.close_window();
-    let commands = &output.viewport_output[&ViewportId::ROOT].commands;
-    assert!(!commands.contains(&ViewportCommand::CancelClose));
+    assert_eq!(asks_to_close(window), None);
+    assert!(window.app.is_restarting());
 }
 
 #[test]

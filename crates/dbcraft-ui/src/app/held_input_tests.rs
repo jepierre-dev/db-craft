@@ -57,6 +57,12 @@ fn marks(h: &mut Harness) -> i64 {
     }
 }
 
+/// How many times something has run and ended. The number of the next run also goes up when the
+/// structure is read again for the suggestions, which happens on its own.
+fn runs(h: &Harness) -> usize {
+    h.app.history.len()
+}
+
 /// Goes on holding a key, letting whatever it did end before each repetition.
 fn hold(h: &mut Harness, modifiers: Modifiers, key: Key) {
     for _ in 0..5 {
@@ -303,16 +309,17 @@ fn a_double_click_gives_one_order() {
     // The second click arrives when the statement has already ended.
     h.write("EXPLAIN SELECT 1");
     let explain = place(&mut h, "EXPLAIN");
-    let first = h.app.next_run_id;
+    let first = runs(&h);
     h.pause(1.0);
     for _ in 0..2 {
         click(&mut h, explain);
         settle_at_once(&mut h);
     }
-    assert_eq!(h.app.next_run_id, first + 1);
+    assert_eq!(runs(&h), first + 1);
     h.pause(1.0);
     click(&mut h, explain);
-    assert_eq!(h.app.next_run_id, first + 2);
+    settle(&mut h);
+    assert_eq!(runs(&h), first + 2);
 }
 
 #[test]
@@ -327,10 +334,10 @@ fn a_table_filters_marks_and_applies_once() {
     let hint = place(&mut h, "condición, y pulsa Enter");
     click(&mut h, hint);
     h.type_text("id > 0");
-    let first = h.app.next_run_id;
+    let first = runs(&h);
     hold(&mut h, NONE, Key::Enter);
     h.release(Key::Enter);
-    assert_eq!(h.app.next_run_id, first + 1);
+    assert_eq!(runs(&h), first + 1);
 
     let cell = place(&mut h, "2");
     click(&mut h, cell);
@@ -346,7 +353,7 @@ fn a_table_filters_marks_and_applies_once() {
     let visible = |h: &Harness| h.app.active_tab().unwrap().show_diff_modal;
     assert!(visible(&h), "the second click does not close it");
     let apply = place(&mut h, "Aplicar cambios");
-    let first = h.app.next_run_id;
+    let first = runs(&h);
     h.pause(1.0);
     click(&mut h, apply);
     settle(&mut h);
@@ -354,7 +361,7 @@ fn a_table_filters_marks_and_applies_once() {
     settle(&mut h);
     assert!(!visible(&h));
     // The change, and at most the listing that is read again after it.
-    assert!(h.app.next_run_id <= first + 2);
+    assert!(runs(&h) <= first + 2);
     run(&mut h, "SELECT count(*) FROM items");
     assert_eq!(h.first_cell(), Some(DbValue::Int(1)));
 }
@@ -380,8 +387,8 @@ fn a_held_key_presses_a_focused_button_once() {
             h.frame(Vec::new(), NONE);
         }
         assert!(chosen(&h), "Tab reaches the button");
-        let first = h.app.next_run_id;
+        let first = runs(&h);
         hold(&mut h, NONE, key);
-        assert_eq!(h.app.next_run_id, first + 1);
+        assert_eq!(runs(&h), first + 1);
     }
 }

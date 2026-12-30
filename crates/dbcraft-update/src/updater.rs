@@ -154,7 +154,14 @@ impl Updater {
         let outcome = |already| Outcome { already, server };
         let watched = cancel.clone();
         let go_on = || go_on(&watched);
-        let there = programs::version_of(&installation.app(), &go_on)?;
+        // What a program that was starting did not let delete.
+        let late = {
+            let (installation, current) = (installation.clone(), self.current.clone());
+            move || {
+                let _ = UpdateFolder::tidy(&installation, &current);
+            }
+        };
+        let there = programs::version_of(&installation.app(), &go_on, late.clone())?;
         if there.as_ref().is_some_and(|there| there >= version) {
             return Ok(outcome(true));
         }
@@ -173,10 +180,10 @@ impl Updater {
         };
         extract(package, platform.is_zip(), &wanted)?;
         make_executable(&new, &names)?;
-        programs::check(&new, &names, version, &go_on)?;
+        programs::check(&new, &names, version, &go_on, late)?;
         go_on()?;
         tell(Stage::Installing);
-        folder.replace(&names, there, version)?;
+        folder.replace(&new, &names, there, version)?;
         Ok(outcome(false))
     }
 

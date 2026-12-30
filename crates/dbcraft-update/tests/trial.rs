@@ -21,6 +21,9 @@ use common::{sums, LIST};
 const PROGRAMS: [&str; 2] = ["dbcraft-mcp", "dbcraft"];
 /// A new version waits 20 seconds before deleting the previous one.
 const PATIENCE: Duration = Duration::from_secs(90);
+/// Between the end of the older app and the first word of the newer one, which the antivirus may
+/// be looking at.
+const CHANGE_OF_APP: Duration = Duration::from_secs(20);
 
 fn given(name: &str) -> PathBuf {
     let value = std::env::var_os(name);
@@ -176,17 +179,35 @@ impl Trial {
         self.windows.log()
     }
 
-    fn wait(&self, what: &str, done: impl Fn(&Self) -> bool) {
+    fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
+        let mut last_seen = start;
+        let mut next_look = start + Duration::from_secs(1);
         while !done(self) {
+            let now = Instant::now();
+            if now >= next_look {
+                if !self.windows.running().is_empty() {
+                    last_seen = Instant::now();
+                }
+                next_look = Instant::now() + Duration::from_secs(1);
+            }
             let log = self.log();
+            let is_gone = last_seen.elapsed() > CHANGE_OF_APP;
+            assert!(!is_gone, "no {what}: the app has ended. It said:\n{log}");
             assert!(start.elapsed() < PATIENCE, "no {what}. It said:\n{log}");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 
+    /// Why there was no window, if there was none.
+    fn missing_window(&self) -> Option<String> {
+        let log = self.log();
+        let line = log.lines().find(|line| line.contains(" no window: "))?;
+        Some(line.to_string())
+    }
+
     /// Until the app of that version says it.
-    fn wait_for(&self, version: &str, what: &str) {
+    fn wait_for(&mut self, version: &str, what: &str) {
         self.wait(what, |t| t.has_said(version, what));
     }
 
@@ -215,7 +236,7 @@ impl Trial {
     /// The older version is offered this and refuses it. It goes on as it was, and leaves nothing.
     fn refused(&mut self, why: &str) {
         self.open();
-        self.wait_for(&self.old, why);
+        self.wait_for(&self.old.clone(), why);
         self.close();
         assert_eq!(self.versions(), self.both(&self.old));
         assert!(!self.leftovers().exists());
@@ -378,6 +399,15 @@ impl Drop for Agent {
     }
 }
 
+/// Neither by accident: `--all-features` does not compile unless this is asked for too.
+#[test]
+fn the_option_has_to_be_asked_for_twice() {
+    let source = include_str!("../src/trial.rs");
+    assert!(source.contains(r#"option_env!("DBCRAFT_BUILD_UPDATE_TRIAL").is_some()"#));
+    let release = include_str!("../../../.github/workflows/release.yml");
+    assert!(!release.contains("DBCRAFT_BUILD_UPDATE_TRIAL"));
+}
+
 /// Whoever has these programs has to trust the server that somebody else chooses.
 #[test]
 fn what_is_published_never_has_this_option() {
@@ -403,12 +433,16 @@ fn the_older_version_updates_itself_and_opens_the_newer_one() {
     let mut trial = Trial::new();
     assert_eq!(trial.versions(), trial.both(&trial.old));
     trial.open();
-    trial.wait_for(&trial.old, "restart");
-    trial.wait_for(&trial.new, "open");
+    trial.wait_for(&trial.old.clone(), "restart");
+    trial.wait_for(&trial.new.clone(), "open");
     assert_eq!(trial.versions(), trial.both(&trial.new));
     // It asks again by itself, and there is nothing newer.
-    trial.wait_for(&trial.new, "up to date");
+    trial.wait_for(&trial.new.clone(), "up to date");
     trial.wait("clean folder", |t| !t.leftovers().exists());
+    // At the start of a line, GitHub shows it with the result of the job.
+    if let Some(why) = trial.missing_window() {
+        println!("\n::warning::NOT TESTED: the window. The rest of the update did run. {why}");
+    }
     let mut names: Vec<_> = std::fs::read_dir(&trial.installed.0)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -423,6 +457,23 @@ fn the_older_version_updates_itself_and_opens_the_newer_one() {
     assert_eq!(requests.len(), 5, "{requests:#?}");
 }
 
+/// As in a machine whose driver has no usable OpenGL. It says so, and the trial goes on without a
+/// window.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs the packages of update-trial.sh"]
+fn without_graphics_the_app_says_why_and_the_update_is_still_tried() {
+    let mut trial = Trial::new();
+    trial.set("no-graphics", "");
+    trial.open();
+    trial.wait_for(&trial.new.clone(), "up to date");
+    for version in [&trial.old, &trial.new] {
+        assert!(trial.has_said(version, "no window: "), "{}", trial.log());
+    }
+    assert_eq!(trial.versions(), trial.both(&trial.new));
+    trial.close();
+}
+
 #[test]
 #[ignore = "needs the packages of update-trial.sh"]
 fn an_agent_goes_on_with_its_server_while_it_is_replaced() {
@@ -430,14 +481,14 @@ fn an_agent_goes_on_with_its_server_while_it_is_replaced() {
     // The app creates the local data, which the server needs.
     trial.offer(&trial.old);
     trial.open();
-    trial.wait_for(&trial.old, "up to date");
+    trial.wait_for(&trial.old.clone(), "up to date");
     trial.close();
     trial.offer(&trial.new);
 
     let mut agent = Agent::start(&trial);
     agent.works();
     trial.open();
-    trial.wait_for(&trial.new, "up to date");
+    trial.wait_for(&trial.new.clone(), "up to date");
     assert_eq!(trial.versions(), trial.both(&trial.new));
     agent.works();
     // The next one that starts from the same path is the new one, at the same time.
@@ -520,7 +571,7 @@ fn a_cut_during_the_download_changes_nothing_and_it_can_be_tried_again() {
 
     trial.publish(&package);
     trial.open();
-    trial.wait_for(&trial.new, "open");
+    trial.wait_for(&trial.new.clone(), "open");
     assert_eq!(trial.versions(), trial.both(&trial.new));
     trial.close();
 }
@@ -531,7 +582,7 @@ fn a_cut_between_the_two_programs_is_undone_at_the_next_start() {
     let mut trial = Trial::new();
     trial.set("stop-halfway", "");
     trial.open();
-    trial.wait_for(&trial.old, "halfway");
+    trial.wait_for(&trial.old.clone(), "halfway");
     trial.pull_the_plug();
     let mixed = [Some(trial.new.clone()), Some(trial.old.clone())];
     assert_eq!(trial.versions(), mixed);
@@ -539,7 +590,7 @@ fn a_cut_between_the_two_programs_is_undone_at_the_next_start() {
     trial.unset("stop-halfway");
     trial.offer(&trial.old);
     trial.open();
-    trial.wait_for(&trial.old, "up to date");
+    trial.wait_for(&trial.old.clone(), "up to date");
     trial.wait("clean folder", |t| !t.leftovers().exists());
     assert_eq!(trial.versions(), trial.both(&trial.old));
     trial.close();
@@ -567,7 +618,7 @@ fn from_a_version_that_does_not_open_there_is_a_way_back() {
     let mut trial = Trial::new();
     trial.set("cannot-open", &trial.new);
     trial.open();
-    trial.wait_for(&trial.old, "not opened again");
+    trial.wait_for(&trial.old.clone(), "not opened again");
     trial.close();
     assert_eq!(trial.versions(), trial.both(&trial.new));
     let kept = trial.leftovers().join("old-1");
@@ -577,6 +628,6 @@ fn from_a_version_that_does_not_open_there_is_a_way_back() {
     assert_eq!(trial.versions(), trial.both(&trial.old));
     trial.offer(&trial.old);
     trial.open();
-    trial.wait_for(&trial.old, "up to date");
+    trial.wait_for(&trial.old.clone(), "up to date");
     trial.close();
 }

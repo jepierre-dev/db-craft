@@ -26,6 +26,12 @@ fn count(sessions: &Arc<Sessions>, epoch: Epoch, sql: &[&str]) -> (Answers, Task
     (answers, task)
 }
 
+/// Time goes by only when everybody is waiting, so a slow machine does not use up the limit of a
+/// count.
+fn stop_the_clock() {
+    tokio::time::pause();
+}
+
 type Task<T> = tokio::task::JoinHandle<T>;
 
 fn counts(answers: &Answers) -> Vec<Option<i64>> {
@@ -44,6 +50,7 @@ fn apply(sessions: &Arc<Sessions>, epoch: Epoch) -> Task<Result<MigrationResult,
 #[test]
 fn a_count_that_takes_too_long_is_unknown_and_leaves_the_session_free() {
     run(async {
+        stop_the_clock();
         let engine = Engine::new();
         let sessions = sessions(&engine);
         let epoch = connect(&sessions).await;
@@ -107,6 +114,7 @@ fn a_change_for_a_previous_connection_never_runs_on_the_next_one() {
 #[test]
 fn the_background_gives_way_to_counting_and_never_stops_it() {
     run(async {
+        stop_the_clock();
         let engine = Engine::new();
         let sessions = sessions(&engine);
         let epoch = connect(&sessions).await;

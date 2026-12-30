@@ -11,7 +11,10 @@ on:
   pull_request:
     paths:
       - crates/dbcraft-update/**
-      - crates/dbcraft-ui/src/app/update*.rs
+      - crates/dbcraft-ui/src/**/update*.rs
+      - crates/dbcraft-ui/src/main.rs
+      - "**/Cargo.toml"
+      - Cargo.lock
       - .github/scripts/**
       - .github/workflows/release.yml
       - .github/workflows/update-trial.yml

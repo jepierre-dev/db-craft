@@ -93,14 +93,27 @@ impl Desk {
         self.h.frame(Vec::new(), Modifiers::NONE);
     }
 
+    /// While it is working, however long that takes: starting a program that has just been written
+    /// takes many seconds if the antivirus is busy. The work has limits of its own, and if it ends
+    /// in another way this fails at once.
+    fn wait_while_busy(&mut self, what: &str, done: impl Fn(&UpdateStep) -> bool) {
+        loop {
+            let updates = &self.h.app.updates;
+            if done(&updates.step) {
+                return;
+            }
+            assert!(updates.is_busy(), "{what}: {:?}", updates.step);
+            std::thread::sleep(Duration::from_millis(5));
+            self.h.frame(Vec::new(), Modifiers::NONE);
+        }
+    }
+
     fn wait_until(&mut self, step: UpdateStep) {
-        let what = format!("{step:?}");
-        self.h.wait_for(&what, |app| app.updates.step == step);
+        self.wait_while_busy(&format!("{step:?}"), |now| *now == step);
     }
 
     fn wait_for_failure(&mut self) -> String {
-        let failed = |step: &UpdateStep| matches!(step, UpdateStep::Failed(_));
-        self.h.wait_for("fallo", |app| failed(&app.updates.step));
+        self.wait_while_busy("fallo", |step| matches!(step, UpdateStep::Failed(_)));
         let UpdateStep::Failed(text) = &self.h.app.updates.step else {
             unreachable!();
         };
@@ -108,7 +121,10 @@ impl Desk {
     }
 
     fn wait_for_answer(&mut self) {
-        self.h.wait_for("respuesta", |app| !app.updates.is_busy());
+        while self.h.app.updates.is_busy() {
+            std::thread::sleep(Duration::from_millis(5));
+            self.h.frame(Vec::new(), Modifiers::NONE);
+        }
     }
 
     fn open(&mut self) {
@@ -365,16 +381,17 @@ fn a_bad_signature_is_told_and_nothing_changes() {
 #[test]
 fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
     let mut desk = Desk::new();
+    // The programs of the tests are scripts outside Windows, so the package may be tiny.
+    let package = desk.world.good_package("0.5.0");
     desk.world.publish_package(Answer {
-        stop_at: Some(1_000),
-        ..Answer::ok(desk.world.good_package("0.5.0"))
+        stop_at: Some(package.len() / 2),
+        ..Answer::ok(package)
     });
     desk.look();
     desk.wait_until(UpdateStep::Offer);
     desk.h.click("Actualizar");
     let advances = |step: &UpdateStep| matches!(step, UpdateStep::Downloading { total, .. } if total.is_some());
-    desk.h
-        .wait_for("descarga", |app| advances(&app.updates.step));
+    desk.wait_while_busy("descarga", advances);
     assert!(desk.h.sees("Descargando DB Craft 0.5.0"));
     desk.h.click("Seguir trabajando");
     assert!(!desk.h.app.dialog_open());
@@ -383,14 +400,13 @@ fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
     assert_eq!(desk.checks(), 1, "it does not start again");
     desk.h.click("Cancelar");
     desk.wait_until(UpdateStep::Offer);
-    assert_eq!(desk.world.files().len(), 2);
+    desk.world.wait_until_tidy();
 
     // Closing the app also cancels it, and waits until it has tidied up.
     desk.h.click("Actualizar");
-    desk.h
-        .wait_for("descarga", |app| advances(&app.updates.step));
+    desk.wait_while_busy("descarga", advances);
     desk.h.app.finish_update();
-    assert_eq!(desk.world.files().len(), 2);
+    desk.world.wait_until_tidy();
     assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
 }
 
@@ -406,7 +422,7 @@ fn trying_the_new_programs_can_be_cancelled_and_does_not_delay_closing() {
     assert!(desk.h.sees("Probando DB Craft 0.5.0") && !desk.h.sees("Descargando"));
     desk.h.click("Cancelar");
     desk.wait_until(UpdateStep::Offer);
-    assert_eq!(desk.world.files().len(), 2);
+    desk.world.wait_until_tidy();
 
     desk.h.click("Actualizar");
     desk.wait_until(UpdateStep::Trying);
@@ -585,6 +601,8 @@ fn the_notice_can_be_accepted_or_refused() {
     let mut desk = Desk::first_time();
     desk.let_startup_pass();
     desk.h.click("De acuerdo");
+    // It starts looking in the next frame.
+    desk.h.frame(Vec::new(), Modifiers::NONE);
     desk.wait_until(UpdateStep::Offer);
     assert_eq!(desk.checks(), 1);
 
@@ -598,6 +616,19 @@ fn the_notice_can_be_accepted_or_refused() {
         desk.h.pause(0.1);
         assert!(!desk.h.app.updates.notice && !desk.h.app.updates.automatic);
         desk.open_again();
+    }
+    assert_eq!(desk.checks(), 0);
+}
+
+/// A build with the option of the trial (see `trial` in dbcraft-update), when nobody directs it.
+#[cfg(feature = "update-trial")]
+#[test]
+fn the_option_of_the_trial_does_nothing_by_itself() {
+    let mut desk = Desk::first_time();
+    for _ in 0..3 {
+        desk.h.pause(0.2);
+        assert_eq!(desk.h.app.updates.step, UpdateStep::Idle);
+        assert!(!desk.h.app.updates.open && desk.h.app.trial.is_none());
     }
     assert_eq!(desk.checks(), 0);
 }
@@ -703,6 +734,13 @@ fn a_check_that_dies_waits_an_hour() {
     assert!(desk.h.sees("Se ha detenido por un error interno."));
 }
 
+/// Takes away a program that has just been installed or started. Another one, such as the antivirus,
+/// may still have it open: Windows lets it be moved, which is what the app does, but not written.
+fn take_away(program: &std::path::Path) {
+    let name = uuid::Uuid::new_v4().to_string();
+    std::fs::rename(program, program.with_file_name(name)).unwrap();
+}
+
 #[test]
 fn if_it_cannot_open_again_there_is_something_to_tell() {
     let mut desk = Desk::new();
@@ -714,10 +752,11 @@ fn if_it_cannot_open_again_there_is_something_to_tell() {
     desk.h.app.restart_to_update();
     assert_eq!(desk.h.app.start_again(), None);
     let program = desk.world.installed("dbcraft");
+    take_away(&program);
     std::fs::write(&program, "not a program").unwrap();
     let text = desk.h.app.start_again().unwrap();
     assert!(text.contains(program.to_str().unwrap()), "{text}");
-    std::fs::remove_file(&program).unwrap();
+    take_away(&program);
     assert!(desk.h.app.start_again().is_some());
 }
 
@@ -846,10 +885,11 @@ fn a_damaged_copy_is_told_when_it_opens() {
     let server = desk.world.installed("dbcraft-mcp");
     let app = desk.world.installed("dbcraft");
     let kept = desk.world.kept();
-    std::fs::remove_file(&app).unwrap();
+    take_away(&app);
     std::fs::rename(kept.join(app.file_name().unwrap()), &app).unwrap();
     std::fs::remove_file(kept.join("done")).unwrap();
     let copy = kept.join(server.file_name().unwrap());
+    take_away(&copy);
     std::fs::write(&copy, "damaged").unwrap();
 
     desk.open_again();

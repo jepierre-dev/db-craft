@@ -25,6 +25,8 @@ native() { if [[ -n $exe ]]; then cygpath -m "$1"; else echo "$1"; fi; }
 older=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
 [[ $older =~ ^([0-9]+\.[0-9]+)\.([0-9]+)$ ]] || { echo "version '$older' is not X.Y.Z"; exit 1; }
 newer=${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1))
+# Without this, the build option of the trial does not compile.
+export DBCRAFT_BUILD_UPDATE_TRIAL=1
 export CARGO_TARGET_DIR
 CARGO_TARGET_DIR=$(native "$work/build")
 
@@ -80,4 +82,9 @@ echo "check-package.sh rejects the packages of the trial"
 DBCRAFT_TRIAL_OLDER=$(native "$packages/dbcraft-v$older-$target")
 DBCRAFT_TRIAL_NEWER=$(native "$package")
 export DBCRAFT_TRIAL_OLDER DBCRAFT_TRIAL_NEWER
-cargo test --locked -p dbcraft-update --test trial -- --ignored --test-threads "${TEST_THREADS:-2}"
+trial() { cargo test --locked -p dbcraft-update --test trial -- --ignored "$@"; }
+# If this one does not work, the others would only wait one after another. It also says whether the
+# app has a window here.
+first=the_older_version_updates_itself_and_opens_the_newer_one
+trial --exact "$first" --nocapture
+trial --skip "$first" --test-threads "${TEST_THREADS:-2}"

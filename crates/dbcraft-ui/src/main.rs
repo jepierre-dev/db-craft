@@ -51,22 +51,6 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
-    let mut registry = DriverRegistry::new();
-    registry.register(SqliteDriver::new());
-    registry.register(PostgresDriver::new());
-
-    let store = AppStore::open_default();
-    let host_keys = store.as_ref().ok().and_then(AppStore::host_keys);
-    let host_keys = host_keys.map(|keys| Arc::new(keys) as Arc<dyn HostKeyStore>);
-    let trust = HostTrust::new(default_known_hosts().into_iter().collect(), host_keys);
-    registry.set_tunnels(Arc::new(SshTunnels::new(trust, TunnelOptions::default())));
-    // Next to the local database, in a folder that only the user can read.
-    let folder = store.as_ref().ok().and_then(AppStore::db_path);
-    let spill = folder
-        .and_then(|path| path.parent())
-        .map(|dir| Box::new(SpillDir::open(dir.join("results"))) as Box<dyn SpillStorage>);
-    let pool = RowPool::new(RESULTS_MEMORY, spill);
-
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("DB Craft")
         .with_inner_size([1280.0, 800.0])
@@ -88,36 +72,69 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    #[cfg(feature = "update-trial")]
+    let native_options = app::update_trial::with_or_without_graphics(native_options);
+
     let result = eframe::run_native(
         "DB Craft",
         native_options,
         Box::new(move |cc| {
-            let app = DbCraftApp::new(cc, registry, store, pool);
-            let app = app.with_updates(updater);
-            let app = app.with_browser(Arc::new(webbrowser::open));
             #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-            let mut app = app.with_agent_writes();
+            let mut app = open_app(cc, updater);
             #[cfg(target_os = "macos")]
             runtime::mac_quit::ask_before_quitting(app.quit_gate());
-            Ok(Box::new(app.with_agent_apps(std::sync::Arc::new(|| {
-                AgentApps {
-                    paths: ClientPaths::from_system(),
-                    entry: ServerEntry::beside_this_program(),
-                }
-            }))))
+            Ok(Box::new(app))
         }),
     );
-    // There is neither a window nor a console where it could be read.
-    #[cfg(windows)]
     if let Err(err) = &result {
+        let text = format!(
+            "No se pudo abrir la ventana. Suele deberse al controlador de la tarjeta gráfica: \
+             actualízalo y vuelve a intentarlo.\n\nDetalle: {err}"
+        );
+        // `check-package.sh` looks for this.
+        eprintln!("{text}");
+        // The rest of the trial does not need a screen.
+        #[cfg(feature = "update-trial")]
+        if dbcraft_update::trial::is_on() {
+            dbcraft_update::trial::tell(&format!("no window: {err}"));
+            let updater = Updater::for_this_program(env!("CARGO_PKG_VERSION"));
+            app::update_trial::run_without_window(|cc| open_app(cc, updater));
+            return Ok(());
+        }
+        // Whoever opened it from the desktop does not see what a program writes.
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("DB Craft")
-            .set_description(format!(
-                "No se pudo abrir la ventana. Suele deberse al controlador de la tarjeta gráfica: \
-                 actualízalo y vuelve a intentarlo.\n\nDetalle: {err}"
-            ))
+            .set_description(text)
             .show();
     }
     result
+}
+
+/// Once there is a window that can be drawn. Without one, the local data is not even opened.
+fn open_app(cc: &eframe::CreationContext<'_>, updater: Option<Updater>) -> DbCraftApp {
+    let mut registry = DriverRegistry::new();
+    registry.register(SqliteDriver::new());
+    registry.register(PostgresDriver::new());
+
+    let store = AppStore::open_default();
+    let host_keys = store.as_ref().ok().and_then(AppStore::host_keys);
+    let host_keys = host_keys.map(|keys| Arc::new(keys) as Arc<dyn HostKeyStore>);
+    let trust = HostTrust::new(default_known_hosts().into_iter().collect(), host_keys);
+    registry.set_tunnels(Arc::new(SshTunnels::new(trust, TunnelOptions::default())));
+    // Next to the local database, in a folder that only the user can read.
+    let folder = store.as_ref().ok().and_then(AppStore::db_path);
+    let spill = folder
+        .and_then(|path| path.parent())
+        .map(|dir| Box::new(SpillDir::open(dir.join("results"))) as Box<dyn SpillStorage>);
+    let pool = RowPool::new(RESULTS_MEMORY, spill);
+
+    let app = DbCraftApp::new(cc, registry, store, pool);
+    let app = app.with_updates(updater);
+    let app = app.with_browser(Arc::new(webbrowser::open));
+    let app = app.with_agent_writes();
+    app.with_agent_apps(Arc::new(|| AgentApps {
+        paths: ClientPaths::from_system(),
+        entry: ServerEntry::beside_this_program(),
+    }))
 }

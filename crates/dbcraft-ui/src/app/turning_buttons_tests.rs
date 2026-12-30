@@ -1,18 +1,22 @@
 //! Buttons that take turns in the same place, and questions that replace others: what was meant
 //! for the one that has gone never reaches the one that comes.
 
+use dbcraft_core::domain::schema::MigrationError;
 use dbcraft_core::ConnectionConfig;
 use egui::{Key, Modifiers, Vec2};
 
-use super::design_flow_tests::{editing, end_of_apply, file, plan, review, APPLY};
+use super::design_flow_tests::{editing, file, plan, review, APPLY};
 use super::diagram_flow_tests::run;
 use super::held_input_tests::{click, place};
 use super::tests::{Harness, TempDir};
-use crate::state::{Confirmation, ConfirmedAction, DiagramView, RefreshPrompt};
+use crate::runtime::DesignEvent;
+use crate::state::{Applying, Confirmation, ConfirmedAction, DiagramView, RefreshPrompt};
 
 const NONE: Modifiers = Modifiers::NONE;
 const KEYS: [Key; 2] = [Key::Enter, Key::Space];
 const STOP: &str = "Interrumpir";
+/// Of nobody.
+const WORK: u64 = 9_999;
 
 /// What the keyboard would press.
 fn focused(h: &mut Harness) -> Option<String> {
@@ -33,7 +37,8 @@ fn tab_to(h: &mut Harness, label: &str) {
     panic!("Tab never gets to {label}");
 }
 
-/// A plan that waits for a console, being applied.
+/// A plan being applied, until `free`. The real work is taken away: waiting for a console, it would
+/// end by itself after 5 seconds, sooner than a slow machine gets to the button.
 fn applying(dir: &TempDir, screen: Vec2) -> Harness {
     let (mut h, _) = file(dir);
     h.screen = screen;
@@ -43,14 +48,39 @@ fn applying(dir: &TempDir, screen: Vec2) -> Harness {
     h.app.diagram.as_mut().unwrap().visible = true;
     tab_to(&mut h, APPLY);
     h.key(NONE, Key::Enter);
+    let real = editing(&h).applying.as_ref().unwrap().work_id;
+    h.app.interrupt_design();
+    applying_now(&mut h).work_id = WORK;
+    applying_now(&mut h).interrupted = false;
+    h.wait_for("el final del trabajo de verdad", |app| {
+        app.messages
+            .entries()
+            .iter()
+            .any(|m| m.text.contains("No se aplicó el diseño"))
+    });
+    assert_ne!(real, WORK);
+    h.app.messages = Default::default();
     h.frame(Vec::new(), NONE);
-    assert!(editing(&h).applying.is_some());
     h
+}
+
+fn applying_now(h: &mut Harness) -> &mut Applying {
+    let diagram = h.app.diagram.as_mut().unwrap();
+    let editing = diagram.editing.as_mut().unwrap();
+    editing.applying.as_mut().unwrap()
 }
 
 /// The plan has ended without being applied, and now nothing is in its way.
 fn free(h: &mut Harness) {
-    end_of_apply(h);
+    h.app.finish_design_work(DesignEvent::Applied {
+        work_id: WORK,
+        result: Box::new(Err(MigrationError::Failed {
+            step: None,
+            reason: "La base está ocupada".to_string(),
+            state: "No se cambió nada".to_string(),
+            backups: Vec::new(),
+        })),
+    });
     assert!(review(h).failure.is_some());
     run(h, "ROLLBACK");
     h.app.diagram.as_mut().unwrap().visible = true;
@@ -72,8 +102,7 @@ fn a_key_meant_to_interrupt_never_applies_the_plan() {
             tab_to(&mut h, STOP);
             for _ in 0..presses {
                 h.key(NONE, key);
-                let applying = editing(&h).applying.as_ref();
-                assert!(applying.is_none_or(|a| a.interrupted));
+                assert!(applying_now(&mut h).interrupted);
             }
             free(&mut h);
             for _ in 0..3 {

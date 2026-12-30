@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 - The explorer folds a group with a click anywhere on its title, not only on the arrow.
 
+### Security
+- On Linux, another program of the same session could cut the app off from the accessibility service with one message, so a screen reader stopped reading it until the app was opened again, or, with a screen reader on, make it take up several GB of memory and even close (RUSTSEC-2026-0740 and 0741). It gave no access to your data. All earlier versions are affected.
+
 ### Fixed
 - A key on its way to something else can no longer accept an unknown SSH server. If you were writing when the question appeared, an arrow or Tab could move the keyboard from "Cancelar" to the button that trusts the server, and a space pressed more than half a second later accepted it and saved its fingerprint, without you having read the question. Versions 0.3.0 to 0.4.0 are affected. If you use SSH tunnels and do not remember accepting a server, compare its fingerprint with whoever manages it: "Olvidar la huella guardada" in the connection makes the app ask again. A server whose key had changed could not be accepted this way.
 - Now no question accepts anything until it has been on screen for 0.6 seconds without any key, also one that is held, and a click has to begin after that. If the app stalls just as the question appears, that time does not count. It is the same for SSH servers, changes and permissions of agents, production, deleting, quitting, discarding, applying edited rows, and installing a new version. "Cancelar" has the keyboard until then, and Escape always closes the ones that you opened. Everything can still be accepted with the keyboard alone, and the button that trusts a server or approves a change can now be pressed from a screen reader too.
@@ -25,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - When the passphrase of an SSH key is asked for, the question says so if you began to write before it could take the keys.
 - On a Mac, quitting with `Cmd+Q`, from the menu, from the Dock or by logging out now asks the same as closing the window when something would be lost, such as an open transaction or a diagram with changes. All earlier versions ended without asking.
 - On a Mac, `Cmd+N` adds in the diagram, because its keyboards have no Insert key, and `Ctrl+Tab` changes console, because macOS keeps `Cmd+Tab` for itself. Menus, help and tooltips name the keys of a Mac.
+- On Linux and macOS, if the window cannot be opened, for example because of the graphics driver, a dialog now says why. Until now the app closed without a word if you had not opened it from a terminal. On Windows it already did. On Linux it needs `zenity`.
 
 ## [0.4.0] - 2026-12-28
 
