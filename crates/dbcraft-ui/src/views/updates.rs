@@ -24,7 +24,9 @@ pub fn render_updates_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     }
     let p = app.palette();
     let id = egui::Id::unique("updates_dialog");
-    let is_new = question::is_new(ctx, id);
+    // Each step is another question: it changes by itself, with other buttons in the same places.
+    let step = std::mem::discriminant(&app.updates.step);
+    let moment = question::watch(ctx, id, id.with(step));
     let current = app.current_version();
     let updates = &app.updates;
     let mut automatic = updates.automatic;
@@ -58,11 +60,15 @@ pub fn render_updates_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                         theme::secondary_button(&p, label)
                     };
                     let response = ui.add(button);
-                    // Neither installs nor restarts by a reflex Enter.
-                    if matches!(action, Press::Close | Press::Cancel) {
-                        question::start_at(&response, is_new);
+                    if matches!(action, Press::Close) {
+                        moment.start_at(&response);
                     }
-                    if theme::clicked_once(&response) {
+                    // Neither installs nor restarts by what was pressed for something else.
+                    let is_pressed = match action {
+                        Press::Update | Press::Restart => moment.accepts_with_enter(&response),
+                        _ => theme::clicked_once(&response),
+                    };
+                    if is_pressed {
                         press = Some(*action);
                     }
                 }

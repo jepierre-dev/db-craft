@@ -480,7 +480,6 @@ impl DbCraftApp {
     pub(crate) fn dialog_open(&self) -> bool {
         self.question_open()
             || self.agents.detail.is_some()
-            || self.updates.open
             || self.about.open
             || self.parameter_prompt.is_some()
             || self.conn_form.open
@@ -495,6 +494,7 @@ impl DbCraftApp {
             || self.ssh_prompt.is_some()
             || self.agent_writes.dialog.is_some()
             || self.discard_prompt.is_some()
+            || self.updates.open
             || diagram.is_some_and(|d| d.refresh_prompt.is_some())
             || tab.is_some_and(|t| t.show_diff_modal)
     }

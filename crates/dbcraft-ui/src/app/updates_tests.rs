@@ -294,7 +294,7 @@ fn updates_and_restarts_only_after_the_usual_questions() {
     desk.look();
     desk.wait_until(UpdateStep::Offer);
     // A reflex Enter does nothing: the keyboard starts in «Cerrar».
-    desk.h.texts();
+    desk.h.pause(1.0);
     desk.h.key(Modifiers::NONE, Key::Enter);
     assert!(!desk.h.app.updates.open);
     assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
@@ -884,4 +884,78 @@ fn long_notes_leave_some_of_the_smallest_window_in_sight() {
     let id = egui::Id::unique("updates_dialog");
     let rect = desk.h.ctx.memory(|m| m.area_rect(id)).unwrap();
     assert!(rect.top() >= 10.0 && rect.bottom() <= 530.0, "{rect:?}");
+}
+
+#[test]
+fn what_was_on_its_way_neither_installs_nor_restarts() {
+    let mut desk = Desk::new();
+    desk.look();
+    desk.wait_until(UpdateStep::Offer);
+    // The place where «Actualizar» is.
+    let update = desk.h.place("Actualizar");
+    desk.h.app.updates.open = false;
+    desk.h.pause(1.0);
+
+    // It opens again with somebody pressing keys, and there is a click in that place.
+    desk.open();
+    for key in [Key::Tab, Key::ArrowRight, Key::Space, Key::Enter] {
+        desk.h.key(Modifiers::NONE, key);
+    }
+    desk.h.click_at(update);
+    assert_eq!(desk.h.app.updates.step, UpdateStep::Offer);
+
+    desk.h.click("Actualizar");
+    // «Reiniciar ahora» appears by itself where there was «Cancelar».
+    desk.wait_until(UpdateStep::Ready);
+    let restart = desk.h.place("Reiniciar ahora");
+    desk.h.click_at(restart);
+    assert!(!desk.h.app.is_restarting());
+    desk.h.key(Modifiers::NONE, Key::ArrowRight);
+    desk.h.key(Modifiers::NONE, Key::Space);
+    assert!(!desk.h.app.is_restarting() && desk.h.app.updates.open);
+
+    // On purpose, also with the keyboard alone.
+    desk.h.pause(1.0);
+    for _ in 0..10 {
+        let focused = desk.h.ctx.memory(|m| m.focused());
+        let button = focused.and_then(|id| desk.h.ctx.read_response(id));
+        if button.is_some_and(|b| b.rect.contains(restart)) {
+            break;
+        }
+        desk.h.key(Modifiers::NONE, Key::Tab);
+    }
+    desk.h.key(Modifiers::NONE, Key::Space);
+    assert!(desk.h.app.is_restarting());
+}
+
+/// Neither the console nor anything else changes behind one of the dialogs.
+#[test]
+fn ctrl_tab_does_nothing_behind_a_dialog() {
+    let mut desk = Desk::new();
+    desk.h.key(Modifiers::COMMAND, Key::T);
+    assert_eq!(desk.h.app.tabs.len(), 2);
+    let active = desk.h.app.active_tab_idx;
+    let open: [fn(&mut crate::app::DbCraftApp, bool); 3] = [
+        |app, open| app.updates.open = open,
+        |app, open| app.about.open = open,
+        |app, open| {
+            app.confirmation = open.then(|| crate::state::Confirmation {
+                title: "¿Permitir?".into(),
+                reasons: Vec::new(),
+                sql: None,
+                accept_label: "Permitir",
+                action: ConfirmedAction::ChangeAgentApp { disconnects: false },
+            });
+        },
+    ];
+    for (index, set) in open.into_iter().enumerate() {
+        set(&mut desk.h.app, true);
+        desk.h.pause(1.0);
+        desk.h.key(Modifiers::CTRL, Key::Tab);
+        assert_eq!(desk.h.app.active_tab_idx, active, "dialog {index}");
+        set(&mut desk.h.app, false);
+        desk.h.pause(1.0);
+    }
+    desk.h.key(Modifiers::CTRL, Key::Tab);
+    assert_ne!(desk.h.app.active_tab_idx, active);
 }
