@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use dbcraft_update::{Release, Stage, UpdateError, Updater, Way, RELEASES_PAGE};
+use dbcraft_update::{Release, Stage, UpdateError, Updater, Version, Way, RELEASES_PAGE};
 use egui::{OpenUrl, ViewportCommand};
 
 use crate::app::DbCraftApp;
@@ -19,6 +19,8 @@ const AUTOMATIC_BY_DEFAULT: bool = true;
 
 pub(super) const AUTOMATIC: &str = "update_check";
 pub(super) const SKIPPED: &str = "update_skipped";
+/// The newer version of the last check, or nothing.
+const FOUND: &str = "update_found";
 /// The user knows that it looks for versions, and has been able to turn it off.
 const TOLD: &str = "update_told";
 /// Values of `TOLD`. With the second one, the notice is of no use in any window.
@@ -100,6 +102,7 @@ impl DbCraftApp {
     /// Without it nobody looks for new versions.
     pub fn with_updates(mut self, updater: Option<Updater>) -> Self {
         self.updating = updater.map(Updates::new);
+        self.read_update_settings();
         self
     }
 
@@ -128,11 +131,18 @@ impl DbCraftApp {
     }
 
     /// Another window may have changed them. `false` if they cannot be read.
-    fn read_update_settings(&mut self) -> bool {
+    pub(super) fn read_update_settings(&mut self) -> bool {
         let setting = |key| self.store.as_ref()?.get_setting(key).ok();
-        let (Some(automatic), Some(skipped)) = (setting(AUTOMATIC), setting(SKIPPED)) else {
+        let (Some(automatic), Some(skipped), Some(found)) =
+            (setting(AUTOMATIC), setting(SKIPPED), setting(FOUND))
+        else {
             return false;
         };
+        // After updating, it is no longer news.
+        let current = Version::parse(&self.current_version()).ok();
+        let found = found.and_then(|found| Version::parse(&found).ok());
+        let found = found.filter(|found| current.is_some_and(|current| *found > current));
+        self.updates.remembered = found.map(|found| found.to_string());
         self.updates.automatic = is_automatic(automatic.as_deref());
         self.updates.skipped = skipped;
         true
@@ -500,8 +510,8 @@ impl DbCraftApp {
                 self.no_check_until(DAY);
                 return;
             }
-            // There may be network the next time it opens.
-            Err(UpdateError::Network(_)) => {
+            // There may be network the next time it opens. A cut is of the network, not a refusal.
+            Err(UpdateError::Network(_) | UpdateError::Truncated) => {
                 self.check_again_in(RETRY);
                 return;
             }
@@ -549,6 +559,13 @@ impl DbCraftApp {
     fn show_check(&mut self, result: Result<Option<(Release, Way)>, UpdateError>) {
         self.schedule_after(&result);
         let asked = self.updating.as_ref().is_some_and(|u| u.asked);
+        if let Ok(found) = &result {
+            let version = found
+                .as_ref()
+                .map(|(release, _)| release.version.to_string());
+            self.remember(FOUND, version.as_deref().unwrap_or_default());
+            self.updates.remembered = version;
+        }
         match result {
             Ok(Some((release, _))) if !asked && self.updates.is_skipped(&release) => {
                 self.updates.found = None;

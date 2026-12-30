@@ -130,10 +130,19 @@ fn show_step(ui: &mut egui::Ui, p: &Palette, updates: &UpdatesState) {
     let version = found.map(|found| found.release.version.to_string());
     let version = version.unwrap_or_default();
     match &updates.step {
-        UpdateStep::Idle => line(
-            ui,
-            "Pulsa «Buscar ahora» para saber si hay una versión más nueva.",
-        ),
+        UpdateStep::Idle => match &updates.remembered {
+            Some(version) => line(
+                ui,
+                &format!(
+                    "En la última búsqueda se encontró DB Craft {version}. Pulsa «Buscar ahora» \
+                     para verla."
+                ),
+            ),
+            None => line(
+                ui,
+                "Pulsa «Buscar ahora» para saber si hay una versión más nueva.",
+            ),
+        },
         UpdateStep::Checking => {
             ui.horizontal(|ui| {
                 ui.spinner();

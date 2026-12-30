@@ -25,6 +25,7 @@ jobs:
       prerelease: ${{ steps.ver.outputs.prerelease }}
       publish: ${{ steps.ver.outputs.publish }}
       signed: ${{ steps.keys.outputs.signed }}
+      latest: ${{ steps.latest.outputs.latest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -68,6 +69,19 @@ jobs:
           if [[ "$KEYS" -gt 0 ]]; then SIGNED=true; else SIGNED=false; fi
           echo "$KEYS release keys. The release waits for a signature: $SIGNED"
           echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
+      # Without this, GitHub gives the mark to whatever is published last, also a fix for an old branch.
+      - name: See whether it is the highest version
+        id: latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | .tag_name' > "$RUNNER_TEMP/tags.txt"
+          LATEST=$(.github/scripts/is-latest.sh "$VERSION" < "$RUNNER_TEMP/tags.txt")
+          echo "$VERSION is the latest version: $LATEST"
+          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.target_name }})
@@ -244,15 +258,18 @@ jobs:
           prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
           # Nobody sees a draft, neither people nor the app, until it is published by hand.
           draft: ${{ needs.validate.outputs.signed == 'true' }}
+          make_latest: ${{ needs.validate.outputs.latest }}
           generate_release_notes: true
           files: dist/*
       - name: Say what is left to do
         if: needs.validate.outputs.signed == 'true'
         env:
           VERSION: ${{ needs.validate.outputs.version }}
+          LATEST: ${{ needs.validate.outputs.latest }}
         run: |
           {
             echo "### DB Craft $VERSION is a draft: it has to be signed"
-            echo "Sign its \`SHA256SUMS.txt\` on your computer, add \`SHA256SUMS.txt.sig\` to the draft and publish it."
+            echo "Sign its \`SHA256SUMS.txt\` on your computer, add \`SHA256SUMS.txt.sig\` to the draft and publish it:"
+            echo "\`gh release edit v$VERSION --draft=false --latest=$LATEST\`"
             echo "The steps are in \`docs/design/SELF_UPDATE.md\`, «Publishing a release»."
           } >> "$GITHUB_STEP_SUMMARY"

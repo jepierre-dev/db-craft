@@ -20,12 +20,14 @@ see [Before installing is enabled](#before-installing-is-enabled).
 
   It stays until it is answered, in any window, and meanwhile nothing is asked. If nobody answers, but
   it has been in sight for 30 seconds in all, the next start goes ahead. If not, it is shown again.
-  Only the time when it is painted, with the window in use and no dialog open, counts. The dialog
-  of a change proposed by an agent hides it, and that time does not count either.
+  Only the time when it is painted, with the window in use, counts. Any open dialog hides it, because
+  in a small window it would cover its buttons, and that time does not count either.
 - If turning it on or off cannot be saved, a message says so and nothing changes.
 - When there is a newer version: a notice, a mark on the icon, and in the dialog its notes with
   «Actualizar», «Saltar esta versión» and «Cerrar». A skipped version is not announced again, but
   is still there if the user asks.
+- The mark is there again the next time the app opens, until this version is that one or later. Only
+  the number is kept, as something to tell: installing always needs a new check.
 - «Actualizar» downloads, checks and replaces the programs while the app goes on working. Then it
   offers to restart, now or later. A download goes on with the dialog closed.
 - An offer does not get old: the daily check goes on, and a newer version replaces it.
@@ -45,8 +47,8 @@ web server sees: the IP address and the time. Downloading a package also tells f
 - It runs in its own thread, which ends with the check. The automatic one waits 20 seconds after
   startup, and reads the setting again just before: another window may have turned it off. If the
   setting cannot be read, nothing is asked.
-- Only a check that got an answer counts as the one of the day. Without network, or if the thread
-  ends without saying anything, it tries again after an hour. If GitHub refuses (403, 429, 5xx) or its
+- Only a check that got an answer counts as the one of the day. Without network, if the connection is
+  cut in the middle, or if the thread ends without saying anything, it tries again after an hour. If GitHub refuses (403, 429, 5xx) or its
   answer makes no sense, it waits one hour, then two, four and so on, up to a day, or what
   `Retry-After` says if it is longer. A new start does not shorten that wait.
 - The notes are shown as plain text, without links to click: they are not signed.
@@ -279,8 +281,11 @@ signature, which are public, go from one side to the other.
 
    ```powershell
    gh release upload v0.5.0 "$HOME\dbcraft-firma\0.5.0\SHA256SUMS.txt.sig"
-   gh release edit v0.5.0 --draft=false
+   gh release edit v0.5.0 --draft=false --latest=true
    ```
+
+   The summary of the workflow gives this last line ready to copy. For a fix of an older branch it says
+   `--latest=false`: without it, GitHub would take the mark from the highest version.
 
 Signing says that these sums are the good ones. The builds are not reproducible yet, so today that
 means trusting the workflow that made them.

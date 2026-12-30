@@ -11,6 +11,9 @@ pub struct UpdatesState {
     /// A version that the user does not want to hear about.
     pub skipped: Option<String>,
     pub found: Option<Found>,
+    /// The newer version of the last check, which may have been in another window or before opening
+    /// this one. Only to say that there is one: to install it, it has to be found again.
+    pub remembered: Option<String>,
     pub step: UpdateStep,
     /// `dbcraft-mcp` was replaced too, and may still be running for others.
     pub server_replaced: bool,
@@ -51,10 +54,11 @@ impl UpdatesState {
     pub fn has_news(&self) -> bool {
         match self.step {
             UpdateStep::Ready => true,
-            _ => self
-                .found
-                .as_ref()
-                .is_some_and(|found| !self.is_skipped(&found.release)),
+            _ => {
+                let found = self.found.as_ref();
+                found.is_some_and(|found| !self.is_skipped(&found.release))
+                    || self.remembered.is_some() && self.remembered != self.skipped
+            }
         }
     }
 

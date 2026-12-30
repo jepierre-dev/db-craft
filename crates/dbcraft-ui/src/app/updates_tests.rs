@@ -81,6 +81,7 @@ impl Desk {
         let store = AppStore::open_at_path(&data.0.join("db.sqlite"), secrets).unwrap();
         let mut h = Harness::new(store);
         h.app.updating = Some(Updates::new(updater));
+        assert!(h.app.read_update_settings());
         h
     }
 
@@ -164,6 +165,70 @@ fn the_daily_check_tells_only_the_news_and_only_once() {
         desk.wait_until(UpdateStep::Offer);
     }
     assert_eq!(desk.checks(), 4);
+}
+
+/// What is kept only tells. To install, it has to be found again.
+#[test]
+fn the_mark_of_a_new_version_is_there_when_it_opens_again() {
+    let mut desk = Desk::new();
+    desk.let_startup_pass();
+    desk.wait_until(UpdateStep::Offer);
+    desk.open_again();
+    assert!(desk.h.app.updates.has_news() && desk.h.app.updates.found.is_none());
+    desk.h.app.update_now();
+    assert!(!desk.h.app.updates.is_busy());
+    desk.open();
+    assert!(desk
+        .h
+        .sees("En la última búsqueda se encontró DB Craft 0.5.0."));
+    assert!(!desk.h.texts().iter().any(|(text, _)| text == "Actualizar"));
+    assert_eq!(desk.checks(), 1);
+
+    // Once updated, even by hand, and with whatever may be written there.
+    let source = desk.world.source();
+    let newer = Updater::new(Version::new(0, 5, 0), None, source);
+    assert!(!Desk::window(&desk.data, newer).app.updates.has_news());
+    desk.h.app.remember("update_found", "<b>9</b>");
+    desk.open_again();
+    assert!(!desk.h.app.updates.has_news());
+
+    // A skipped one, and one that is no longer published.
+    desk.h.app.remember("update_found", "0.5.0");
+    desk.h.app.remember("update_skipped", "0.5.0");
+    desk.open_again();
+    assert!(!desk.h.app.updates.has_news());
+    desk.h.app.remember("update_skipped", "0.4.9");
+    desk.world.answer(LIST, Answer::ok("[]"));
+    desk.open_again();
+    assert!(desk.h.app.updates.has_news());
+    desk.look();
+    desk.wait_until(UpdateStep::UpToDate);
+    desk.open_again();
+    assert!(!desk.h.app.updates.has_news());
+}
+
+#[test]
+fn a_connection_that_is_cut_is_not_a_refusal() {
+    let mut desk = Desk::new();
+    let list = r#"[{"tag_name":"v0.5.0","draft":false}]"#;
+    let cut = Answer {
+        cut_at: Some(20),
+        ..Answer::ok(list)
+    };
+    desk.world.answer(LIST, cut);
+    for _ in 0..3 {
+        desk.let_startup_pass();
+        desk.wait_for_answer();
+        let next = desk.next_check().as_secs();
+        assert!((3_500..=3_600).contains(&next), "{next}");
+        assert_eq!(desk.setting("update_next_check"), None);
+    }
+    assert_eq!(desk.checks(), 3);
+    // The next start asks again.
+    desk.world.answer(LIST, Answer::ok(list));
+    desk.open_again();
+    desk.let_startup_pass();
+    desk.wait_until(UpdateStep::Offer);
 }
 
 #[test]
@@ -470,6 +535,49 @@ fn the_first_time_it_says_so_before_asking_anything() {
     desk.wait_until(UpdateStep::Offer);
     assert!(!desk.h.sees(NOTICE));
     assert_eq!(desk.checks(), 1);
+}
+
+#[test]
+fn notice_does_not_cover_the_buttons_of_an_open_dialog() {
+    const NOTICE: &str = "DB Craft buscará versiones nuevas en GitHub";
+    for size in [[1280.0, 800.0], [1000.0, 650.0], [860.0, 540.0]] {
+        for what in ["connection_modal", "about_dialog", "command_palette"] {
+            // Opened before the notice, and after it.
+            for is_first in [true, false] {
+                let mut desk = Desk::first_time();
+                desk.h.screen = size.into();
+                if !is_first {
+                    desk.let_startup_pass();
+                    assert!(desk.h.sees(NOTICE));
+                }
+                match what {
+                    "connection_modal" => desk.h.app.conn_form.open = true,
+                    "about_dialog" => desk.h.app.open_about(),
+                    _ => desk.h.app.open_command_palette(),
+                }
+                desk.h.frame(Vec::new(), Modifiers::NONE);
+                desk.let_startup_pass();
+                assert!(desk.h.app.dialog_open());
+                let read = |desk: &Desk| desk.h.app.updating.as_ref().unwrap().notice_read_for();
+                let before = read(&desk);
+                let id = egui::Id::unique(what);
+                let dialog = desk.h.ctx.memory(|m| m.area_rect(id)).unwrap();
+                for (text, place) in desk.h.texts() {
+                    let layer = desk.h.ctx.layer_id_at(place).map(|layer| layer.id);
+                    let is_under = layer == Some(egui::Id::unique("toasts"));
+                    assert!(!(dialog.contains(place) && is_under), "{what}: {text}");
+                }
+                assert!(!desk.h.sees(NOTICE), "{size:?} {what}");
+                desk.h.pause(1.0);
+                assert_eq!(read(&desk), before);
+                assert_eq!(desk.checks(), 0);
+                desk.h.key(Modifiers::NONE, Key::Escape);
+                assert!(!desk.h.app.dialog_open());
+                desk.h.frame(Vec::new(), Modifiers::NONE);
+                assert!(desk.h.sees(NOTICE), "{size:?} {what}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -26,7 +26,11 @@ pub fn render_toasts(app: &mut DbCraftApp, ctx: &egui::Context, below: f32) {
     }
     let p = app.palette();
     let shadow = theme::modal_shadow(app.theme_mode);
-    let has_notice = app.updates.notice;
+    // It would cover the buttons of a dialog in a small window. It waits, and is not being read.
+    let has_notice = app.updates.notice && !app.dialog_open();
+    if !has_notice {
+        app.stop_reading_notice();
+    }
     let toasts = app.messages.active_toasts(Instant::now()).to_vec();
     let missed = app.messages.missed_toasts();
     if !toasts.is_empty() {
