@@ -14,13 +14,23 @@ use crate::error::StorageError;
 
 /// Until it is dropped. `None` if the store is in memory, where nobody else can be.
 pub(super) struct ConnectionLock {
-    _file: Option<File>,
+    file: Option<File>,
+}
+
+impl Drop for ConnectionLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: on Unix, a program that another thread is starting has a
+        // copy of it until it runs, and that copy would keep the connection busy.
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
+        }
+    }
 }
 
 impl AppStore {
     pub(super) fn lock_connection(&self, id: Uuid) -> Result<ConnectionLock, StorageError> {
         let Some(path) = self.lock_path(id) else {
-            return Ok(ConnectionLock { _file: None });
+            return Ok(ConnectionLock { file: None });
         };
         let mut options = File::options();
         let file = options
@@ -29,7 +39,7 @@ impl AppStore {
             .truncate(false)
             .open(path)?;
         match file.try_lock() {
-            Ok(()) => Ok(ConnectionLock { _file: Some(file) }),
+            Ok(()) => Ok(ConnectionLock { file: Some(file) }),
             Err(TryLockError::WouldBlock) => Err(StorageError::ConnectionBusy),
             Err(TryLockError::Error(err)) => Err(err.into()),
         }
@@ -62,7 +72,7 @@ pub(crate) struct ApproverLock {
 
 impl Drop for ApproverLock {
     fn drop(&mut self) {
-        // Closing the file is enough, but Windows may take its time.
+        // As above. And Windows may take its time after closing it.
         let _ = self.file.unlock();
     }
 }
@@ -104,5 +114,34 @@ impl AppStore {
             Err(TryLockError::WouldBlock) => Ok(true),
             Err(TryLockError::Error(err)) => Err(err.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::secrets::MemorySecretStore;
+
+    /// Another thread may be starting a program: until it is running, it has a copy of every open
+    /// file, and whoever has already finished must not go on being in the way.
+    #[test]
+    fn a_copy_of_the_file_does_not_keep_a_connection_busy() {
+        let folder = std::env::temp_dir().join(format!("dbcraft-lock-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let vault = Arc::new(MemorySecretStore::default());
+        let store = AppStore::open_at_path(&folder.join("db.sqlite"), vault).unwrap();
+        let id = Uuid::new_v4();
+
+        let first = store.lock_connection(id).unwrap();
+        let copy = first.file.as_ref().unwrap().try_clone().unwrap();
+        let second = store.lock_connection(id);
+        assert!(matches!(second, Err(StorageError::ConnectionBusy)));
+        drop(first);
+        drop(store.lock_connection(id).unwrap());
+
+        drop((copy, store));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
