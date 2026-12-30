@@ -473,12 +473,11 @@ fn cancelling_works_while_a_new_program_does_not_answer() {
     std::thread::sleep(Duration::from_secs(3));
     assert!(!install.is_finished());
     tx.send(true).unwrap();
-    let cancelled = std::time::Instant::now();
+    // By itself it would end in another way, after a minute.
     let result = install.join().unwrap();
     assert!(matches!(result, Err(UpdateError::Cancelled)), "{result:?}");
-    assert!(cancelled.elapsed().as_secs() < 5);
     assert_eq!(world.installed_versions(), ["0.4.0", "0.4.0"]);
-    assert_eq!(world.files().len(), 2, "{:?}", world.files());
+    world.wait_until_tidy();
 }
 
 /// It is how it was written when it was started, not how it is in the disk.

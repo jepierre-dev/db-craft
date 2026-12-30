@@ -3,7 +3,7 @@
 //! ```text
 //! lock      only one window at a time
 //! package   while it is downloaded
-//! new/      the new programs
+//! new-1/    the new programs
 //! old-1/    the previous programs, a `note` of what was being done, and `done` once there is
 //!           nothing to put back from here
 //! ```
@@ -84,20 +84,18 @@ impl UpdateFolder {
 
     /// Where the new programs go. Empty.
     pub fn new_programs(&self) -> Result<PathBuf, UpdateError> {
-        let path = self.path.join("new");
-        fs::create_dir(&path)?;
-        Ok(path)
+        self.numbered("new")
     }
 
-    /// Puts the new programs in place. If one fails, all of them are as before.
+    /// Puts the programs of `new` in place. If one fails, all of them are as before.
     /// `from` is the installed version, which may be later than that of this window.
     pub fn replace(
         &self,
+        new: &Path,
         names: &[String],
         from: Option<Version>,
         version: &Version,
     ) -> Result<(), UpdateError> {
-        let new = self.path.join("new");
         let sums = |name: &String| {
             let sum = |folder: &Path| {
                 let sum = sum_of_file(&folder.join(name))?;
@@ -106,7 +104,7 @@ impl UpdateFolder {
             Ok(Replaced {
                 name: name.clone(),
                 old: sum(&self.programs)?,
-                new: sum(&new)?,
+                new: sum(new)?,
             })
         };
         let note = Note {
@@ -114,7 +112,7 @@ impl UpdateFolder {
             to: version.clone(),
             programs: names.iter().map(sums).collect::<io::Result<_>>()?,
         };
-        let old = self.new_old()?;
+        let old = self.numbered("old")?;
         note.write(&old)?;
         let replaced = names.iter().try_for_each(|name| {
             let current = self.programs.join(name);
@@ -195,7 +193,7 @@ impl UpdateFolder {
             }
             // It may even be running already: an AI client can start it at any moment. The mark
             // goes first, so that nobody ever puts this one back.
-            let rejected = self.new_old().map_err(io::Error::other)?;
+            let rejected = self.numbered("old").map_err(io::Error::other)?;
             mark_done(&rejected)?;
             swap(&current, &previous, &rejected.join(&program.name))
         });
@@ -203,11 +201,11 @@ impl UpdateFolder {
         closed.map_err(|_| UpdateError::NotRestored(old.to_path_buf()))
     }
 
-    /// A folder of its own each time: a program that is still running cannot be deleted from the
-    /// last one.
-    fn new_old(&self) -> Result<PathBuf, UpdateError> {
+    /// A folder of its own each time: a program that is still running, or that the antivirus is
+    /// examining, cannot be deleted from the last one.
+    fn numbered(&self, name: &str) -> Result<PathBuf, UpdateError> {
         for number in 1.. {
-            let path = self.path.join(format!("old-{number}"));
+            let path = self.path.join(format!("{name}-{number}"));
             match fs::create_dir(&path) {
                 Ok(()) => return Ok(path),
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
@@ -218,18 +216,29 @@ impl UpdateFolder {
     }
 
     fn olds(&self) -> io::Result<Vec<PathBuf>> {
+        self.all_numbered("old-")
+    }
+
+    fn all_numbered(&self, start: &str) -> io::Result<Vec<PathBuf>> {
         let entries = fs::read_dir(&self.path)?.filter_map(Result::ok);
-        let is_old = |e: &fs::DirEntry| e.file_name().to_string_lossy().starts_with("old-");
-        let olds = entries.filter(is_old).map(|e| e.path());
-        Ok(olds.filter(|path| is_folder(path)).collect())
+        let is_one = |e: &fs::DirEntry| e.file_name().to_string_lossy().starts_with(start);
+        let found = entries.filter(is_one).map(|e| e.path());
+        Ok(found.filter(|path| is_folder(path)).collect())
+    }
+
+    /// What has not been installed. What is in use stays for another time.
+    fn clean_new(&self) {
+        let _ = fs::remove_file(self.package());
+        for new in self.all_numbered("new-").unwrap_or_default() {
+            let _ = fs::remove_dir_all(new);
+        }
     }
 
     /// The previous version stays until this program is the one that took its place, or a later
     /// one: that is how it is known that it can open. What cannot be deleted because it is running
     /// stays for another time.
     fn clean(&self) {
-        let _ = fs::remove_file(self.package());
-        let _ = fs::remove_dir_all(self.path.join("new"));
+        self.clean_new();
         for old in self.olds().unwrap_or_default() {
             let note = Note::read(&old, &known_programs());
             if !is_done(&old) || note.is_some_and(|note| note.to > self.current) {
@@ -248,8 +257,7 @@ impl UpdateFolder {
 
 impl Drop for UpdateFolder {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.package());
-        let _ = fs::remove_dir_all(self.path.join("new"));
+        self.clean_new();
         // With nothing else in it, the folder is not needed.
         let entries = fs::read_dir(&self.path).map(Iterator::count);
         if entries.is_ok_and(|count| count == 1) {
@@ -380,9 +388,9 @@ mod tests {
         /// As if the power had failed with that many programs in their place.
         fn cut_after(&self, replaced: usize) -> PathBuf {
             let folder = self.with_new();
-            let old = folder.new_old().unwrap();
+            let old = folder.numbered("old").unwrap();
             let sum = |path: PathBuf| sum_of_file(&path).unwrap().unwrap();
-            let new = folder.path.join("new");
+            let new = folder.path.join("new-1");
             let programs = self.names.iter().map(|name| Replaced {
                 name: name.clone(),
                 old: sum(self.dir.0.join(name)),
@@ -418,7 +426,9 @@ mod tests {
     fn replaces_everything_and_keeps_the_previous_one_until_the_next_start() {
         let world = World::new();
         let folder = world.with_new();
-        folder.replace(&world.names, Some(OLD), &NEW).unwrap();
+        folder
+            .replace(&folder.path.join("new-1"), &world.names, Some(OLD), &NEW)
+            .unwrap();
         drop(folder);
         assert_eq!(world.contents(), ["new", "new"]);
         let old = world.dir.0.join(NAME).join("old-1");
@@ -438,8 +448,10 @@ mod tests {
         let world = World::new();
         let folder = world.with_new();
         // The server is replaced before the app fails.
-        fs::remove_file(folder.path.join("new").join(&world.names[1])).unwrap();
-        assert!(folder.replace(&world.names, Some(OLD), &NEW).is_err());
+        fs::remove_file(folder.path.join("new-1").join(&world.names[1])).unwrap();
+        assert!(folder
+            .replace(&folder.path.join("new-1"), &world.names, Some(OLD), &NEW)
+            .is_err());
         assert_eq!(world.contents(), ["old", "old"]);
         drop(folder);
         world.tidy();
@@ -499,9 +511,11 @@ mod tests {
         }
         let folder = world.with_new();
         for name in &world.names {
-            fs::write(folder.path.join("new").join(name), "newer").unwrap();
+            fs::write(folder.path.join("new-1").join(name), "newer").unwrap();
         }
-        folder.replace(&world.names, None, &NEW).unwrap();
+        folder
+            .replace(&folder.path.join("new-1"), &world.names, None, &NEW)
+            .unwrap();
         drop(folder);
         world.tidy();
         assert_eq!(world.contents(), ["newer", "newer"]);
@@ -523,14 +537,14 @@ mod tests {
     fn without_hard_links_it_also_replaces() {
         let world = World::new();
         let folder = world.with_new();
-        let old = folder.new_old().unwrap();
+        let old = folder.numbered("old").unwrap();
         let name = &world.names[0];
         // The name is taken, so the link fails; the rename then takes its place.
         fs::write(old.join(name), "").unwrap();
         let current = world.dir.0.join(name);
         swap(
             &current,
-            &folder.path.join("new").join(name),
+            &folder.path.join("new-1").join(name),
             &old.join(name),
         )
         .unwrap();
@@ -561,10 +575,11 @@ mod tests {
         assert_eq!(world.contents(), ["old", "old"]);
         assert!(world.is_clean());
 
-        world
-            .with_new()
-            .replace(&world.names, Some(OLD), &NEW)
+        let folder = world.with_new();
+        folder
+            .replace(&folder.path.join("new-1"), &world.names, Some(OLD), &NEW)
             .unwrap();
+        drop(folder);
         world.tidy();
         world.tidy();
         assert_eq!(world.contents(), ["new", "new"]);

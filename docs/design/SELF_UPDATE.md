@@ -72,7 +72,11 @@ only safe within the same disk.
    antivirus or of another version is found out here, with nothing replaced yet.
 6. **Replace**, first `dbcraft-mcp` and then `dbcraft`.
 
-It can be cancelled until step 6, also while a new program does not answer. Closing the app only
+It can be cancelled until step 6, also while a new program does not answer or the antivirus is still
+looking at it: Windows does not return from starting a program until then, which takes several
+seconds, so that is done apart. If it starts after all, it is stopped at once. Each attempt has a
+folder of its own, `new-N`, because the files of the one before may still be in use; they are deleted
+when it ends. Closing the app only
 waits, up to 10 seconds, during step 6, which only takes some renames. `dbcraft-mcp` is only replaced if
 it was there: whoever deleted it does not get it back. The licences and the readme of the folder
 are not touched.
