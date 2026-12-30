@@ -20,7 +20,7 @@ pub fn render_discard_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let mut choice = None;
 
     let id = egui::Id::unique("discard_dialog");
-    let is_new = question::is_new(ctx, id);
+    let moment = question::watch(ctx, id, id);
     let modal = egui::Modal::new(id)
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
@@ -39,11 +39,11 @@ pub fn render_discard_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                 // While the copy is being written, the originals stay.
                 let ready = prompt.copy != CopyState::Saving;
                 let discard = theme::danger_button(&p, &label, ready);
-                if theme::clicked_once(&ui.add_enabled(ready, discard)) {
+                if moment.accepts_with_enter(&ui.add_enabled(ready, discard)) {
                     choice = Some(Choice::Discard);
                 }
                 let cancel = ui.add(theme::secondary_button(&p, "Cancelar"));
-                question::start_at(&cancel, is_new);
+                moment.start_at(&cancel);
                 if cancel.clicked() {
                     choice = Some(Choice::Cancel);
                 }

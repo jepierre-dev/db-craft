@@ -6,7 +6,7 @@ use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput};
 use crate::app::editing::editor_id;
 use crate::app::DbCraftApp;
 use crate::theme;
-use crate::views::{cell_inspector, find_bar};
+use crate::views::{cell_inspector, find_bar, question};
 
 /// Time and distance between two clicks that Windows takes for a double one by default.
 const DOUBLE_CLICK: (f64, f32) = (0.5, 8.0);
@@ -39,6 +39,7 @@ pub(super) struct HeldInput {
 struct Held {
     /// Whether what it was pressed for may go on.
     may_repeat: bool,
+    first: f64,
     last: f64,
     /// The window has gained or lost the keyboard since: it may have been let go of elsewhere.
     doubtful: bool,
@@ -95,11 +96,19 @@ impl HeldInput {
         }
         let held = Held {
             may_repeat,
+            first: now,
             last: now,
             doubtful: false,
         };
         self.down.insert(id, held);
         true
+    }
+
+    /// Whether a key that went down before that moment is still down. One that says nothing for
+    /// longer than any repetition was let go of elsewhere.
+    fn is_held_from_before(&self, moment: f64, now: f64) -> bool {
+        let mut held = self.down.values();
+        held.any(|h| h.first < moment && now - h.last < LONGEST_REPEAT)
     }
 
     /// Whether the last press is the second one of a double click. `None` if nothing changed.
@@ -143,6 +152,8 @@ fn may_repeat(key: Key, modifiers: Modifiers, target: Target) -> bool {
         Key::Space => matches!(target, Target::Line | Target::Search | Target::Lines),
         // Undo, redo, duplicate the line and erase as Backspace does.
         Key::Z | Key::Y | Key::D | Key::H if modifiers.command => true,
+        // With Ctrl it changes console, and on a Mac Ctrl is not `command`.
+        Key::Tab => !modifiers.ctrl && !modifiers.command,
         Key::Escape => false,
         key if is_function(key) => false,
         // Letters and signs that are being written.
@@ -162,6 +173,12 @@ impl DbCraftApp {
         if let Some(second) = self.held_input.second_click(&input.events, now) {
             theme::set_second_click(ctx, second);
         }
+        // The one that was just closed takes no more keys.
+        if !self.question_open() {
+            return;
+        }
+        let held = |moment| self.held_input.is_held_from_before(moment, now);
+        question::filter_keys(ctx, &mut input.events, now, held);
     }
 
     fn keyboard_target(&self, ctx: &Context) -> Target {

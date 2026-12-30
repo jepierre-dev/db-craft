@@ -8,7 +8,8 @@ Version 0.4.0, built on 2026-12-28 and measured with `scripts/measure.ps1`, on W
 
 | Metric | Median | Range | Samples |
 |---|---|---|---|
-| Binary size, without `dbcraft-mcp` | 23.7 MB | | 1 |
+| Binary size, published `dbcraft.exe` | 26.1 MB | | 1 |
+| Binary size, the build measured here | 23.7 MB | | 1 |
 | Startup to first frame | 182 ms | 153–207 ms | 15 launches |
 | Private memory, idle | 66 MB | 66–66 MB | 3 launches |
 | Working set, idle | 100 MB | 100–100 MB | 3 launches |
@@ -16,7 +17,9 @@ Version 0.4.0, built on 2026-12-28 and measured with `scripts/measure.ps1`, on W
 
 Startup changes from one run of the script to the next: two more gave 170 and 185 ms, and a build of the same day, a few changes earlier, 155 and 165 ms. Here 1 MB is 1,048,576 bytes.
 
-| Earlier versions | Binary | Startup | Private memory | Working set | CPU |
+Both sizes are of the same code and leave out `dbcraft-mcp`. The published file, the one in the Windows download of the release, has 27,408,896 bytes. GitHub Actions builds it with the MSVC toolchain and the C runtime inside (`+crt-static`), so that it needs nothing installed. The one measured here has 24,899,584 bytes and comes from the GNU toolchain (`x86_64-pc-windows-gnu`). The published one has 0.8 MB more of code, 1.3 MB more of read-only data and 0.3 MB more of function tables. How much of that is the compiler and how much the C runtime has not been measured, nor have the startup, memory and CPU of the published one.
+
+| Earlier versions | Binary, built here | Startup | Private memory | Working set | CPU |
 |---|---|---|---|---|---|
 | 0.3.0 | 20.0 MB | 147 ms | 67 MB | 109 MB | 0.0% |
 | 0.2.0 | 14.5 MB | 160 ms | 64 MB | 97 MB | 0.0% |

@@ -115,12 +115,13 @@ fn search(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette, canvas: Point) {
     let width = (ui.available_width() - ACTIONS_WIDTH).clamp(100.0, SEARCH_WIDTH);
     icons::draw_inline_icon(ui, 15.0, Icon::Search, p.text_muted);
     // Without a drawing there is nowhere to go to.
+    let hint = theme::keys(ui.ctx(), "Buscar tabla (Ctrl+F)");
     let field = ui.add_enabled(
         diagram.scene.is_some(),
         TextEdit::singleline(&mut diagram.search)
             .layouter(&mut exact_text::line())
             .id(id)
-            .hint_text(theme::placeholder("Buscar tabla (Ctrl+F)", p))
+            .hint_text(theme::placeholder(&hint, p))
             .margin(Margin::symmetric(7, 4))
             .desired_width(width + 14.0),
     );

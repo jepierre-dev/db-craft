@@ -2,6 +2,7 @@ mod brand;
 pub mod exact_text;
 pub mod fonts;
 pub mod icons;
+mod keys;
 mod named;
 pub mod palette;
 pub mod sql_highlight;
@@ -9,6 +10,7 @@ mod widgets;
 
 pub use brand::paint_brand_logo;
 pub use icons::Icon;
+pub use keys::{keys, keys_on};
 pub use named::{with_name, NamedButton};
 pub use palette::{Palette, ThemeMode};
 pub use widgets::*;

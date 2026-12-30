@@ -18,6 +18,8 @@ mod completion_diagram_tests;
 mod completion_flow_tests;
 mod connections;
 #[cfg(test)]
+mod console_keys_tests;
+#[cfg(test)]
 mod console_results_tests;
 mod consoles;
 mod design;
@@ -43,6 +45,8 @@ mod held_input_tests;
 #[cfg(test)]
 mod hidden_window_tests;
 #[cfg(test)]
+mod keys_tests;
+#[cfg(test)]
 mod parameter_keys_tests;
 mod parameters;
 #[cfg(test)]
@@ -50,6 +54,13 @@ mod parameters;
 pub(crate) mod postgres_turn;
 mod protection;
 mod queries;
+#[cfg(test)]
+mod question_tests;
+#[cfg(test)]
+mod quit_tests;
+// Only a Mac says it apart from closing the window.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+mod quit;
 pub(crate) mod results;
 mod saved_connections;
 #[cfg(test)]
@@ -78,6 +89,8 @@ mod vault_changes;
 mod vault_changes_tests;
 #[cfg(test)]
 mod vault_flow_tests;
+#[cfg(test)]
+mod welcome_tests;
 mod window;
 #[cfg(test)]
 mod write_accents_tests;
@@ -87,6 +100,8 @@ mod write_cut_tests;
 mod write_dialog_tests;
 #[cfg(test)]
 mod write_reading_tests;
+#[cfg(test)]
+mod write_size_tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -102,6 +117,8 @@ use uuid::Uuid;
 use crate::app::consoles::Autosave;
 use crate::app::held_input::HeldInput;
 use crate::app::protection::Protection;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub use crate::app::quit::QuitGate;
 use crate::app::updates::Updates;
 use crate::app::vault_changes::VaultChange;
 use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
@@ -223,6 +240,7 @@ pub struct DbCraftApp {
     pub(crate) command_palette_query: String,
     pub(crate) command_palette_selected: usize,
     pub(crate) close_confirmed: bool,
+    quit_gate: Option<Arc<QuitGate>>,
     held_input: HeldInput,
 
     // Appearance & layout, remembered between sessions
@@ -350,7 +368,10 @@ impl DbCraftApp {
             loading_nodes: HashSet::new(),
             loading_roots: false,
             explorer_filter: String::new(),
-            tabs: vec![QueryTab::new("Consola 1", DEFAULT_SQL)],
+            tabs: vec![QueryTab::new(
+                "Consola 1",
+                theme::keys(&cc.egui_ctx, DEFAULT_SQL),
+            )],
             active_tab_idx: 0,
             reveal_active_tab: false,
             focus_editor: false,
@@ -399,6 +420,7 @@ impl DbCraftApp {
             command_palette_query: String::new(),
             command_palette_selected: 0,
             close_confirmed: false,
+            quit_gate: None,
             held_input: HeldInput::default(),
             theme_mode,
             explorer_open,
@@ -454,24 +476,25 @@ impl DbCraftApp {
 
     /// True while a dialog owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.confirmation.is_some()
-            || self.ssh_prompt.is_some()
+        self.question_open()
             || self.agents.detail.is_some()
             || self.updates.open
             || self.about.open
-            || self.agent_writes.dialog.is_some()
-            || self.discard_prompt.is_some()
             || self.parameter_prompt.is_some()
             || self.conn_form.open
-            || self
-                .diagram
-                .as_ref()
-                .is_some_and(|d| d.refresh_prompt.is_some())
             || self.command_palette_open
-            || self
-                .tabs
-                .get(self.active_tab_idx)
-                .is_some_and(|t| t.show_diff_modal)
+    }
+
+    /// True while something waits to be accepted or refused.
+    fn question_open(&self) -> bool {
+        let diagram = self.diagram.as_ref();
+        let tab = self.tabs.get(self.active_tab_idx);
+        self.confirmation.is_some()
+            || self.ssh_prompt.is_some()
+            || self.agent_writes.dialog.is_some()
+            || self.discard_prompt.is_some()
+            || diagram.is_some_and(|d| d.refresh_prompt.is_some())
+            || tab.is_some_and(|t| t.show_diff_modal)
     }
 
     pub(crate) fn active_engine(&self) -> EngineKind {
@@ -510,6 +533,7 @@ impl eframe::App for DbCraftApp {
     /// What does not depend on being seen. It is also called while the window is minimized or
     /// covered, when `ui` is not.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.attend_quit();
         self.process_events(ctx);
         self.process_console_events();
         self.process_agent_events();
@@ -521,10 +545,12 @@ impl eframe::App for DbCraftApp {
         self.close_when_saved();
         self.guard_window_close(ctx);
         self.autosave_consoles();
+        self.update_quit();
     }
 
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
+        self.attend_quit();
         window::handle_resize_borders(ctx);
         views::diagram::handle_shortcuts(self, ctx);
         self.handle_shortcuts(ctx);
@@ -563,6 +589,7 @@ impl eframe::App for DbCraftApp {
         views::toasts::render_toasts(self, ctx, notice);
         // What was written in this frame. There may not be another one.
         self.autosave_consoles();
+        self.update_quit();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

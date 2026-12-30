@@ -34,8 +34,9 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
         about.map(|(target, _)| target.connection_id),
     );
     let id = egui::Id::unique("confirm_dialog").with((app.answered, content));
-    let is_new = question::is_new(ctx, id);
-    let modal = egui::Modal::new(egui::Id::unique("confirm_dialog"))
+    let modal = egui::Id::unique("confirm_dialog");
+    let moment = question::watch(ctx, modal, id);
+    let modal = egui::Modal::new(modal)
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
             ui.push_id(id, |ui| {
@@ -92,7 +93,7 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                     } else {
                         theme::danger_button(&p, confirmation.accept_label, !is_saving)
                     };
-                    accepted = theme::clicked_once(&ui.add_enabled(!is_saving, accept));
+                    accepted = moment.accepts_with_enter(&ui.add_enabled(!is_saving, accept));
                     if offers_script {
                         let label = if is_saving {
                             "Guardando..."
@@ -102,13 +103,13 @@ pub fn render_confirm_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                         let save = theme::secondary_button(&p, label);
                         let tip = "Guarda los cambios del diagrama como SQL y después continúa";
                         let save = ui.add_enabled(!is_saving, save).on_hover_text(tip);
-                        save_script = theme::clicked_once(&save);
+                        save_script = moment.accepts_with_enter(&save);
                     }
                     let cancel = ui.add(theme::secondary_button(
                         &p,
                         confirmation.action.cancel_label(),
                     ));
-                    question::start_at(&cancel, is_new);
+                    moment.start_at(&cancel);
                     cancelled = theme::clicked_once(&cancel);
                 });
             });

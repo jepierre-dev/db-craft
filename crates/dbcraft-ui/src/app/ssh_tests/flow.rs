@@ -92,11 +92,16 @@ fn holding_from_another_dialog(key: Key, lead: impl FnOnce(&mut World) -> &'stat
     w.h.wait_for("pregunta", |app| app.ssh_prompt.is_some());
     keep_holding(&mut w, key);
     assert!(question(&w).is_some() && !w.trusts(), "{button}, {key:?}");
-    w.focus("Confiar y conectar");
-    keep_holding(&mut w, key);
-    assert!(question(&w).is_some() && !w.trusts(), "{button}, {key:?}");
+    // Nor does the keyboard leave «Cancelar» meanwhile.
+    for _ in 0..4 {
+        w.h.key(Modifiers::NONE, Key::Tab);
+        keep_holding(&mut w, key);
+        assert!(question(&w).is_some() && !w.trusts(), "{button}, {key:?}");
+    }
 
     w.h.release(key);
+    w.settle();
+    w.focus("Confiar y conectar");
     w.h.key(Modifiers::NONE, key);
     let accepted = w.h.app.ssh_prompt.as_ref().is_none_or(|p| p.saving);
     assert_eq!(accepted, key == Key::Space, "a new press is another matter");
@@ -163,6 +168,7 @@ fn a_changed_key_can_only_be_forgotten_from_the_form() {
     assert_eq!(w.h.ctx.memory(|m| m.focused()), None);
     w.h.app.conn_form.name = "sin perder lo escrito".to_string();
     w.click("Olvidar la huella guardada...");
+    w.settle();
     w.click("Olvidar huella");
     w.h.wait_for("olvidar", |app| {
         let last = app.messages.entries().back();

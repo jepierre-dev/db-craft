@@ -31,12 +31,13 @@ pub fn render_tool_stripe(app: &mut DbCraftApp, root: &mut egui::Ui) {
                 ui.spacing_mut().item_spacing.y = 6.0;
 
                 // Database Explorer toggle
+                let explorer = theme::keys(ui.ctx(), "Explorador (Ctrl+B)");
                 if stripe_button(
                     ui,
                     &p,
                     Icon::Database,
                     app.explorer_open && !app.agents.open,
-                    "Explorador (Ctrl+B)",
+                    &explorer,
                 )
                 .clicked()
                 {

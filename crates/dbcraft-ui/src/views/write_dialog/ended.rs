@@ -3,11 +3,12 @@ use egui::{RichText, ScrollArea, Ui};
 
 use super::place::in_group;
 use super::text::{can_draw, wrapped};
-use super::{paragraph, safe_button, title, Choice, Moment};
+use super::{paragraph, safe_button, title, Choice};
 use crate::state::write_review::{ChangeSummary, WriteEnd};
 use crate::state::write_shown::{shown_group, shown_line, shown_message, UNCHECKED};
 use crate::theme::{self, Palette};
 use crate::views::count;
+use crate::views::question::Moment;
 
 pub fn running(
     change: &ChangeSummary,

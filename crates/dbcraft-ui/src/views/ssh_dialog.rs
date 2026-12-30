@@ -4,7 +4,7 @@ use egui::{Key, Label, RichText, TextEdit};
 use crate::app::DbCraftApp;
 use crate::state::{SshPrompt, SshQuestion, SshRetry};
 use crate::theme::{self, Palette};
-use crate::views::question::{deliberate, show_focus, SETTLE_SECONDS};
+use crate::views::question::{self, show_focus, Moment};
 
 enum Choice {
     Trust,
@@ -19,19 +19,18 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let Some(prompt) = &mut app.ssh_prompt else {
         return;
     };
-    let now = ctx.input(|i| i.time);
-    let appearing = prompt.shown_at.is_none();
-    let settled = now - *prompt.shown_at.get_or_insert(now) >= SETTLE_SECONDS;
+    let modal = egui::Id::unique("ssh_dialog");
+    let moment = question::watch(ctx, modal, modal.with(prompt.id));
     let mut choice = None;
 
-    let modal = egui::Modal::new(egui::Id::unique("ssh_dialog"))
+    let modal = egui::Modal::new(modal)
         .frame(theme::modal_frame(&p, mode))
         .show(ctx, |ui| {
             ui.set_width(480.0);
             choice = match prompt.question {
-                SshQuestion::UnknownHost { .. } => unknown_host(prompt, ui, &p, appearing, settled),
-                SshQuestion::Passphrase { .. } => passphrase(prompt, ui, &p, appearing),
-                _ => refused_host(prompt, ui, &p, appearing),
+                SshQuestion::UnknownHost { .. } => unknown_host(prompt, ui, &p, moment),
+                SshQuestion::Passphrase { .. } => passphrase(prompt, ui, &p, moment),
+                _ => refused_host(prompt, ui, &p, moment),
             };
         });
     // Clicking outside is ignored: a warning must not vanish by accident.
@@ -39,6 +38,11 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
         choice = Some(Choice::Close);
     }
 
+    let choice = choice.filter(|_| moment.settled);
+    if matches!(choice, Some(Choice::Close)) && has_text(&prompt.question) {
+        // It may have been the end of what was being written behind.
+        question::note_lost(ctx);
+    }
     match choice {
         Some(Choice::Trust) => app.trust_ssh_host(),
         Some(Choice::UsePassphrase) => app.accept_passphrase(),
@@ -47,12 +51,15 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     }
 }
 
+fn has_text(question: &SshQuestion) -> bool {
+    matches!(question, SshQuestion::Passphrase { text, .. } if !text.is_empty())
+}
+
 fn unknown_host(
     prompt: &SshPrompt,
     ui: &mut egui::Ui,
     p: &Palette,
-    appearing: bool,
-    settled: bool,
+    moment: Moment,
 ) -> Option<Choice> {
     let SshQuestion::UnknownHost { fingerprint } = &prompt.question else {
         return None;
@@ -85,10 +92,10 @@ fn unknown_host(
         };
         let trust = ui.add_enabled(!prompt.saving, theme::secondary_button(p, label));
         show_focus(ui, p, &trust);
-        if settled && deliberate(&trust) {
+        if moment.accepts(&trust) {
             choice = Some(Choice::Trust);
         }
-        if safe_button(ui, p, "Cancelar", appearing) {
+        if safe_button(ui, p, "Cancelar", moment) {
             choice = Some(Choice::Close);
         }
         if prompt.saving {
@@ -103,7 +110,7 @@ fn refused_host(
     prompt: &SshPrompt,
     ui: &mut egui::Ui,
     p: &Palette,
-    appearing: bool,
+    moment: Moment,
 ) -> Option<Choice> {
     let server = prompt.server();
     match &prompt.question {
@@ -139,14 +146,14 @@ fn refused_host(
         _ => {}
     }
     ui.add_space(16.0);
-    theme::button_row(ui, |ui| safe_button(ui, p, "Cerrar", appearing)).then_some(Choice::Close)
+    theme::button_row(ui, |ui| safe_button(ui, p, "Cerrar", moment)).then_some(Choice::Close)
 }
 
 fn passphrase(
     prompt: &mut SshPrompt,
     ui: &mut egui::Ui,
     p: &Palette,
-    appearing: bool,
+    moment: Moment,
 ) -> Option<Choice> {
     let retry = prompt.retry;
     let key = match prompt.config.ssh.as_ref().map(|ssh| &ssh.auth) {
@@ -172,7 +179,8 @@ fn passphrase(
             .desired_width(f32::INFINITY),
     );
     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    if appearing || (entered && text.is_empty()) {
+    moment.start_at(&field);
+    if entered && text.is_empty() {
         field.request_focus();
     }
     if *wrong && text.is_empty() {
@@ -192,7 +200,7 @@ fn passphrase(
             SshRetry::Test => "Probar",
         };
         let use_it = ui.add_enabled(!text.is_empty(), theme::primary_button(p, label));
-        if !text.is_empty() && (entered || theme::clicked_once(&use_it)) {
+        if !text.is_empty() && (entered || moment.accepts_with_enter(&use_it)) {
             choice = Some(Choice::UsePassphrase);
         }
         if theme::clicked_once(&ui.add(theme::secondary_button(p, "Cancelar"))) {
@@ -236,13 +244,10 @@ fn show_fingerprint(ui: &mut egui::Ui, p: &Palette, name: &str, key: &HostFinger
     ui.add_space(10.0);
 }
 
-/// Holds the focus from the start: a reflex Enter leaves everything as it was. Only then, or the
-/// Tab key would never get to the other buttons.
-fn safe_button(ui: &mut egui::Ui, p: &Palette, label: &str, appearing: bool) -> bool {
+/// Has the keyboard from the start: a reflex Enter leaves everything as it was.
+fn safe_button(ui: &mut egui::Ui, p: &Palette, label: &str, moment: Moment) -> bool {
     let button = ui.add(theme::secondary_button(p, label));
-    if appearing {
-        button.request_focus();
-    }
+    moment.start_at(&button);
     show_focus(ui, p, &button);
-    theme::clicked_once(&button)
+    moment.accepts_with_enter(&button)
 }

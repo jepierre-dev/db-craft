@@ -211,6 +211,7 @@ fn proposing_changes_needs_its_own_yes() {
         assert!(panel.sees(question));
         assert!(panel.sees("no se ejecuta nada sin que lo apruebes"));
         assert!(panel.sees("También podrán consultar sus filas"));
+        panel.h.pause(1.0);
         // Enter is «Cancelar», where the keyboard starts.
         panel.h.key(Modifiers::NONE, answer);
         assert!(!panel.sees(question));
@@ -322,6 +323,7 @@ fn no_way_of_saying_no_gives_more_than_there_was() {
         for answer in ["button", "enter", "escape", "close"] {
             panel.click("Lectura");
             assert!(panel.sees(safe_answer), "{level:?}");
+            panel.h.pause(1.0);
             match answer {
                 "button" => panel.click(safe_answer),
                 "enter" => panel.h.key(Modifiers::NONE, Key::Enter),

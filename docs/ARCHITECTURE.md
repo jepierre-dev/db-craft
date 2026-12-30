@@ -51,6 +51,23 @@ Cada conexión tiene un solo `SchemaCache`, que vive en `Sessions` y desaparece 
 - **Límites.** Una lectura cada vez y 30 s por intento. Tras un fallo no se repite sola hasta pasado un minuto. Un esquema que no cabe en memoria solo se vuelve a leer si se pide.
 - **Índice.** `IndexSlot` guarda el que usan las sugerencias. El nuevo se construye aparte y se cambia de golpe. Compara el modelo con el de la caché, porque el diagrama también pudo renovarla. Al desconectar se sigue completando con el último; al borrar la conexión se libera.
 
+## Nombres de las teclas
+
+Todo texto de la interfaz que nombre un atajo pasa por `theme::keys`, que recibe las teclas como en Windows (`Ctrl+Mayús+S`) y las da como en el sistema en uso: en un Mac, `Cmd` y `Opción`, salvo `Ctrl+Espacio`, `Ctrl+Tab` y `Ctrl+Mayús+Tab`: con Cmd los reserva macOS para Spotlight y para cambiar de aplicación. `Insert`, que sus teclados no tienen, es `Cmd+N` en el diagrama. `app/keys_tests.rs` recorre páginas, menús y ayudas en los dos sistemas. En estos documentos los atajos se escriben como en Windows.
+
+## Salir en un Mac
+
+Cmd+Q, el menú, el Dock y el cierre de sesión no pasan por el cierre de la ventana: macOS pregunta a la aplicación si puede terminar. `runtime/mac_quit.rs` responde con lo que dice `app/quit.rs`: si no hay nada que perder, termina; si lo hay, cancela y la ventana hace la misma pregunta que al cerrarla. Si la ventana lleva 10 s sin atender esa petición, la siguiente termina el programa. Un cierre de sesión cancelado así se repite tras contestar.
+
+## Preguntas
+
+Todo lo que se acepta o se rechaza pasa por `views/question.rs`: servidores SSH, cambios y permisos de agentes, producción, borrar, salir, descartar y aplicar filas editadas.
+
+- Una pregunta se asienta tras 0,6 s sin teclas. Cualquier tecla, también una mantenida desde antes, reinicia la espera. Hasta entonces el teclado sigue en la respuesta que no hace nada.
+- Esas teclas se quitan en `raw_input_hook`, antes de que egui mueva el foco con ellas. Quitarlas al dibujar el diálogo llega tarde.
+- `Moment::accepts` solo admite un clic que empezó con la pregunta asentada, un espacio nuevo sobre el botón o un lector de pantalla. `accepts_with_enter` admite también Enter; no se usa para confiar en un servidor ni para aprobar un cambio.
+- Si se perdió algo que se escribía en el formulario de conexión, `connection_modal/lost_writing.rs` lo dice junto al campo y vacía las contraseñas.
+
 ## Sugerencias de SQL
 
 La lógica está en `state/completion.rs` y `state/schema_watch.rs`, las teclas en `views/completion_field.rs` y `views/completion_events.rs`, el dibujo en `views/completion_popup.rs` y el trabajo de fondo en `runtime/completion.rs`.
@@ -59,7 +76,7 @@ La lógica está en `state/completion.rs` y `state/schema_watch.rs`, las teclas 
 
 | Situación | Qué pasa |
 |---|---|
-| `Ctrl+Espacio` | Siempre se pide. Si no hay nada que proponer, no se abre. |
+| `Ctrl+Espacio` | Siempre se pide. Si no hay nada que proponer, no se abre. En un Mac también es Ctrl, no Cmd: macOS reserva `Cmd+Espacio` para Spotlight. |
 | Letra, dígito, `_` o `"` | Se pide tras una pausa de 50 ms. |
 | `.`, o una `'` que abre una cadena | Se pide enseguida. |
 | Espacio | Solo con la lista abierta, o tras `FROM`, `JOIN`, `ON`, `UPDATE`, `INTO` o `SET`. |

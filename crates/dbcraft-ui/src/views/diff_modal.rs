@@ -3,6 +3,7 @@ use egui::{FontId, Key, RichText, TextEdit};
 
 use crate::app::DbCraftApp;
 use crate::theme::{self, exact_text, sql_highlight};
+use crate::views::question;
 
 /// Shows the exact SQL of the draft before writing anything to the database.
 pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
@@ -36,7 +37,10 @@ pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
     );
 
     let (mut close, mut apply, mut discard) = (false, false, false);
-    let modal = egui::Modal::new(egui::Id::unique("diff_modal"))
+    let modal = egui::Id::unique("diff_modal");
+    let moment = question::watch(ctx, modal, modal.with(tab_id));
+    moment.start_at_nobody(ctx);
+    let modal = egui::Modal::new(modal)
         .frame(theme::modal_frame(&p, app.theme_mode))
         .show(ctx, |ui| {
             ui.set_width(640.0);
@@ -94,14 +98,14 @@ pub fn render_diff_modal(app: &mut DbCraftApp, ctx: &egui::Context) {
                 if ui.add(theme::secondary_button(&p, "Copiar SQL")).clicked() {
                     ui.ctx().copy_text(sql.clone());
                 }
-                discard = theme::clicked_once(&ui.add(theme::danger_button(
+                discard = moment.accepts_with_enter(&ui.add(theme::danger_button(
                     &p,
                     "Descartar cambios",
                     true,
                 )));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let button = theme::primary_button(&p, "Aplicar cambios");
-                    apply = theme::clicked_once(&ui.add_enabled(!is_running, button));
+                    apply = moment.accepts_with_enter(&ui.add_enabled(!is_running, button));
                 });
             });
         });

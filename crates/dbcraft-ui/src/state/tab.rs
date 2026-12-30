@@ -10,13 +10,22 @@ use dbcraft_core::{
 use dbcraft_storage::{ConsoleFile, SavedConsole};
 use uuid::Uuid;
 
+use egui::os::OperatingSystem;
+
 use crate::state::large_text::is_large;
 use crate::state::sql_file;
 use crate::state::text_edit::floor_boundary;
 use crate::state::{ResultView, Script};
+use crate::theme::keys_on;
 
 pub const DEFAULT_SQL: &str = "-- Escribe tu consulta SQL y pulsa Ctrl+Enter para ejecutar\n\
 SELECT 'Bienvenido a DB Craft' AS mensaje, 1 AS version;";
+
+/// It names the keys of the system, and the consoles of another one may have been copied here.
+fn is_default(sql: &str) -> bool {
+    let systems = [OperatingSystem::Windows, OperatingSystem::Mac];
+    systems.iter().any(|os| sql == keys_on(*os, DEFAULT_SQL))
+}
 
 /// Unique in the whole app, so two texts can be told apart even if one replaces the other.
 static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
@@ -217,7 +226,7 @@ impl QueryTab {
 
     /// There is a text of the user here, so it deserves to be remembered.
     pub fn has_content(&self) -> bool {
-        self.file.is_some() || !(self.sql.trim().is_empty() || self.sql == DEFAULT_SQL)
+        self.file.is_some() || !(self.sql.trim().is_empty() || is_default(&self.sql))
     }
 
     pub fn is_running(&self) -> bool {

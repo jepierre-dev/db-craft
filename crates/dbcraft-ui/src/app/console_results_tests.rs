@@ -309,6 +309,7 @@ fn only_one_dialog_is_shown_and_hears_the_keyboard() {
     h.frame(Vec::new(), Modifiers::NONE);
     assert!(h.is_visible("confirm_dialog") && !h.is_visible("parameter_dialog"));
 
+    h.pause(1.0);
     // Enter lands on "Cancelar", not on running the query behind.
     h.key(Modifiers::NONE, Key::Enter);
     h.frame(Vec::new(), Modifiers::NONE);

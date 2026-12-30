@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
+use dbcraft_core::{ConnectionConfig, EngineKind, SshError, TlsMode};
 use dbcraft_storage::SavedAt;
 use uuid::Uuid;
 
@@ -46,6 +46,11 @@ pub struct ConnectionForm {
     /// The test waits for the stored password. Closing the form gives it up.
     pub test_read: Option<(PendingRead, Box<ConnectionConfig>)>,
     pub focus_first_field: bool,
+    /// The person has clicked or typed since the test began: the keyboard is already where they
+    /// want it.
+    pub touched: bool,
+    /// What failed in the last test, until it is known whether to go to the field to correct.
+    pub to_correct: Option<SshError>,
 }
 
 impl Default for ConnectionForm {
@@ -75,6 +80,8 @@ impl Default for ConnectionForm {
             test_id: None,
             test_read: None,
             focus_first_field: true,
+            touched: false,
+            to_correct: None,
         }
     }
 }

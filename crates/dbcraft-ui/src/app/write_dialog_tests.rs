@@ -165,10 +165,17 @@ fn what_was_on_its_way_when_it_opened_decides_nothing() {
     h.key(NONE, Key::Space);
     let approve = place(&mut h, APPROVE);
     click(&mut h, approve);
-    focus(&mut h, APPROVE);
+    for _ in 0..6 {
+        h.key(NONE, Key::Tab);
+        h.key(NONE, Key::Space);
+    }
+    // Nor does it when it has settled: the keyboard is still at rejecting.
+    h.pause(1.0);
     h.key(NONE, Key::Space);
-    assert_eq!(approvals(&mut h), 0);
-    assert!(matches!(stage(&h), Stage::Asking(_)));
+    assert!(matches!(
+        h.app.agent_writes.take_decisions()[..],
+        [WriteDecision::Reject { .. }]
+    ));
 }
 
 #[test]
@@ -178,13 +185,15 @@ fn a_held_space_neither_approves_nor_stops() {
     review(&mut h);
     // It has been read, and the question is not settled yet.
     h.pause(0.4);
-    focus(&mut h, APPROVE);
     for _ in 0..3 {
         h.press(NONE, Key::Space);
         h.pause(1.0);
     }
     assert_eq!(approvals(&mut h), 0);
+    assert!(matches!(stage(&h), Stage::Asking(_)), "nor rejects");
     h.release(Key::Space);
+    h.pause(1.0);
+    focus(&mut h, APPROVE);
     for _ in 0..3 {
         h.press(NONE, Key::Space);
         h.pause(1.0);
@@ -398,12 +407,18 @@ fn a_change_that_is_no_longer_valid_can_only_be_closed() {
 
 #[test]
 fn it_expires_in_front_of_the_user() {
-    // Real time: a busy computer needs a good part of it to draw the dialog.
-    let mut h = open(Sample {
-        lifetime: Duration::from_secs(5),
-        ..Sample::default()
+    let mut h = open(Sample::default());
+    // Real time, which only counts once the dialog is there. A computer so busy that it does not
+    // draw a frame in it gets more.
+    let last_seconds = [2, 4, 8].into_iter().any(|seconds| {
+        let ending = proposal(Sample {
+            lifetime: Duration::from_secs(seconds),
+            ..Sample::default()
+        });
+        h.app.agent_writes.dialog.as_mut().unwrap().stage = Stage::Asking(ending);
+        is_painted(&mut h, "0:0") && is_painted(&mut h, APPROVE)
     });
-    assert!(is_painted(&mut h, "0:0"));
+    assert!(last_seconds);
     h.wait_for("caducar", |app| {
         let dialog = app.agent_writes.dialog.as_ref().unwrap();
         matches!(dialog.stage, Stage::Stale(..))

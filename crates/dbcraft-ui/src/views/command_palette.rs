@@ -305,7 +305,7 @@ fn palette_row(ui: &mut egui::Ui, p: &Palette, entry: &Entry, selected: bool) ->
 
         let hint = theme::elided(
             ui,
-            entry.hint,
+            &theme::keys(ui.ctx(), entry.hint),
             FontId::proportional(11.5),
             p.text_secondary,
             120.0,

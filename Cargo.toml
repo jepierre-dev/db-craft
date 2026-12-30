@@ -33,6 +33,9 @@ eframe = { version = "0.38", default-features = false, features = ["accesskit", 
 egui = "0.38"
 egui_extras = { version = "0.38", default-features = false }
 futures-util = "0.3"
+# Only on a Mac, and the versions that eframe already brings in.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
 rfd = "0.18"
 rusqlite = { version = "0.41", features = ["backup", "bundled", "chrono", "column_decltype", "serde_json"] }
 russh = { version = "0.67", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa"] }

@@ -37,6 +37,11 @@ webbrowser.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 winit.workspace = true
 
+# To answer when the system wants the program to end.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit.workspace = true
+
 [dev-dependencies]
 rusqlite.workspace = true
 async-trait.workspace = true

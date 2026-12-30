@@ -46,13 +46,20 @@ impl DbCraftApp {
     fn show_failed_test(&mut self, config: &ConnectionConfig, error: &DbError) {
         self.conn_form.test_status = Some(Err(failure_text(config, error)));
         if let DbError::Ssh(error) = error {
-            self.conn_form.ssh.point_to(error);
+            self.conn_form.to_correct = Some(error.clone());
         }
     }
 
     /// Tests what the connection form says.
     pub(crate) fn test_connection(&mut self) {
+        self.conn_form.touched = false;
+        self.test_again();
+    }
+
+    /// The same test, with the answer to a question.
+    fn test_again(&mut self) {
         self.conn_form.test_status = None;
+        self.conn_form.to_correct = None;
         if !self.conn_form.validate() {
             return;
         }
@@ -221,7 +228,7 @@ impl DbCraftApp {
             return;
         };
         match prompt.retry {
-            SshRetry::Test if self.conn_form.open => self.test_connection(),
+            SshRetry::Test if self.conn_form.open => self.test_again(),
             SshRetry::Test => {}
             SshRetry::Connect if self.connecting.is_none() => {
                 self.start_connecting(prompt.config, remember);

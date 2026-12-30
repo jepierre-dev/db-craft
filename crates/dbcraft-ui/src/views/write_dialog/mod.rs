@@ -16,12 +16,12 @@ pub use place::target;
 pub use text::{can_draw, font as code_font};
 pub use text::{can_draw_in, countdown, single_line};
 
-use egui::{Color32, Event, Id, Key, Label, Response, RichText, Ui};
+use egui::{Color32, Id, Key, Label, Response, RichText, Ui};
 
 use crate::app::DbCraftApp;
 use crate::state::write_review::Stage;
 use crate::theme::{self, Palette};
-use crate::views::question;
+use crate::views::question::{self, Moment};
 
 const WIDTH: f32 = 720.0;
 
@@ -32,16 +32,6 @@ enum Choice {
     Close,
 }
 
-/// How each button of the dialog behaves in this frame.
-#[derive(Clone, Copy)]
-struct Moment {
-    is_new: bool,
-    /// Enough time has passed for the user to have seen what is asked.
-    settled: bool,
-    /// The last press of the mouse began when that was already so.
-    pressed_in_time: bool,
-}
-
 pub fn render_write_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     app.agent_writes.forget_expired();
     let p = app.palette();
@@ -49,36 +39,15 @@ pub fn render_write_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let Some(dialog) = &mut app.agent_writes.dialog else {
         return;
     };
-    let (now, is_focused, is_pressed) =
-        ctx.input(|i| (i.time, i.focused, i.pointer.primary_pressed()));
     // Another question, or this one after something hid it, starts over.
-    let is_new = question::is_new(
-        ctx,
-        Id::unique("write_dialog").with((dialog.number, dialog.step)),
-    );
-    // So does the way back from another program: the click that brings the window to the front is
-    // not an answer.
-    // While the window is minimized or covered there are no frames: it may have been left and come
-    // back to since the last one, and only the event tells.
-    let left = ctx.input(|i| i.events.contains(&Event::WindowFocused(false)));
-    let had_focus = std::mem::replace(&mut dialog.had_focus, is_focused) && !left;
-    let is_back = is_focused && !had_focus;
-    if is_new || is_back {
-        dialog.shown_at = now;
+    let modal = Id::unique("write_dialog");
+    let moment = question::watch(ctx, modal, modal.with((dialog.number, dialog.step)));
+    if moment.restarted {
         dialog.reading.look_away();
     }
-    if is_pressed {
-        dialog.pressed_at = now;
-    }
-    let settled_at = dialog.shown_at + question::SETTLE_SECONDS;
-    let moment = Moment {
-        is_new,
-        settled: is_focused && now >= settled_at,
-        pressed_in_time: dialog.pressed_at >= settled_at,
-    };
 
     let mut choice = None;
-    let modal = egui::Modal::new(Id::unique("write_dialog"))
+    let modal = egui::Modal::new(modal)
         .frame(theme::modal_frame(&p, mode))
         .show(ctx, |ui| {
             ui.set_width(WIDTH.min(ctx.content_rect().width() - 60.0));
@@ -126,11 +95,11 @@ fn paragraph(ui: &mut Ui, color: Color32, text: &str) {
 /// The one that changes nothing in the database. It has the keyboard from the start.
 fn safe_button(ui: &mut Ui, p: &Palette, label: &str, moment: Moment) -> bool {
     let button = ui.add(theme::secondary_button(p, label));
-    question::start_at(&button, moment.is_new);
+    moment.start_at(&button);
     pressed(ui, p, &button, moment)
 }
 
 fn pressed(ui: &Ui, p: &Palette, button: &Response, moment: Moment) -> bool {
     question::show_focus(ui, p, button);
-    moment.settled && theme::clicked_once(button)
+    moment.accepts_with_enter(button)
 }

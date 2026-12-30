@@ -1,4 +1,5 @@
 use dbcraft_core::{ConnectionConfig, DbError, HostFingerprint, SshError};
+use uuid::Uuid;
 
 /// Something about the SSH server that only the user can answer or has to know.
 pub enum SshQuestion {
@@ -39,8 +40,8 @@ pub struct SshPrompt {
     pub error: Option<String>,
     /// What to show if the user does not answer.
     pub unsolved: Option<DbError>,
-    /// When it appeared. A click already on its way must not accept anything.
-    pub shown_at: Option<f64>,
+    /// Tells it from the one that was on screen before.
+    pub id: Uuid,
 }
 
 impl SshPrompt {
@@ -76,7 +77,7 @@ impl SshPrompt {
             saving: false,
             error: None,
             unsolved: None,
-            shown_at: None,
+            id: Uuid::new_v4(),
         })
     }
 

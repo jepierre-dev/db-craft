@@ -99,10 +99,11 @@ pub fn render_cell_inspector(
                     if editable
                         && ui
                             .add(theme::primary_button(p, "Guardar en borrador"))
-                            .on_hover_text(
+                            .on_hover_text(theme::keys(
+                                ui.ctx(),
                                 "Ctrl+Enter. No se escribe en la base de datos hasta que \
                                  revises y apliques los cambios.",
-                            )
+                            ))
                             .clicked()
                     {
                         save = true;

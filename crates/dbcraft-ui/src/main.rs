@@ -95,7 +95,10 @@ fn main() -> eframe::Result<()> {
             let app = DbCraftApp::new(cc, registry, store, pool);
             let app = app.with_updates(updater);
             let app = app.with_browser(Arc::new(webbrowser::open));
-            let app = app.with_agent_writes();
+            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+            let mut app = app.with_agent_writes();
+            #[cfg(target_os = "macos")]
+            runtime::mac_quit::ask_before_quitting(app.quit_gate());
             Ok(Box::new(app.with_agent_apps(std::sync::Arc::new(|| {
                 AgentApps {
                     paths: ClientPaths::from_system(),

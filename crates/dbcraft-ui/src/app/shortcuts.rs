@@ -24,8 +24,10 @@ impl DbCraftApp {
         let new_tab = pressed(Key::T);
         let close_tab = pressed(Key::W);
         let toggle_explorer = pressed(Key::B);
-        let previous_tab = pressed_with_shift(Key::Tab);
-        let next_tab = pressed(Key::Tab);
+        // Ctrl on a Mac too: macOS changes application with Cmd+Tab.
+        let with_ctrl = |held| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | held, Key::Tab));
+        let previous_tab = with_ctrl(Modifiers::SHIFT);
+        let next_tab = with_ctrl(Modifiers::NONE);
         let refresh = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5));
 
         if self.command_palette_open && search {
@@ -69,6 +71,17 @@ impl DbCraftApp {
         }
     }
 
+    /// What would be lost by ending now, ready to show to the user.
+    pub(super) fn lost_on_exit(&self) -> Vec<String> {
+        let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
+        reasons.extend(self.design_lost_on_exit());
+        reasons.extend(self.text_lost_on_exit());
+        reasons.extend(self.vault_lost_on_exit());
+        reasons.extend(self.write_lost_on_exit());
+        reasons.extend(self.permission_lost_on_exit());
+        reasons
+    }
+
     /// Asks before closing the window when there is work that would be lost.
     pub(super) fn guard_window_close(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.viewport().close_requested()) {
@@ -91,12 +104,7 @@ impl DbCraftApp {
         if let Some(diagram) = &mut self.diagram {
             diagram.finish_draft();
         }
-        let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
-        reasons.extend(self.design_lost_on_exit());
-        reasons.extend(self.text_lost_on_exit());
-        reasons.extend(self.vault_lost_on_exit());
-        reasons.extend(self.write_lost_on_exit());
-        reasons.extend(self.permission_lost_on_exit());
+        let reasons = self.lost_on_exit();
         if reasons.is_empty() {
             return;
         }

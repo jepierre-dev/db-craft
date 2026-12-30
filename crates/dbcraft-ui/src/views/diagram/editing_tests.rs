@@ -5,6 +5,7 @@ use dbcraft_core::domain::schema::{
 };
 use dbcraft_core::EngineKind;
 use dbcraft_design::Edit;
+use egui::os::OperatingSystem;
 use egui::{vec2, Event, Key, Modifiers};
 
 use super::tests::{texts, Window};
@@ -89,6 +90,32 @@ fn a_table_is_created_named_and_dropped_without_a_mouse() {
     assert_eq!(names(&window), ["citas", "salas"]);
     press(&mut window, Modifiers::COMMAND, Key::Z);
     assert_eq!(names(&window), ["citas", "salas", "turnos"]);
+}
+
+#[test]
+fn a_mac_adds_with_a_key_that_it_has() {
+    for (os, creates) in [
+        (OperatingSystem::Mac, true),
+        (OperatingSystem::Windows, false),
+    ] {
+        let mut window = editor();
+        window.ctx.set_os(os);
+        press(&mut window, Modifiers::COMMAND, Key::N);
+        window.frame(Vec::new());
+        assert_eq!(names(&window).len() == 3, creates, "{os:?}");
+        if creates {
+            // The name is ready to be written, and the key did not get there.
+            write(&mut window, "turnos");
+            press(&mut window, Modifiers::NONE, Key::Enter);
+            assert_eq!(names(&window), ["citas", "salas", "turnos"]);
+            // With a table chosen, a column.
+            press(&mut window, Modifiers::COMMAND, Key::N);
+            let design = &window.diagram.editing.as_ref().unwrap().design;
+            let tables = &design.current().tables;
+            let new = tables.iter().find(|t| t.name.name == "turnos").unwrap();
+            assert_eq!(new.columns.len(), 2);
+        }
+    }
 }
 
 #[test]

@@ -48,14 +48,16 @@ fn tools(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) {
         Some(what) => format!("{verb} {what} ({keys})"),
         None => format!("Nada que {} ({keys})", verb.to_lowercase()),
     };
+    let keys = theme::keys(ui.ctx(), "Ctrl+Z");
     let button = theme::ghost_button(ui, p, "Deshacer", None, undo.is_some())
-        .on_hover_text(tip("Deshacer", undo, "Ctrl+Z"));
+        .on_hover_text(tip("Deshacer", undo, &keys));
     if button.clicked() {
         diagram.finish_draft();
         diagram.undo();
     }
+    let keys = theme::keys(ui.ctx(), "Ctrl+Y");
     let button = theme::ghost_button(ui, p, "Rehacer", None, redo.is_some())
-        .on_hover_text(tip("Rehacer", redo, "Ctrl+Y"));
+        .on_hover_text(tip("Rehacer", redo, &keys));
     if button.clicked() {
         diagram.redo();
     }
@@ -74,9 +76,10 @@ fn actions(diagram: &mut DiagramState, ui: &mut Ui, p: &Palette) -> Option<Reque
             request = Some(Request::CloseReview);
         }
     } else {
+        let tip = "Muestra el SQL y sus riesgos. No aplica nada todavía. (Ctrl+Enter)";
         let review = ui
             .add_enabled(has_changes, theme::primary_button(p, "Revisar cambios"))
-            .on_hover_text("Muestra el SQL y sus riesgos. No aplica nada todavía. (Ctrl+Intro)");
+            .on_hover_text(theme::keys(ui.ctx(), tip));
         if theme::clicked_once(&review) {
             diagram.start_review();
         }

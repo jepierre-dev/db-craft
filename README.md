@@ -14,7 +14,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
 
 ## Highlights
 
-- **100% Native Rust (`eframe`/`egui` + `tokio`)**: zero JVM, zero Electron, reactive repainting, and virtualized data grids. Version 0.4.0, measured on a Windows laptop, starts in 182 ms, takes 66 MB of private memory and uses 0.0% CPU when idle (medians): see [how it is measured](./docs/PERFORMANCE.md).
+- **100% Native Rust (`eframe`/`egui` + `tokio`)**: zero JVM, zero Electron, reactive repainting, and virtualized data grids. The published `dbcraft.exe` of version 0.4.0 is 26.1 MB. A build of that version, measured on a Windows laptop, starts in 182 ms, takes 66 MB of private memory and uses 0.0% CPU when idle (medians): see [how it is measured](./docs/PERFORMANCE.md).
 - **Multi-Engine Architecture**: Clean/Hexagonal workspace where `dbcraft-ui` is completely decoupled from engine drivers via `DatabaseDriver`, `DatabaseSession`, and `EngineCapabilities`.
 - **PostgreSQL + SQLite out of the box**:
   - **PostgreSQL (`tokio-postgres` + `rustls`)**: connections to other computers encrypted and verified by default, type mapping by OID, lossless `NUMERIC`, native `CancelToken`, `pg_catalog` lazy introspection, and column metadata even on 0-row queries.
@@ -31,7 +31,7 @@ An open-source, lightweight, native database client written **100% in Rust** —
   - Consoles come back the next time, encrypted, even after a crash.
   - Dark & Light IDE themes, live SQL syntax highlighting with line numbers, and bottom cell inspector.
   - Local persistence (`dbcraft-storage`) with passwords stored exclusively in the OS credential vault (`keyring`).
-  - Keyboard first: `Ctrl+K` search everywhere, `Ctrl+T`/`Ctrl+W`/`Ctrl+Tab` consoles, `Ctrl+B` explorer, `F5` refresh, arrow keys and `Ctrl+C` in the grid.
+  - Keyboard first: `Ctrl+K` search everywhere, `Ctrl+T`/`Ctrl+W`/`Ctrl+Tab` consoles, `Ctrl+B` explorer, `F5` refresh, arrow keys and `Ctrl+C` in the grid. On a Mac it is Cmd instead of Ctrl, except in `Ctrl+Tab` and in `Ctrl+Space` for suggestions, because macOS keeps those two with Cmd for itself.
   - Export to **CSV** (plain or spreadsheet-safe), **JSON**, and **SQL `INSERT`**, per-cell/row clipboard copy, Table Structure/DDL inspector, `EXPLAIN`, and inline grid editing with SQL diff preview, applied all or nothing.
 
 ## Status

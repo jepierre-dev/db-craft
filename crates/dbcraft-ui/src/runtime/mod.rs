@@ -6,6 +6,8 @@ pub mod consoles;
 mod design;
 pub mod events;
 pub mod host_keys;
+#[cfg(target_os = "macos")]
+pub mod mac_quit;
 mod results;
 mod sessions;
 pub mod sql_files;
