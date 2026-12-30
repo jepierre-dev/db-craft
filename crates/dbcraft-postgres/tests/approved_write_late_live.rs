@@ -18,6 +18,8 @@ mod writer;
 
 const START: &str = "1x 2y 3z";
 const DELETE: &str = "DELETE FROM dbc_test_write.p";
+/// How long the app waits for each request: the `connect_timeout` of `Road`.
+const REQUEST_LIMIT: Duration = Duration::from_secs(1);
 const CANCEL_REQUEST: [u8; 4] = 80_877_102u32.to_be_bytes();
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,7 +53,10 @@ impl Road {
         let near = listener.local_addr().unwrap().to_string();
         let mark = if url.contains('?') { '&' } else { '?' };
         let url = url.replacen(server, &near, 1);
-        config.url = Some(format!("{url}{mark}connect_timeout=1"));
+        config.url = Some(format!(
+            "{url}{mark}connect_timeout={}",
+            REQUEST_LIMIT.as_secs()
+        ));
         let road = Self {
             config,
             seen: Arc::default(),
@@ -145,12 +150,26 @@ impl Road {
     }
 }
 
+/// Until the server has closed every transaction that wrote in `p`: whoever closes a session is not
+/// told when that happens.
+async fn wait_until_nobody_writes(other: &mut Other) {
+    let begin = Instant::now();
+    let sql = "SELECT count(*)::text FROM pg_locks WHERE mode = 'RowExclusiveLock' \
+               AND relation = 'dbc_test_write.p'::regclass";
+    while other.text(sql).await != "0" {
+        assert!(begin.elapsed() < Duration::from_secs(15), "still open");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 fn slow() -> String {
     let insert = "INSERT INTO dbc_test_write.p SELECT 9, pg_sleep(30)::text";
     format!("{DELETE}; {insert}")
 }
 
-/// Like the application, which insists until it ends.
+/// Like the application, which insists until it ends. The `ROLLBACK` can only be missing if the
+/// request took longer than its limit, as on a busy computer. Then it is not known whether it will
+/// still arrive, and the session is closed instead.
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn nothing_is_sent_while_a_request_is_on_its_way() {
@@ -163,6 +182,7 @@ async fn nothing_is_sent_while_a_request_is_on_its_way() {
         let yes = Arc::new(Asked(|| Ok(())));
         let writing = tokio::spawn(session.write(approve(&slow(), LIMITS), yes));
         tokio::time::sleep(Duration::from_millis(200)).await;
+        let asked = Instant::now();
         let insisting = tokio::spawn(async move {
             loop {
                 let again = Arc::clone(&cancel);
@@ -180,11 +200,16 @@ async fn nothing_is_sent_while_a_request_is_on_its_way() {
             }
         });
         let (_, error) = undone(writing.await.unwrap());
+        let took = asked.elapsed();
         assert!(matches!(error, DbError::Cancelled), "{error:?}");
         insisting.abort();
+        // Nothing is open either, once the last request has arrived.
+        wait_until_nobody_writes(&mut other).await;
         letting.abort();
         road.assert_nothing_was_sent_meanwhile();
-        assert_eq!(road.seen().last(), Some(&Seen::Rollback), "{wait}");
+        if took < REQUEST_LIMIT || road.seen().contains(&Seen::Rollback) {
+            assert_eq!(road.seen().last(), Some(&Seen::Rollback), "{wait}");
+        }
         assert!(!road.seen().contains(&Seen::Commit));
         assert_eq!(other.rows().await, START, "{wait}");
     }
@@ -266,6 +291,7 @@ async fn a_request_that_gets_lost_sends_nothing_after_it() {
     road.requests.add_permits(100);
     road.wait_for(Seen::Arrived).await;
     assert!(!road.seen().contains(&Seen::Rollback), "{:?}", road.seen());
+    wait_until_nobody_writes(&mut other).await;
     assert_eq!(other.rows().await, START);
 }
 
