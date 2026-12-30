@@ -217,3 +217,67 @@ fn escape_says_no_at_once_and_the_next_key_is_not_lost() {
     case.h.type_text("1");
     assert_eq!(case.h.sql(), "SELECT 1");
 }
+
+/// Everything that was done while the app was stalled arrives together in the next frame.
+#[test]
+fn what_is_pressed_during_a_stall_accepts_nothing() {
+    for new in CASES {
+        let mut other = new();
+        other.idle(60);
+        let at = place(&mut other.h, other.accept);
+        for (seen, stall) in [(1, 0.62), (2, 0.62), (2, 5.0), (10, 5.0)] {
+            let mut case = new();
+            case.idle(seen);
+            case.h.time += stall;
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: NONE,
+            };
+            let click = vec![Event::PointerMoved(at), button(true), button(false)];
+            case.h.frame(click, NONE);
+            case.idle(1);
+            let accepted = (case.is_accepted)(&mut case.h);
+            assert!(!accepted, "«{}»: click, {seen}, {stall}", case.accept);
+            for key in [Key::Tab, Key::ArrowLeft, Key::ArrowRight] {
+                for last in [Key::Space, Key::Enter] {
+                    let mut case = new();
+                    case.idle(seen);
+                    case.h.time += stall;
+                    case.h.key(NONE, key);
+                    case.idle(1);
+                    case.h.key(NONE, last);
+                    let accepted = (case.is_accepted)(&mut case.h);
+                    let name = case.accept;
+                    assert!(!accepted, "«{name}»: {key:?} {last:?}, {seen}, {stall}");
+                }
+            }
+        }
+    }
+}
+
+/// egui only draws when something happens: the question has to ask for the frames it needs.
+#[test]
+fn a_question_settles_by_itself_without_touching_anything() {
+    for new in CASES {
+        let mut case = new();
+        let mut waited = 0.0;
+        loop {
+            let output = case.h.frame(Vec::new(), NONE);
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            if delay > std::time::Duration::from_secs(1) || waited > 3.0 {
+                break;
+            }
+            let delay = delay.as_secs_f64().max(1.0 / 60.0);
+            case.h.time += delay - 1.0 / 60.0;
+            waited += delay;
+        }
+        assert!(waited >= 0.5, "«{}» rests after {waited}", case.accept);
+        // Much later, the first thing that is done counts.
+        case.h.time += 30.0;
+        case.focus();
+        case.h.key(NONE, Key::Space);
+        assert!((case.is_accepted)(&mut case.h), "«{}»", case.accept);
+    }
+}

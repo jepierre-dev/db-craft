@@ -16,6 +16,8 @@ pub(crate) mod completion;
 mod completion_diagram_tests;
 #[cfg(test)]
 mod completion_flow_tests;
+#[cfg(test)]
+mod confirm_kinds_tests;
 mod connections;
 #[cfg(test)]
 mod console_keys_tests;

@@ -304,3 +304,34 @@ fn a_text_that_lost_letters_stays_and_the_form_says_so() {
     w.settle();
     assert!(!w.shows(INCOMPLETE));
 }
+
+#[test]
+fn what_is_pressed_during_a_stall_does_not_trust_the_server() {
+    let mut other = asked();
+    other.settle();
+    let at = other.place(TRUST);
+    for (seen, stall) in [(0, 0.62), (1, 0.62), (2, 0.62), (2, 5.0)] {
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: NONE,
+        };
+        let mut w = asked();
+        idle(&mut w, seen);
+        w.h.time += stall;
+        let click = vec![Event::PointerMoved(at), button(true), button(false)];
+        w.h.frame(click, NONE);
+        idle(&mut w, 1);
+        assert!(!accepted(&w), "click after {seen} frames and {stall} s");
+        for key in [Key::Tab, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp] {
+            let mut w = asked();
+            idle(&mut w, seen);
+            w.h.time += stall;
+            w.h.key(NONE, key);
+            idle(&mut w, 1);
+            space(&mut w);
+            assert!(!accepted(&w), "{key:?} after {seen} frames and {stall} s");
+        }
+    }
+}

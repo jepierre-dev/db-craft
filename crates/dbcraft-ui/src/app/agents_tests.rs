@@ -95,6 +95,11 @@ impl Panel {
         })
     }
 
+    /// Where the applications keep their files.
+    pub fn home(&self) -> std::path::PathBuf {
+        self.dir.0.join("home")
+    }
+
     fn close_window(&mut self) {
         self.h.close_window();
     }

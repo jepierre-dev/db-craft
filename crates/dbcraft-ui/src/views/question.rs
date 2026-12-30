@@ -1,6 +1,8 @@
 //! What every question has in common: it starts at the answer that does nothing, and only accepts
 //! what was pressed for it. A key or a click on its way to what was there before is not an answer.
 
+use std::time::Duration;
+
 use egui::accesskit::Action;
 use egui::text_edit::TextEditState;
 use egui::{
@@ -8,9 +10,11 @@ use egui::{
     Stroke, StrokeKind, Ui,
 };
 
+use crate::state::write_reading::LONGEST_FRAME;
 use crate::theme::{self, Palette};
 
-/// Time to notice a question, without any key.
+/// Time to notice a question, without any key. Only what is spent drawing it counts: if the app
+/// stalls, the person may have pressed something before seeing anything.
 pub const SETTLE_SECONDS: f64 = 0.6;
 
 /// What is known of the question on screen between frames.
@@ -18,10 +22,44 @@ pub const SETTLE_SECONDS: f64 = 0.6;
 struct Watch {
     question: Id,
     pass: u64,
-    /// When it appeared, or the last sign after that of somebody who had not noticed it.
-    since: f64,
-    pressed_at: f64,
+    /// For how long it has been there since it appeared, or since the last sign after that of
+    /// somebody who had not noticed it.
+    seen_for: f64,
+    /// When that was last added up.
+    looked_at: f64,
+    /// When it was enough.
+    settled_at: Option<f64>,
+    /// The last press of the mouse began after that.
+    pressed_in_time: bool,
     had_focus: bool,
+}
+
+impl Watch {
+    fn new(question: Id, pass: u64, now: f64, had_focus: bool) -> Self {
+        Self {
+            question,
+            pass,
+            seen_for: 0.0,
+            looked_at: now,
+            settled_at: None,
+            pressed_in_time: false,
+            had_focus,
+        }
+    }
+
+    fn start_again(&mut self, now: f64) {
+        *self = Self::new(self.question, self.pass, now, self.had_focus);
+    }
+
+    /// Adds the time since the last frame. Twice in the same one adds nothing.
+    fn look(&mut self, now: f64) {
+        self.seen_for += (now - self.looked_at).clamp(0.0, LONGEST_FRAME);
+        self.looked_at = now;
+        // Adding up steps does not give the exact number.
+        if self.settled_at.is_none() && self.seen_for >= SETTLE_SECONDS - 1e-6 {
+            self.settled_at = Some(now);
+        }
+    }
 }
 
 /// How the buttons of the question behave in this frame.
@@ -62,13 +100,8 @@ pub fn watch(ctx: &Context, modal: Id, question: Id) -> Moment {
         let left = i.events.contains(&Event::WindowFocused(false));
         (i.time, i.focused, i.pointer.primary_pressed(), left)
     });
-    let mut watch = last.unwrap_or(Watch {
-        question,
-        pass,
-        since: now,
-        pressed_at: f64::NEG_INFINITY,
-        had_focus: is_focused,
-    });
+    let mut watch = last.unwrap_or(Watch::new(question, pass, now, is_focused));
+    watch.look(now);
     // The click that brings the window to the front is not an answer either.
     let is_back = is_focused && (!watch.had_focus || left);
     let restarted = last.is_none() || is_covered || is_back;
@@ -76,15 +109,18 @@ pub fn watch(ctx: &Context, modal: Id, question: Id) -> Moment {
     let is_writing =
         !is_in_a_text(ctx) && ctx.input(|i| i.events.iter().any(|e| writes(e) && !is_space(e)));
     if restarted || is_writing {
-        watch.since = now;
+        watch.start_again(now);
     }
     if is_pressed {
-        watch.pressed_at = now;
+        watch.pressed_in_time = watch.settled_at.is_some();
     }
     watch.pass = pass;
     watch.had_focus = is_focused;
-    let settled_at = watch.since + SETTLE_SECONDS;
-    let settled = is_focused && now >= settled_at;
+    if watch.settled_at.is_none() && is_focused && !is_covered {
+        // Without frames the time would not go by.
+        ctx.request_repaint_after(Duration::from_secs_f64(LONGEST_FRAME / 2.0));
+    }
+    let settled = is_focused && watch.settled_at.is_some();
     if !settled && !is_covered {
         ctx.input_mut(|i| drop_keys(&mut i.events))
             .then(|| note_lost(ctx));
@@ -98,7 +134,7 @@ pub fn watch(ctx: &Context, modal: Id, question: Id) -> Moment {
     Moment {
         restarted,
         settled,
-        pressed_in_time: watch.pressed_at >= settled_at,
+        pressed_in_time: watch.pressed_in_time,
     }
 }
 
@@ -118,15 +154,17 @@ pub fn filter_keys(
     let Some(mut watch) = ctx.data(|d| d.get_temp::<Watch>(id)) else {
         return;
     };
-    let settled_at = watch.since + SETTLE_SECONDS;
-    let is_held = held_from_before(settled_at);
-    if now >= settled_at && !is_held {
+    watch.look(now);
+    // Until then, any that is down.
+    let is_held = held_from_before(watch.settled_at.unwrap_or(f64::INFINITY));
+    if watch.settled_at.is_some() && !is_held {
+        ctx.data_mut(|d| d.insert_temp(id, watch));
         return;
     }
     if is_held || events.iter().any(is_from_keyboard) {
-        watch.since = now;
-        ctx.data_mut(|d| d.insert_temp(id, watch));
+        watch.start_again(now);
     }
+    ctx.data_mut(|d| d.insert_temp(id, watch));
     if drop_keys(events) {
         note_lost(ctx);
     }

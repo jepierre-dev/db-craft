@@ -532,7 +532,7 @@ fn the_click_that_brings_the_window_back_is_not_an_answer() {
             if held < 0.6 {
                 assert!(matches!(stage(&h), Stage::Asking(_)), "{label}, {held}");
                 // And then it goes on as always.
-                in_window(&mut h, 1.0, true, Vec::new());
+                h.pause(1.0);
                 click(&mut h, button);
                 assert_eq!(h.app.agent_writes.take_decisions().len(), 1);
             }
@@ -582,7 +582,7 @@ fn coming_back_from_the_taskbar_starts_again() {
     // What was read stays read. What starts again is the wait before a press counts.
     in_window(&mut h, 0.1, true, vec![press(false)]);
     assert_eq!(approvals(&mut h), 0);
-    in_window(&mut h, 1.0, true, Vec::new());
+    h.pause(1.0);
     click(&mut h, button);
     assert_eq!(approvals(&mut h), 1);
 }

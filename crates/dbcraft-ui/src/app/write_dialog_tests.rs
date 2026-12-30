@@ -634,3 +634,28 @@ fn the_panel_says_how_many_are_waiting() {
     // Nobody can turn the permission on yet.
     assert!(!is_painted(&mut h, "Escritura"));
 }
+
+#[test]
+fn what_is_pressed_during_a_stall_does_not_approve() {
+    // A short change: all of it is in sight from the beginning.
+    let mut other = open(Sample::default());
+    let at = place(&mut other, APPROVE);
+    for stall in [0.62, 5.0] {
+        let mut h = Harness::in_memory();
+        receive(&mut h, Sample::default());
+        review(&mut h);
+        h.time += stall;
+        click(&mut h, at);
+        assert_eq!(approvals(&mut h), 0, "click after {stall} s");
+        for key in [Key::Tab, Key::ArrowLeft, Key::ArrowRight] {
+            let mut h = Harness::in_memory();
+            receive(&mut h, Sample::default());
+            review(&mut h);
+            h.time += stall;
+            h.key(NONE, key);
+            h.frame(Vec::new(), NONE);
+            h.key(NONE, Key::Space);
+            assert_eq!(approvals(&mut h), 0, "{key:?} after {stall} s");
+        }
+    }
+}

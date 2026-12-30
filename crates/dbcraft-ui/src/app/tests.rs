@@ -182,9 +182,9 @@ impl Harness {
 
     /// Lets time pass, for what depends on the clock of the interface.
     pub fn pause(&mut self, seconds: f64) {
-        // What is read only counts the time of its frames.
+        // What is asked and what is read only count the time of their frames.
         let mut left = seconds;
-        while left > LONGEST_FRAME && self.app.agent_writes.dialog.is_some() {
+        while left > LONGEST_FRAME && self.app.question_open() {
             // The frame adds its own.
             self.time += LONGEST_FRAME - 1.0 / 60.0;
             left -= LONGEST_FRAME;
