@@ -1,7 +1,8 @@
 use chrono::Local;
-use egui::{FontId, Key, RichText, ScrollArea, TextEdit};
+use egui::text::TextWrapping;
+use egui::{FontId, Key, Label, RichText, ScrollArea, TextEdit};
 
-use super::activity::{detail, outcome_color, title};
+use super::activity::{detail, has_group, outcome_color, title, GROUP_NOW};
 use super::wrapped;
 use crate::app::DbCraftApp;
 use crate::theme::{self, exact_text, sql_highlight};
@@ -27,7 +28,18 @@ pub fn render_call_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                 theme::status_dot(ui, outcome_color(entry.outcome, &p), true);
                 ui.label(RichText::new(facts.join(" · ")).color(p.text_secondary));
             });
-            wrapped(ui, &detail(entry), p.text_secondary);
+            let mut text = detail(&app.agents, entry, None, 12.5, &p);
+            // However long the names are, the buttons stay in the window. The label has the rest.
+            text.wrap = TextWrapping {
+                max_width: ui.available_width(),
+                max_rows: 4,
+                ..TextWrapping::default()
+            };
+            let text = ui.fonts_mut(|f| f.layout_job(text));
+            ui.add(Label::new(text));
+            if has_group(&app.agents, entry) {
+                wrapped(ui, GROUP_NOW, p.text_muted);
+            }
 
             if let Some(sql) = &entry.sql {
                 ui.add_space(8.0);

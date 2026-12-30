@@ -4,8 +4,8 @@ use uuid::Uuid;
 
 use crate::app::DbCraftApp;
 use crate::runtime::{FileCommand, FileEvent, SaveError, UiCommand};
+use crate::state::file_name;
 use crate::state::{Confirmation, ConfirmedAction, Level};
-use crate::views::file_name;
 
 impl DbCraftApp {
     pub(crate) fn open_sql_file(&mut self) {

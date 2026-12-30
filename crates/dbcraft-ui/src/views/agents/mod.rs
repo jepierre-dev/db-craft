@@ -2,6 +2,7 @@
 mod access;
 mod activity;
 mod apps;
+mod connections;
 mod detail;
 
 pub use detail::render_call_dialog;
@@ -43,8 +44,10 @@ pub fn render_agents_panel(app: &mut DbCraftApp, root: &mut egui::Ui) {
             theme::hairline(ui, p.border);
             ui.add_space(8.0);
             match app.agents.tab {
-                AgentsTab::Access => scroll(ui, |ui| access::render(app, ui, &p)),
-                AgentsTab::Apps => scroll(ui, |ui| apps::render(app, ui, &p)),
+                AgentsTab::Access => {
+                    scroll(ui, "agents_access_scroll", |ui| access::render(app, ui, &p))
+                }
+                AgentsTab::Apps => scroll(ui, "agents_apps_scroll", |ui| apps::render(app, ui, &p)),
                 AgentsTab::Activity => activity::render(app, ui, &p),
             }
         });
@@ -107,9 +110,10 @@ fn tabs(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
     });
 }
 
-fn scroll(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+/// Each tab stays where it was left.
+fn scroll(ui: &mut egui::Ui, id: &str, content: impl FnOnce(&mut egui::Ui)) {
     ScrollArea::vertical()
-        .id_salt("agents_scroll")
+        .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             // The bar floats over the content: this keeps it off the buttons.

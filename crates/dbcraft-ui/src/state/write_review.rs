@@ -28,6 +28,8 @@ pub struct WriteProposal {
     id: Uuid,
     sql: Arc<str>,
     target: WriteTarget,
+    /// Of the connection, so that the user knows which one it is. It decides nothing.
+    group: Option<String>,
     review: WriteReview,
     /// What its statements would change in tables they do not name. Empty until it is looked at.
     foresight: Foresight,
@@ -55,6 +57,7 @@ impl WriteProposal {
             id,
             sql: content.sql.into(),
             target,
+            group: None,
             review,
             foresight: Foresight::default(),
             max_rows: content.max_rows,
@@ -75,6 +78,14 @@ impl WriteProposal {
 
     pub fn target(&self) -> &WriteTarget {
         &self.target
+    }
+
+    pub fn group(&self) -> Option<&str> {
+        self.group.as_deref()
+    }
+
+    pub fn set_group(&mut self, group: Option<&str>) {
+        self.group = group.map(str::to_string);
     }
 
     pub fn statements(&self) -> &[ReviewedStatement] {
@@ -169,6 +180,7 @@ pub enum Stage {
 /// What is left to show of a proposal that has been handed over.
 pub struct ChangeSummary {
     pub connection: String,
+    pub group: Option<String>,
     /// First word of each statement.
     pub statements: Vec<String>,
     pub engine: EngineKind,
@@ -185,6 +197,7 @@ impl ChangeSummary {
         };
         Self {
             connection: proposal.target.name.clone(),
+            group: proposal.group.clone(),
             statements: proposal.statements().iter().map(verb).collect(),
             engine: proposal.target.engine,
             unchecked: proposal.foresight.incomplete,
@@ -221,6 +234,7 @@ impl WriteDialog {
         let gone = Stage::Ended(
             ChangeSummary {
                 connection: String::new(),
+                group: None,
                 statements: Vec::new(),
                 engine: EngineKind::Sqlite,
                 unchecked: false,
@@ -433,6 +447,7 @@ pub mod samples {
         pub lifetime: Duration,
         /// Another one each time if it is not said.
         pub connection: Option<Uuid>,
+        pub name: &'static str,
         pub engine: EngineKind,
         pub foresight: Foresight,
     }
@@ -446,6 +461,7 @@ pub mod samples {
                 reason: Some("Corregir los pedidos duplicados"),
                 lifetime: PROPOSAL_LIFETIME,
                 connection: None,
+                name: "ventas",
                 engine: EngineKind::Postgres,
                 foresight: Foresight::default(),
             }
@@ -470,6 +486,7 @@ pub mod samples {
         if let Some(id) = sample.connection {
             target.connection_id = id;
         }
+        target.name = sample.name.to_string();
         target.engine = sample.engine;
         let content = ProposalContent {
             connection_id: target.connection_id,

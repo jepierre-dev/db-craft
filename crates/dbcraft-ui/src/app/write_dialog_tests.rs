@@ -422,6 +422,7 @@ fn another_question_over_it_makes_it_start_again() {
         accept_label: "Sí",
         action: ConfirmedAction::AllowAgentRead {
             shown: Box::new(crate::state::write_review::samples::target()),
+            group: None,
             level_shown: AgentAccess::None,
             current: AgentAccess::None,
         },

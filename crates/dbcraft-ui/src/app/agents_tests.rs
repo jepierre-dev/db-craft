@@ -34,15 +34,15 @@ fn apps_in(dir: &Path) -> FindApps {
     })
 }
 
-struct Panel {
-    h: Harness,
+pub(super) struct Panel {
+    pub h: Harness,
     /// Another view of the same database, like the one the server has.
-    store: AppStore,
+    pub store: AppStore,
     dir: TempDir,
 }
 
 impl Panel {
-    fn open(connections: &[&ConnectionConfig]) -> Self {
+    pub fn open(connections: &[&ConnectionConfig]) -> Self {
         let dir = TempDir::new();
         let store = store(&dir.0);
         for connection in connections {
@@ -56,23 +56,23 @@ impl Panel {
     }
 
     /// Texts of a new frame, with the center of each one.
-    fn texts(&mut self) -> Vec<(String, Pos2)> {
+    pub fn texts(&mut self) -> Vec<(String, Pos2)> {
         let found = self.h.texts();
         assert!(found.iter().all(|(text, _)| !text.contains(SECRET)));
         found
     }
 
-    fn sees(&mut self, text: &str) -> bool {
+    pub fn sees(&mut self, text: &str) -> bool {
         self.texts().iter().any(|(t, _)| t.contains(text))
     }
 
     /// Presses the last control with exactly this text: a dialog is painted after the panel.
-    fn click(&mut self, text: &str) {
+    pub fn click(&mut self, text: &str) {
         self.click_and_get_copied(text);
     }
 
     /// Where the last control with exactly this text is.
-    fn place(&mut self, text: &str) -> Pos2 {
+    pub fn place(&mut self, text: &str) -> Pos2 {
         let texts = self.texts();
         let found = texts.iter().rfind(|(t, _)| t == text);
         found
@@ -103,7 +103,7 @@ impl Panel {
         self.store.agent_grant(id).unwrap()
     }
 
-    fn wait_for_grant(&mut self, id: Uuid, level: AgentAccess) {
+    pub fn wait_for_grant(&mut self, id: Uuid, level: AgentAccess) {
         self.h.wait_for("permiso", |app| {
             let Some(Ok(access)) = &app.agents.access else {
                 return false;
@@ -163,7 +163,7 @@ fn reading_production_needs_its_own_yes() {
     let prod = connection("ventas", "prod");
     let mut panel = Panel::open(&[&prod]);
     panel.click("Lectura");
-    let question = "¿Permitir que los agentes lean filas de «ventas»?";
+    let question = "¿Permitir que los agentes lean filas de esta conexión?";
     assert!(panel.sees(question));
     assert_eq!(panel.grant(prod.id).level, AgentAccess::None, "not yet");
     panel.h.key(Modifiers::NONE, Key::Escape);
@@ -205,7 +205,7 @@ fn reading_production_needs_its_own_yes() {
 fn proposing_changes_needs_its_own_yes() {
     let dev = connection("taller", "dev");
     let mut panel = Panel::open(&[&dev]);
-    let question = "¿Permitir que los agentes propongan cambios en «taller»?";
+    let question = "¿Permitir que los agentes propongan cambios en esta conexión?";
     for answer in [Key::Enter, Key::Escape] {
         panel.click("Escritura");
         assert!(panel.sees(question));
@@ -240,7 +240,6 @@ fn proposing_changes_needs_its_own_yes() {
     panel.click("Escritura");
     panel.click("Permitir proponer cambios");
     panel.wait_for_grant(dev.id, AgentAccess::Write);
-    assert!(panel.sees("Solo se hacen los que apruebes."));
     // Going down asks nothing.
     panel.click("Lectura");
     panel.wait_for_grant(dev.id, AgentAccess::Read);

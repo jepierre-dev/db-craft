@@ -24,13 +24,18 @@ pub(super) async fn list(job: &Job<'_>) -> Result<Reply, CallError> {
     let list: Vec<_> = connections
         .iter()
         .map(|(config, access)| {
-            json!({
+            let mut shown = json!({
                 "id": config.id,
                 "name": config.name,
                 "engine": config.engine.display_name(),
                 "environment": config.color_tag,
                 "access": access.as_str(),
-            })
+            });
+            let group = config.group.as_deref().map(str::trim);
+            if let Some(group) = group.filter(|group| !group.is_empty()) {
+                shown["group"] = json!(group);
+            }
+            shown
         })
         .collect();
     let mut notes = vec![format!("Conexiones permitidas: {}.", list.len())];

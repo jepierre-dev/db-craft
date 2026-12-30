@@ -5,8 +5,10 @@ pub mod completion;
 pub mod confirm;
 pub mod connecting;
 pub mod connection_form;
+pub mod connection_groups;
 pub mod diagram;
 pub mod discard_prompt;
+mod file_name;
 pub mod find;
 pub mod grid;
 pub mod large_text;
@@ -39,6 +41,7 @@ pub use diagram::{
     RefreshPrompt, Review, ScriptCopy, TableKey, MANY_TABLES, MAX_LEVELS, PANEL_WIDTH,
 };
 pub use discard_prompt::{CopyState, DiscardPrompt};
+pub use file_name::file_name;
 pub use find::FindBar;
 pub use message::{Level, MessageLog};
 pub use parameter_prompt::{ParameterEntry, ParameterKind, ParameterPrompt, ParameterUse};

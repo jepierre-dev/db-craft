@@ -6,13 +6,15 @@ mod code;
 #[cfg(test)]
 mod drawn_tests;
 mod ended;
+mod place;
 mod text;
 
 #[cfg(test)]
 pub use code::OVERHANG;
+pub use place::target;
 #[cfg(test)]
 pub use text::{can_draw, font as code_font};
-pub use text::{countdown, single_line};
+pub use text::{can_draw_in, countdown, single_line};
 
 use egui::{Color32, Event, Id, Key, Label, Response, RichText, Ui};
 

@@ -37,6 +37,7 @@ impl World {
         let store = open();
         let mut config = ConnectionConfig::sqlite_file("ventas", target.to_str().unwrap());
         config.color_tag = Some("dev".to_string());
+        config.group = Some("Clientes".to_string());
         store.save_connection(&config).unwrap();
         store.set_agents_enabled(true).unwrap();
         store
@@ -108,6 +109,8 @@ fn a_change_goes_from_the_agent_to_the_database_through_the_button() {
     let mut world = World::new();
     let sent = RefCell::new(world.propose("DELETE FROM t WHERE a = 1"));
     assert_eq!(world.rows(), 2);
+    let waiting = world.window.as_ref().unwrap().app.agent_writes.next();
+    assert_eq!(waiting.unwrap().group(), Some("Clientes"));
     world.approve();
     let window = world.window.as_mut().unwrap();
     window.wait_for("el final", |app| {
@@ -180,7 +183,7 @@ fn closing_while_it_runs_asks_and_undoes_it() {
     world.approve();
     let window = world.window.as_mut().unwrap();
     let text = window.app.write_lost_on_exit().unwrap();
-    assert!(text.contains("«ventas»") && text.contains("se deshará"));
+    assert!(text.contains("«ventas», del grupo «Clientes»") && text.contains("se deshará"));
     window.app.write_desk.take().unwrap().finish();
     let status = sent.check(&world.store).unwrap();
     assert!(matches!(
