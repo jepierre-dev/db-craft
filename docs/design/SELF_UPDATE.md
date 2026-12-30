@@ -365,7 +365,8 @@ they go in last, when the rest of this list is done:
 
 `tests/flow.rs` runs with every other test, in the three systems, with stand-ins of a few bytes. The
 trial does it with the real programs: **Actions → Update trial → Run workflow**, or
-`.github/scripts/update-trial.sh` in any of the systems. It starts by hand, and when a pull request touches the updater.
+`.github/scripts/update-trial.sh` in any of the systems. It starts by hand, and when a pull request
+touches the updater, its interface, how the app starts or the dependencies.
 
 1. It builds and packages the current version as `release.yml` does, and again with the next number.
    That changes in a copy of the sources, in `target/update-trial`.
