@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On a Mac, `Cmd+N` adds in the diagram, because its keyboards have no Insert key, and `Ctrl+Tab` changes console, because macOS keeps `Cmd+Tab` for itself. Menus, help and tooltips name the keys of a Mac.
 - On Linux and macOS, if the window cannot be opened, for example because of the graphics driver, a dialog now says why. Until now the app closed without a word if you had not opened it from a terminal. On Windows it already did. On Linux it needs `zenity`.
 - Rejecting a change of an agent no longer refuses, without asking, the same change after you make that connection lead to another database, server or user: the "no" is only for the place that the dialog showed. If you go back to it, or only rename the connection, the "no" is still remembered. The note "Ya aprobaste este mismo cambio" and the copies that are rejected together follow the same rule. Version 0.4.0 is affected.
+- When an approved change was stopped, or its connection was lost, before it was saved, a PostgreSQL server could keep its rows locked until the statement ended, up to 30 seconds. Now it lets them go in about a second, if it is version 14 or later and its system allows it. A server on Windows does not.
+- The app only says "Se deshizo todo" when the database has confirmed it. If not, it says that nothing was saved and that the data may take a few seconds to be free, and the agent is told not to propose the change again until you ask for it.
 
 ## [0.4.0] - 2026-12-28
 

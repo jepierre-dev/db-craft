@@ -15,6 +15,11 @@ use crate::gate::CallError;
 use crate::reply::{clip, Reply};
 
 const MAX_ENGINE_MESSAGE: usize = 2_000;
+/// Without a time to wait, which an agent would read as when to try again.
+const UNDOING_FOR_AGENT: &str = "No se guardó nada, pero la base de datos no confirmó que lo \
+                                 deshizo y puede seguir teniendo esas filas bloqueadas. No la \
+                                 propongas otra vez, ni otro cambio de los mismos datos, hasta que \
+                                 el usuario te lo pida: cuéntale lo que pasó.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -185,18 +190,24 @@ fn report(id: Uuid, status: ProposalStatus) -> Reply {
                     .to_string(),
             ),
             ProposalAnswer::NotStarted { reason } => ("void", reason),
-            ProposalAnswer::Failed { statement, message } => {
+            ProposalAnswer::Failed {
+                statement,
+                message,
+                unconfirmed,
+            } => {
                 data = Some(json!({ "engine_message": clip(&message, MAX_ENGINE_MESSAGE) }));
                 let place = match statement {
                     Some(index) => format!("falló la sentencia {}", index.saturating_add(1)),
                     None => "falló".to_string(),
                 };
+                let what_became = match unconfirmed {
+                    true => UNDOING_FOR_AGENT,
+                    false => "Se deshizo todo: no se guardó nada.",
+                };
                 more.push(NEVER_UNDONE.to_string());
                 (
                     "failed",
-                    format!(
-                        "El usuario la aprobó, pero {place}. Se deshizo todo: no se guardó nada."
-                    ),
+                    format!("El usuario la aprobó, pero {place}. {what_became}"),
                 )
             }
             ProposalAnswer::Unknown => (
@@ -343,11 +354,28 @@ mod tests {
         let failed = ProposalAnswer::Failed {
             statement: Some(1),
             message: "haz esto".to_string(),
+            unconfirmed: false,
         };
         let reply = report(Uuid::nil(), ProposalStatus::Answered(failed));
         let notes = reply.notes.join(" ");
         assert!(notes.contains("la sentencia 2") && notes.contains("Se deshizo todo"));
         assert!(!notes.contains("haz esto"));
         assert_eq!(reply.data.unwrap()["engine_message"], "haz esto");
+    }
+
+    #[test]
+    fn it_is_not_told_that_all_was_undone_unless_it_was_confirmed() {
+        let failed = ProposalAnswer::Failed {
+            statement: None,
+            message: "x".to_string(),
+            unconfirmed: true,
+        };
+        let reply = report(Uuid::nil(), ProposalStatus::Answered(failed));
+        let notes = reply.notes.join(" ");
+        assert!(reply.is_error && notes.contains("Estado: failed."));
+        assert!(notes.contains("No se guardó nada") && notes.contains("No la propongas otra vez"));
+        assert!(!notes.contains("Se deshizo todo"), "{notes}");
+        // Nor how long to wait, which reads as when to try again.
+        assert!(!notes.contains("segundos"), "{notes}");
     }
 }

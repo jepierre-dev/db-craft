@@ -307,10 +307,15 @@ fn a_change_that_fails_undoes_everything_and_says_where() {
             ..
         }))
     ));
-    let ProposalAnswer::Failed { statement, message } = scene.answer(&mut sent) else {
+    let ProposalAnswer::Failed {
+        statement,
+        message,
+        unconfirmed,
+    } = scene.answer(&mut sent)
+    else {
         panic!("it failed");
     };
-    assert_eq!(statement, Some(1));
+    assert_eq!((statement, unconfirmed), (Some(1), false));
     assert!(message.contains("UNIQUE"), "{message}");
 
     // More rows than the user accepted.

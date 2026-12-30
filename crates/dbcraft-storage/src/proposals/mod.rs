@@ -88,10 +88,14 @@ pub enum ProposalAnswer {
     NotStarted {
         reason: String,
     },
-    /// Everything was undone. `statement` counts from zero.
+    /// Nothing was saved. `statement` counts from zero.
     Failed {
         statement: Option<usize>,
         message: String,
+        /// The engine did not confirm that everything was undone, so it may still have the rows
+        /// locked.
+        #[serde(default)]
+        unconfirmed: bool,
     },
     /// It may be saved or not.
     Unknown,

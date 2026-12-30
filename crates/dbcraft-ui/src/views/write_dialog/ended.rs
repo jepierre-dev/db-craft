@@ -1,4 +1,4 @@
-use dbcraft_core::{EngineKind, WriteError, WriteReport, ELSEWHERE_ROWS, NEVER_UNDONE};
+use dbcraft_core::{EngineKind, WriteError, WriteReport, ELSEWHERE_ROWS, NEVER_UNDONE, UNDOING};
 use egui::{RichText, ScrollArea, Ui};
 
 use super::place::in_group;
@@ -127,6 +127,10 @@ fn rows_of(report: &WriteReport, statement: usize) -> String {
 }
 
 fn failed(ui: &mut Ui, p: &Palette, change: &ChangeSummary, error: &WriteError) {
+    let (error, what_became) = match error {
+        WriteError::Unconfirmed(inside) => (&**inside, UNDOING),
+        error => (error, "Se deshizo todo."),
+    };
     match error {
         WriteError::Undone { statement, error } => {
             let verb = statement.and_then(|i| Some((i + 1, change.statements.get(i)?)));
@@ -146,9 +150,9 @@ fn failed(ui: &mut Ui, p: &Palette, change: &ChangeSummary, error: &WriteError) 
         }
         WriteError::Withdrawn(why) => message(ui, p, why),
         // It has its own words, and never these.
-        WriteError::Unknown(_) => {}
+        WriteError::Unknown(_) | WriteError::Unconfirmed(_) => {}
     }
-    paragraph(ui, p.text_secondary, "Se deshizo todo.");
+    paragraph(ui, p.text_secondary, what_became);
     if change.engine == EngineKind::Postgres {
         paragraph(ui, p.text_secondary, NEVER_UNDONE);
     }

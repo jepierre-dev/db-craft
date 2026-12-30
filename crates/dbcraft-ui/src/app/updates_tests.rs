@@ -405,7 +405,11 @@ fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
     // Closing the app also cancels it, and waits until it has tidied up.
     desk.h.click("Actualizar");
     desk.wait_while_busy("descarga", advances);
+    let started = Instant::now();
     desk.h.app.finish_update();
+    // It waits a second at most.
+    let has_waited = started.elapsed() >= Duration::from_secs(1);
+    assert!(has_waited || desk.world.files().len() == 2);
     desk.world.wait_until_tidy();
     assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
 }

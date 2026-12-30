@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use dbcraft_core::{
     AgentAccess, DbError, EngineKind, Foresight, WriteError, WriteReport, ELSEWHERE_ROWS,
-    NEVER_UNDONE,
+    NEVER_UNDONE, UNDOING,
 };
 use egui::{pos2, vec2, Event, Key, Modifiers, MouseWheelUnit, Pos2, Shape, ViewportCommand};
 
@@ -599,6 +599,38 @@ fn what_cannot_be_undone_is_said_in_postgres() {
         assert!(is_painted(&mut h, "Se deshizo todo."));
         let is_said = is_painted(&mut h, NEVER_UNDONE);
         assert_eq!(is_said, engine == EngineKind::Postgres);
+    }
+}
+
+/// Without a confirmation, the locks may still be there.
+#[test]
+fn it_only_says_that_all_was_undone_when_it_was_confirmed() {
+    let errors = [
+        || WriteError::Undone {
+            statement: Some(0),
+            error: DbError::Cancelled,
+        },
+        || WriteError::TooManyRows {
+            affected: 34,
+            max: 20,
+        },
+        || WriteError::Withdrawn("lo detuviste".into()),
+    ];
+    for (error, text) in errors
+        .into_iter()
+        .zip(["sentencia 1", "34 filas", "lo detuviste"])
+    {
+        for is_confirmed in [true, false] {
+            let error = match is_confirmed {
+                true => error(),
+                false => error().unconfirmed(),
+            };
+            let mut h = finished(Sample::default(), WriteEnd::Ran(Err(error)));
+            assert!(is_painted(&mut h, "No se cambió nada"));
+            assert!(is_painted(&mut h, text), "{text}");
+            assert_eq!(is_painted(&mut h, "Se deshizo todo."), is_confirmed);
+            assert_eq!(is_painted(&mut h, UNDOING), !is_confirmed);
+        }
     }
 }
 

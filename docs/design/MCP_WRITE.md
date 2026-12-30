@@ -79,7 +79,7 @@ connection, SQL, `max_rows`, client, reason and answer. States:
 
 ```text
 pending ─┬─ claimed by the approver ─ running ─┬─ done
-         ├─ rejected    (or not allowed)       ├─ failed   (all undone)
+         ├─ rejected    (or not allowed)       ├─ failed   (nothing saved)
          ├─ expired                            └─ unknown
          ├─ void        (connection or permission changed, or the application closed)
          └─ withdrawn   (the client cancelled or left)
@@ -154,7 +154,7 @@ change was saved could propose it again.
 | `done` | Approved and saved, with the rows affected by each statement |
 | `rejected` | The user said no. Do not insist or rephrase it |
 | `expired`, `void`, `withdrawn` | Not run. `void` says that something changed, never what, except for a local database that is busy or cannot be used: then it says so, and that the change has to be proposed again. It is everything that stops it before it is claimed: connection, permission, another change still running, DB Craft closed, or that database |
-| `failed` | Approved and claimed, and nothing was saved: an error at statement N, too many rows, a time limit, no connection, «Detener», DB Craft closing, or a connection or permission that changed while it ran. The message of the engine, with the passwords of the connection masked, **may contain values of rows**, as in `Key (email)=(…) already exists` |
+| `failed` | Approved and claimed, and nothing was saved: an error at statement N, too many rows, a time limit, no connection, «Detener», DB Craft closing, or a connection or permission that changed while it ran. The message of the engine, with the passwords of the connection masked, **may contain values of rows**, as in `Key (email)=(…) already exists`. If the server did not confirm that it was undone, it says so and not to propose it again |
 | `unknown` | It may be saved or not. Do not repeat it: ask the user to look |
 | `not_allowed` | No write permission, too many proposals, or DB Craft is closed |
 | `blocked` | Production, or SQL not admitted here. Includes the script, unchanged, to give to the user |
@@ -272,12 +272,23 @@ session is running when it arrives. So whoever cancels only leaves a mark, and t
 asks the server: first it stops sending, then it asks and waits until the request has arrived, and only then
 it sends the `ROLLBACK`. Before the `COMMIT` it closes the door in one step: either somebody had asked, and it
 is undone, or nobody can any more, and no request is ever sent. If it is not known whether a request arrived,
-nothing else is sent and the connection is closed: without a `COMMIT`, that undoes everything. In SQLite the
+nothing else is sent and the connection is closed: without a `COMMIT`, nothing is saved. In SQLite the
 mark and the interruption belong to the operation, and the limit of time shares with them the only function
 that SQLite lets watch its progress.
 
-If an SSH tunnel is cut, PostgreSQL notices when the statement ends, 30 s at most. Until then it keeps its
-locks, and the next proposal on those rows can fail waiting for them.
+**After a cut.** Closing the connection saves nothing, but PostgreSQL does not notice it while a statement
+runs, and until then it keeps the transaction open, with its locks: the next proposal on those rows can fail
+waiting for them. So the transaction sets `client_connection_check_interval` to 1 s, only for itself and
+without raising a lower value, and the server notices in about a second, also when an SSH tunnel is cut. It
+exists since version 14, and the server refuses it where its system cannot tell it that a connection was
+closed, as on Windows. Only trying it tells, so it goes with the `BEGIN`, before anything approved: if that
+fails, the transaction is begun again without it. There, or if a pooler or a network that went silent keeps
+the connection open, it lasts until the statement ends, usually 30 s at most.
+
+«Se deshizo todo» is only said when the server confirmed the `ROLLBACK`. If not, the result is still `failed`,
+because nothing is saved without the `COMMIT`, but the user reads that the database may take a few seconds to
+let the data go, and the agent that it must not propose it again, nor another change of the same data, until
+the user asks (`WriteError::Unconfirmed`). The history says «Error» in both cases.
 
 Not everything can be undone: values taken from a sequence, and whatever a trigger does outside the
 database.

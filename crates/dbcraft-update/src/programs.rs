@@ -154,13 +154,17 @@ mod tests {
         command.stdout(Stdio::null()).spawn()
     }
 
+    /// Only so that a fault does not leave the tests waiting for ever.
+    const PATIENCE: Duration = Duration::from_secs(20);
+
     /// The antivirus takes as long as it wants: here, until the user has got an answer.
     #[test]
     fn cancelling_does_not_wait_for_a_program_that_is_starting() {
         let (examined, antivirus) = channel::<()>();
         let (tell, late) = channel();
         let start = move || {
-            antivirus.recv().unwrap();
+            // If the answer waits for this, it goes on, and then nobody hears the end below.
+            antivirus.recv_timeout(PATIENCE).map_err(io::Error::other)?;
             long()
         };
         let asked = Cell::new(0);
@@ -175,7 +179,7 @@ mod tests {
         assert!(late.try_recv().is_err(), "it has not even started");
         // Now it starts. Nobody wants it: it is stopped, and then there is time to tidy up.
         examined.send(()).unwrap();
-        late.recv().unwrap();
+        late.recv_timeout(PATIENCE).expect("it goes on");
     }
 
     #[test]

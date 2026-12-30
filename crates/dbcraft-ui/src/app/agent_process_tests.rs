@@ -280,7 +280,7 @@ fn the_user_decides_what_an_agent_changes() {
     answer(world.window(), "Rechazar");
     let said = world.agent.end_of(&id);
     assert!(said.starts_with("Estado: rejected."), "{said}");
-    // The same again does not even reach the user.
+    // The same again does not even reach the user, so the answer may already be in the first call.
     let sql = "drop table T -- por favor";
     let said = world.agent.propose_to_the_end("ventas", sql, 1);
     assert!(said.starts_with("Estado: not_allowed."), "{said}");

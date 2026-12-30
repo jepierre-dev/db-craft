@@ -228,6 +228,7 @@ fn without_an_answer_the_agent_asks_later() {
     let failed = ProposalAnswer::Failed {
         statement: Some(0),
         message: "la clave «a» ya existe".to_string(),
+        unconfirmed: false,
     };
     scene.approver().settle(id, &failed).unwrap();
     let answer = scene.check(id).error();

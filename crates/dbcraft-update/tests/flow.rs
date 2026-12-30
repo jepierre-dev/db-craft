@@ -495,9 +495,11 @@ fn started_with_other_capitals_it_is_the_same_program() {
 #[test]
 fn a_download_that_advances_but_never_ends_is_given_up() {
     let world = World::new();
+    // It would take more than an hour. A good package of these tests only has some hundreds of
+    // bytes out of Windows, and arrives before anybody gives up.
     world.publish_package(Answer {
         trickles: true,
-        ..Answer::ok(world.good_package("0.5.0"))
+        ..Answer::ok(vec![0; 1_000_000])
     });
     let source = Source {
         patience: Duration::from_secs(2),

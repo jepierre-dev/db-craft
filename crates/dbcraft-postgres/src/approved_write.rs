@@ -34,6 +34,13 @@ use crate::row_tally::Tally;
 const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(2);
 /// The server applies none of its limits to a `COMMIT`.
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// While a statement runs, the server looks this often whether the connection is still open. It is
+/// off by default, and then the locks of a change that was cut last until its statement ends. It
+/// keeps a shorter time that was already set, and does nothing before version 14.
+const NOTICE_THE_CUT: &str = "
+         SELECT pg_catalog.set_config(name, '1000', true) FROM pg_catalog.pg_settings
+         WHERE CASE WHEN name = 'client_connection_check_interval'
+                    THEN setting::int NOT BETWEEN 1 AND 1000 ELSE false END;";
 
 struct PostgresWriter {
     client: Client,
@@ -164,7 +171,10 @@ impl WriteSession for PostgresWriter {
             has_arrived && server.cancel.undisturbed(&client, "ROLLBACK").await.is_ok()
         };
         server.is_working = !timeout(ROLLBACK_TIMEOUT, undo).await.unwrap_or(false);
-        Err(error)
+        Err(match server.is_working {
+            true => error.unconfirmed(),
+            false => error,
+        })
     }
 }
 
@@ -220,7 +230,7 @@ async fn prepare(
         millis(limits.statement_timeout),
         millis(limits.total_timeout),
     );
-    client.batch_execute(&begin).await.map_err(failed(None))?;
+    start(client, &begin).await.map_err(failed(None))?;
     let identity = identity(client).await.map_err(failed(None))?;
 
     let unknown = |statement| move |error| undone(statement, error);
@@ -267,6 +277,20 @@ async fn prepare(
         .map_err(|e| undone(None, DbError::Internal(e.to_string())))?
         .map_err(WriteError::Withdrawn)?;
     Ok(report)
+}
+
+/// The server refuses `NOTICE_THE_CUT` if its system cannot tell it that a connection was closed, as
+/// on Windows, and only trying it tells. The error spoils the transaction, but nothing has run in it
+/// yet, so it is begun again without that.
+async fn start(client: &Client, begin: &str) -> Result<(), Error> {
+    let whole = format!("{begin}{NOTICE_THE_CUT}");
+    match client.batch_execute(&whole).await {
+        Err(_) if !client.is_closed() => {
+            client.batch_execute("ROLLBACK").await?;
+            client.batch_execute(begin).await
+        }
+        result => result,
+    }
 }
 
 /// Outside a transaction, or in another one, it is never the same.
