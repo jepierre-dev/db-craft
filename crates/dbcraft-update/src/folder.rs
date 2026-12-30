@@ -263,7 +263,11 @@ impl Drop for UpdateFolder {
         if entries.is_ok_and(|count| count == 1) {
             let _ = fs::remove_file(self.path.join("lock"));
         }
-        self.lock.take();
+        if let Some(lock) = self.lock.take() {
+            // Closing it is not enough: on Unix, a program that another thread is starting has a
+            // copy of it until it runs, and that copy would keep the turn.
+            let _ = lock.unlock();
+        }
         let _ = fs::remove_dir(&self.path);
     }
 }
@@ -548,6 +552,21 @@ mod tests {
         drop(first);
         drop(world.open());
         assert!(world.is_clean());
+    }
+
+    /// Another thread may be starting a program: until it is running, it has a copy of every open
+    /// file, and the turn of whoever has already finished is not its own.
+    #[test]
+    fn a_copy_of_the_lock_does_not_keep_the_turn() {
+        let world = World::new();
+        world.cut_after(2);
+        let first = world.open();
+        let copy = first.lock.as_ref().unwrap().try_clone().unwrap();
+        drop(first);
+        // The same file: what is there to keep did not let it be deleted.
+        assert!(world.dir.0.join(NAME).join("lock").exists());
+        drop(world.open());
+        drop(copy);
     }
 
     #[test]
