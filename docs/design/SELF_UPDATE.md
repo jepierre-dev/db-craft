@@ -48,9 +48,10 @@ web server sees: the IP address and the time. Downloading a package also tells f
   startup, and reads the setting again just before: another window may have turned it off. If the
   setting cannot be read, nothing is asked.
 - Only a check that got an answer counts as the one of the day. Without network, if the connection is
-  cut in the middle, or if the thread ends without saying anything, it tries again after an hour. If GitHub refuses (403, 429, 5xx) or its
-  answer makes no sense, it waits one hour, then two, four and so on, up to a day, or what
-  `Retry-After` says if it is longer. A new start does not shorten that wait.
+  cut in the middle, or if the thread ends without saying anything, it tries again after an hour. If
+  GitHub refuses (403, 429, 5xx) or its answer makes no sense, it waits one hour, then two, four and
+  so on, up to a day, or what `Retry-After` says if it is longer. A new start does not shorten that
+  wait.
 - The notes are shown as plain text, without links to click: they are not signed.
 
 ## Installing
