@@ -65,6 +65,8 @@ mod turning_buttons_tests;
 #[cfg(test)]
 mod two_windows_tests;
 pub(crate) mod undo_memory;
+#[cfg(feature = "update-trial")]
+mod update_trial;
 mod updates;
 #[cfg(test)]
 mod updates_tests;
@@ -197,6 +199,9 @@ pub struct DbCraftApp {
     // New versions of the app: the dialog, and what works behind it
     pub(crate) updates: UpdatesState,
     updating: Option<Updates>,
+    /// The last thing that the trial of the updates wrote down.
+    #[cfg(feature = "update-trial")]
+    trial: Option<String>,
 
     // «Acerca de DB Craft», and how its links are opened
     pub(crate) about: AboutState,
@@ -376,6 +381,8 @@ impl DbCraftApp {
             updates,
             // Only `main` looks for new versions.
             updating: None,
+            #[cfg(feature = "update-trial")]
+            trial: None,
             about: AboutState::default(),
             // Only `main` opens the browser, so that no test can do it.
             browser: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
@@ -505,6 +512,8 @@ impl eframe::App for DbCraftApp {
         self.process_console_events();
         self.process_agent_events();
         self.attend_updates();
+        #[cfg(feature = "update-trial")]
+        self.attend_trial(ctx);
         self.process_write_events();
         self.call_for_attention(ctx);
         self.close_when_saved();
@@ -568,6 +577,9 @@ impl eframe::App for DbCraftApp {
         // After everything that this process holds has been let go.
         if let Some(problem) = self.start_again() {
             tracing::error!("{problem}");
+            #[cfg(feature = "update-trial")]
+            dbcraft_update::trial::tell(&format!("not opened again: {problem}"));
+            #[cfg(not(feature = "update-trial"))]
             // There is no window left where it could be told.
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)

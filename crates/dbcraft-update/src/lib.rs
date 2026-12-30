@@ -13,6 +13,8 @@ mod platform;
 mod programs;
 mod releases;
 mod signature;
+#[cfg(feature = "trial")]
+pub mod trial;
 mod updater;
 
 pub use error::UpdateError;

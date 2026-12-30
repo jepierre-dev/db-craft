@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::packages::file;
 use common::server::Answer;
-use common::{sign, sums, Running, World, HANGS, LIST};
+use common::{sign, sums, Locked, Running, World, HANGS, LIST};
 use dbcraft_update::{watch, Obstacle, Outcome, Source, Stage, UpdateError, Updater, Version, Way};
 
 const NEW: Version = Version::new(0, 5, 0);
@@ -328,47 +328,10 @@ fn without_a_key_or_an_installed_copy_there_is_only_the_page() {
     assert_eq!(updater.way(), Way::Page(Obstacle::NotInstalled));
 }
 
-/// Until it is dropped, nobody can write in the folder.
-struct Locked<'a>(&'a World);
-
-impl<'a> Locked<'a> {
-    fn new(world: &'a World) -> Self {
-        Self::set(world, true);
-        Self(world)
-    }
-
-    #[cfg(unix)]
-    fn set(world: &World, locked: bool) {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if locked { 0o555 } else { 0o755 };
-        let permissions = std::fs::Permissions::from_mode(mode);
-        std::fs::set_permissions(&world.dir.0, permissions).unwrap();
-    }
-
-    #[cfg(windows)]
-    fn set(world: &World, locked: bool) {
-        // Everybody, by its number because its name depends on the language.
-        let what = if locked {
-            ["/deny", "*S-1-1-0:(WD,AD,DC)"]
-        } else {
-            ["/remove:d", "*S-1-1-0"]
-        };
-        let mut icacls = std::process::Command::new("icacls");
-        let output = icacls.arg(&world.dir.0).args(what).output().unwrap();
-        assert!(output.status.success());
-    }
-}
-
-impl Drop for Locked<'_> {
-    fn drop(&mut self) {
-        Self::set(self.0, false);
-    }
-}
-
 #[test]
 fn without_permission_it_neither_tries_nor_asks_for_more() {
     let world = World::new();
-    let locked = Locked::new(&world);
+    let locked = Locked::new(&world.dir.0);
     if std::fs::write(world.dir.0.join("x"), "").is_ok() {
         eprintln!("not tested: this user can write everywhere");
         return;

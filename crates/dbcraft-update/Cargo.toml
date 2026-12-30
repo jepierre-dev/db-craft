@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Only for `update-trial.yml`: a program that updates itself from a server of this computer. Never in
+# what is published: `check-package.sh` rejects it.
+trial = []
+
 [dependencies]
 aws-lc-rs.workspace = true
 flate2.workspace = true

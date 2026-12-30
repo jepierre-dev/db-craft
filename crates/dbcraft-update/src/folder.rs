@@ -119,7 +119,10 @@ impl UpdateFolder {
         let replaced = names.iter().try_for_each(|name| {
             let current = self.programs.join(name);
             keep_permissions(&current, &new.join(name))?;
-            swap(&current, &new.join(name), &old.join(name))
+            swap(&current, &new.join(name), &old.join(name))?;
+            #[cfg(feature = "trial")]
+            crate::trial::wait_if_halfway();
+            Ok(())
         });
         let finished = replaced.and_then(|()| mark_done(&old));
         finished.or_else(|err| {

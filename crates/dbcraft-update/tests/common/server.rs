@@ -111,6 +111,10 @@ impl Server {
         roots
     }
 
+    pub fn certificate() -> &'static [u8] {
+        CERTIFICATE
+    }
+
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }

@@ -105,7 +105,10 @@ impl Updater {
     /// For the running app. To be called at startup: see `this_program`.
     pub fn for_this_program(current: &str) -> Option<Self> {
         let current = Version::parse(current).ok()?;
-        Some(Self::new(current, this_program().ok(), Source::github()))
+        let source = Source::github();
+        #[cfg(feature = "trial")]
+        let source = crate::trial::source().unwrap_or(source);
+        Some(Self::new(current, this_program().ok(), source))
     }
 
     pub fn current(&self) -> &Version {

@@ -37,6 +37,13 @@ fn main() -> eframe::Result<()> {
         println!("dbcraft {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    #[cfg(feature = "update-trial")]
+    {
+        dbcraft_update::trial::tell("start");
+        if dbcraft_update::trial::cannot_open() {
+            std::process::exit(1);
+        }
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

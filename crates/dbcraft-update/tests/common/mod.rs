@@ -260,3 +260,40 @@ impl Drop for Running {
         let _ = self.child.wait();
     }
 }
+
+/// Until it is dropped, nobody can write in the folder.
+pub struct Locked(PathBuf);
+
+impl Locked {
+    pub fn new(folder: &Path) -> Self {
+        Self::set(folder, true);
+        Self(folder.to_path_buf())
+    }
+
+    #[cfg(unix)]
+    fn set(folder: &Path, locked: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if locked { 0o555 } else { 0o755 };
+        let permissions = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(folder, permissions).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn set(folder: &Path, locked: bool) {
+        // Everybody, by its number because its name depends on the language.
+        let what = if locked {
+            ["/deny", "*S-1-1-0:(WD,AD,DC)"]
+        } else {
+            ["/remove:d", "*S-1-1-0"]
+        };
+        let mut icacls = Command::new("icacls");
+        let output = icacls.arg(folder).args(what).output().unwrap();
+        assert!(output.status.success());
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        Self::set(&self.0, false);
+    }
+}

@@ -63,6 +63,16 @@ for file in "$binary" "$server"; do
 done
 report "contains the two executables, the licenses and the changelog"
 
+# The programs of update-trial.sh accept an update from whoever they are told to. That script checks
+# that this finds them.
+for file in "$binary" "$server"; do
+  code=0
+  grep -aq DBCRAFT_TRIAL_FOLDER "$app/$file" || code=$?
+  [[ $code != 0 ]] || fail "$file has the build option of the update trial"
+  [[ $code == 1 ]] || fail "$file could not be searched"
+done
+report "is not a build of the update trial"
+
 # --- Version ----------------------------------------------------------------------------------
 # An installed app asks this before replacing itself, and refuses the package without an answer.
 version=${name#dbcraft-v}

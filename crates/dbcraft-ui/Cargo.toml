@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# See `trial` in dbcraft-update.
+update-trial = ["dbcraft-update/trial"]
+
 [dependencies]
 chrono.workspace = true
 dbcraft-complete.workspace = true
