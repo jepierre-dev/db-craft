@@ -93,14 +93,27 @@ impl Desk {
         self.h.frame(Vec::new(), Modifiers::NONE);
     }
 
+    /// While it is working, however long that takes: starting a program that has just been written
+    /// takes many seconds if the antivirus is busy. The work has limits of its own, and if it ends
+    /// in another way this fails at once.
+    fn wait_while_busy(&mut self, what: &str, done: impl Fn(&UpdateStep) -> bool) {
+        loop {
+            let updates = &self.h.app.updates;
+            if done(&updates.step) {
+                return;
+            }
+            assert!(updates.is_busy(), "{what}: {:?}", updates.step);
+            std::thread::sleep(Duration::from_millis(5));
+            self.h.frame(Vec::new(), Modifiers::NONE);
+        }
+    }
+
     fn wait_until(&mut self, step: UpdateStep) {
-        let what = format!("{step:?}");
-        self.h.wait_for(&what, |app| app.updates.step == step);
+        self.wait_while_busy(&format!("{step:?}"), |now| *now == step);
     }
 
     fn wait_for_failure(&mut self) -> String {
-        let failed = |step: &UpdateStep| matches!(step, UpdateStep::Failed(_));
-        self.h.wait_for("fallo", |app| failed(&app.updates.step));
+        self.wait_while_busy("fallo", |step| matches!(step, UpdateStep::Failed(_)));
         let UpdateStep::Failed(text) = &self.h.app.updates.step else {
             unreachable!();
         };
@@ -108,7 +121,10 @@ impl Desk {
     }
 
     fn wait_for_answer(&mut self) {
-        self.h.wait_for("respuesta", |app| !app.updates.is_busy());
+        while self.h.app.updates.is_busy() {
+            std::thread::sleep(Duration::from_millis(5));
+            self.h.frame(Vec::new(), Modifiers::NONE);
+        }
     }
 
     fn open(&mut self) {
@@ -375,8 +391,7 @@ fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
     desk.wait_until(UpdateStep::Offer);
     desk.h.click("Actualizar");
     let advances = |step: &UpdateStep| matches!(step, UpdateStep::Downloading { total, .. } if total.is_some());
-    desk.h
-        .wait_for("descarga", |app| advances(&app.updates.step));
+    desk.wait_while_busy("descarga", advances);
     assert!(desk.h.sees("Descargando DB Craft 0.5.0"));
     desk.h.click("Seguir trabajando");
     assert!(!desk.h.app.dialog_open());
@@ -385,14 +400,13 @@ fn a_download_goes_on_with_the_dialog_closed_and_can_be_cancelled() {
     assert_eq!(desk.checks(), 1, "it does not start again");
     desk.h.click("Cancelar");
     desk.wait_until(UpdateStep::Offer);
-    assert_eq!(desk.world.files().len(), 2);
+    desk.world.wait_until_tidy();
 
     // Closing the app also cancels it, and waits until it has tidied up.
     desk.h.click("Actualizar");
-    desk.h
-        .wait_for("descarga", |app| advances(&app.updates.step));
+    desk.wait_while_busy("descarga", advances);
     desk.h.app.finish_update();
-    assert_eq!(desk.world.files().len(), 2);
+    desk.world.wait_until_tidy();
     assert_eq!(desk.world.installed_versions(), ["0.4.0", "0.4.0"]);
 }
 
@@ -408,7 +422,7 @@ fn trying_the_new_programs_can_be_cancelled_and_does_not_delay_closing() {
     assert!(desk.h.sees("Probando DB Craft 0.5.0") && !desk.h.sees("Descargando"));
     desk.h.click("Cancelar");
     desk.wait_until(UpdateStep::Offer);
-    assert_eq!(desk.world.files().len(), 2);
+    desk.world.wait_until_tidy();
 
     desk.h.click("Actualizar");
     desk.wait_until(UpdateStep::Trying);
@@ -587,6 +601,8 @@ fn the_notice_can_be_accepted_or_refused() {
     let mut desk = Desk::first_time();
     desk.let_startup_pass();
     desk.h.click("De acuerdo");
+    // It starts looking in the next frame.
+    desk.h.frame(Vec::new(), Modifiers::NONE);
     desk.wait_until(UpdateStep::Offer);
     assert_eq!(desk.checks(), 1);
 
