@@ -251,6 +251,11 @@ impl DbCraftApp {
         }
     }
 
+    /// Something was sent to be saved and it is not known yet how it went.
+    pub(super) fn is_saving_consoles(&self) -> bool {
+        self.autosave.unanswered > 0
+    }
+
     fn stops_waiting_to_close(&self) -> bool {
         let since = self.autosave.closing;
         self.autosave.unanswered == 0 || since.is_none_or(|at| at.elapsed() >= EXIT_WAIT)

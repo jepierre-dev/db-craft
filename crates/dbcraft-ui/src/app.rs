@@ -49,6 +49,11 @@ mod parameters;
 pub(crate) mod postgres_turn;
 mod protection;
 mod queries;
+#[cfg(test)]
+mod quit_tests;
+// Only a Mac says it apart from closing the window.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+mod quit;
 pub(crate) mod results;
 mod saved_connections;
 #[cfg(test)]
@@ -100,6 +105,8 @@ use uuid::Uuid;
 use crate::app::consoles::Autosave;
 use crate::app::held_input::HeldInput;
 use crate::app::protection::Protection;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub use crate::app::quit::QuitGate;
 use crate::app::vault_changes::VaultChange;
 use crate::runtime::agents::{AgentApps, AgentsWorker, FindApps};
 use crate::runtime::vault::Vault;
@@ -207,6 +214,7 @@ pub struct DbCraftApp {
     pub(crate) command_palette_query: String,
     pub(crate) command_palette_selected: usize,
     pub(crate) close_confirmed: bool,
+    quit_gate: Option<Arc<QuitGate>>,
     held_input: HeldInput,
 
     // Appearance & layout, remembered between sessions
@@ -373,6 +381,7 @@ impl DbCraftApp {
             command_palette_query: String::new(),
             command_palette_selected: 0,
             close_confirmed: false,
+            quit_gate: None,
             held_input: HeldInput::default(),
             theme_mode,
             explorer_open,
@@ -476,6 +485,7 @@ impl eframe::App for DbCraftApp {
     /// What does not depend on being seen. It is also called while the window is minimized or
     /// covered, when `ui` is not.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.attend_quit();
         self.process_events(ctx);
         self.process_console_events();
         self.process_agent_events();
@@ -484,10 +494,12 @@ impl eframe::App for DbCraftApp {
         self.close_when_saved();
         self.guard_window_close(ctx);
         self.autosave_consoles();
+        self.update_quit();
     }
 
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
+        self.attend_quit();
         window::handle_resize_borders(ctx);
         views::diagram::handle_shortcuts(self, ctx);
         self.handle_shortcuts(ctx);
@@ -524,6 +536,7 @@ impl eframe::App for DbCraftApp {
         views::toasts::render_toasts(self, ctx, notice);
         // What was written in this frame. There may not be another one.
         self.autosave_consoles();
+        self.update_quit();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

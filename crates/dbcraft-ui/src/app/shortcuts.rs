@@ -71,6 +71,17 @@ impl DbCraftApp {
         }
     }
 
+    /// What would be lost by ending now, ready to show to the user.
+    pub(super) fn lost_on_exit(&self) -> Vec<String> {
+        let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
+        reasons.extend(self.design_lost_on_exit());
+        reasons.extend(self.text_lost_on_exit());
+        reasons.extend(self.vault_lost_on_exit());
+        reasons.extend(self.write_lost_on_exit());
+        reasons.extend(self.permission_lost_on_exit());
+        reasons
+    }
+
     /// Asks before closing the window when there is work that would be lost.
     pub(super) fn guard_window_close(&mut self, ctx: &egui::Context) {
         if self.close_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
@@ -86,12 +97,7 @@ impl DbCraftApp {
         if let Some(diagram) = &mut self.diagram {
             diagram.finish_draft();
         }
-        let mut reasons: Vec<String> = self.tabs.iter().flat_map(QueryTab::unsaved_work).collect();
-        reasons.extend(self.design_lost_on_exit());
-        reasons.extend(self.text_lost_on_exit());
-        reasons.extend(self.vault_lost_on_exit());
-        reasons.extend(self.write_lost_on_exit());
-        reasons.extend(self.permission_lost_on_exit());
+        let reasons = self.lost_on_exit();
         if reasons.is_empty() {
             return;
         }
