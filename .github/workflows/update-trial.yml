@@ -7,6 +7,14 @@ name: Update trial
 
 on:
   workflow_dispatch:
+  # And when a pull request touches the updater, or what builds and checks its packages.
+  pull_request:
+    paths:
+      - crates/dbcraft-update/**
+      - crates/dbcraft-ui/src/app/update*.rs
+      - .github/scripts/**
+      - .github/workflows/release.yml
+      - .github/workflows/update-trial.yml
 
 permissions:
   contents: read
