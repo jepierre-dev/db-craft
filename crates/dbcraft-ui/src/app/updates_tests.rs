@@ -734,6 +734,13 @@ fn a_check_that_dies_waits_an_hour() {
     assert!(desk.h.sees("Se ha detenido por un error interno."));
 }
 
+/// Takes away a program that has just been installed or started. Another one, such as the antivirus,
+/// may still have it open: Windows lets it be moved, which is what the app does, but not written.
+fn take_away(program: &std::path::Path) {
+    let name = uuid::Uuid::new_v4().to_string();
+    std::fs::rename(program, program.with_file_name(name)).unwrap();
+}
+
 #[test]
 fn if_it_cannot_open_again_there_is_something_to_tell() {
     let mut desk = Desk::new();
@@ -745,10 +752,11 @@ fn if_it_cannot_open_again_there_is_something_to_tell() {
     desk.h.app.restart_to_update();
     assert_eq!(desk.h.app.start_again(), None);
     let program = desk.world.installed("dbcraft");
+    take_away(&program);
     std::fs::write(&program, "not a program").unwrap();
     let text = desk.h.app.start_again().unwrap();
     assert!(text.contains(program.to_str().unwrap()), "{text}");
-    std::fs::remove_file(&program).unwrap();
+    take_away(&program);
     assert!(desk.h.app.start_again().is_some());
 }
 
@@ -877,10 +885,11 @@ fn a_damaged_copy_is_told_when_it_opens() {
     let server = desk.world.installed("dbcraft-mcp");
     let app = desk.world.installed("dbcraft");
     let kept = desk.world.kept();
-    std::fs::remove_file(&app).unwrap();
+    take_away(&app);
     std::fs::rename(kept.join(app.file_name().unwrap()), &app).unwrap();
     std::fs::remove_file(kept.join("done")).unwrap();
     let copy = kept.join(server.file_name().unwrap());
+    take_away(&copy);
     std::fs::write(&copy, "damaged").unwrap();
 
     desk.open_again();
