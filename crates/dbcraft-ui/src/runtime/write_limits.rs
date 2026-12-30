@@ -4,8 +4,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use dbcraft_core::WriteFingerprint;
 use uuid::Uuid;
+
+use crate::state::write_repeats::Change;
 
 /// The running one counts too.
 const MAX_WAITING: usize = 5;
@@ -22,7 +23,7 @@ pub struct Waiting {
 /// Until the application closes.
 #[derive(Default)]
 pub struct ProposalLimits {
-    rejected: HashSet<(Uuid, WriteFingerprint)>,
+    rejected: HashSet<Change>,
     /// In a row, by connection.
     rejections: HashMap<Uuid, u32>,
     paused_until: HashMap<Uuid, Instant>,
@@ -33,11 +34,11 @@ impl ProposalLimits {
     pub fn refusal(
         &self,
         connection: Uuid,
-        fingerprint: &WriteFingerprint,
+        change: &Change,
         waiting: &Waiting,
         now: Instant,
     ) -> Option<String> {
-        if self.rejected.contains(&(connection, fingerprint.clone())) {
+        if self.rejected.contains(change) {
             let text = "El usuario ya rechazó este mismo cambio. No insistas.";
             return Some(text.to_string());
         }
@@ -56,8 +57,8 @@ impl ProposalLimits {
         None
     }
 
-    pub fn reject(&mut self, connection: Uuid, fingerprint: WriteFingerprint, now: Instant) {
-        self.rejected.insert((connection, fingerprint));
+    pub fn reject(&mut self, connection: Uuid, change: Change, now: Instant) {
+        self.rejected.insert(change);
         let count = self.rejections.entry(connection).or_default();
         *count += 1;
         if *count >= MAX_REJECTIONS {
@@ -73,12 +74,15 @@ impl ProposalLimits {
 
 #[cfg(test)]
 mod tests {
-    use dbcraft_core::{review_write, EngineKind};
+    use dbcraft_core::{review_write, ConnectionConfig, EngineKind, WriteTarget};
 
     use super::*;
 
-    fn fingerprint(sql: &str) -> WriteFingerprint {
-        review_write(sql, EngineKind::Sqlite).unwrap().fingerprint
+    fn change(connection: Uuid, sql: &str) -> Change {
+        let mut config = ConnectionConfig::sqlite_file("ventas", "ventas.db");
+        config.id = connection;
+        let review = review_write(sql, EngineKind::Sqlite).unwrap();
+        Change::new(&WriteTarget::of(&config), review.fingerprint)
     }
 
     fn none() -> Waiting {
@@ -93,12 +97,14 @@ mod tests {
     fn a_rejected_change_is_not_asked_again_on_that_connection() {
         let (mut limits, now) = (ProposalLimits::default(), Instant::now());
         let (here, there) = (Uuid::new_v4(), Uuid::new_v4());
-        limits.reject(here, fingerprint("DELETE FROM a"), now);
+        limits.reject(here, change(here, "DELETE FROM a"), now);
         let much_later = now + PAUSE * 100;
-        let again = fingerprint("delete  from A -- otra vez\n;");
-        assert!(limits.refusal(here, &again, &none(), much_later).is_some());
-        assert_eq!(limits.refusal(there, &again, &none(), now), None);
-        let other = fingerprint("DELETE FROM b");
+        let again = |connection| change(connection, "delete  from A -- otra vez\n;");
+        assert!(limits
+            .refusal(here, &again(here), &none(), much_later)
+            .is_some());
+        assert_eq!(limits.refusal(there, &again(there), &none(), now), None);
+        let other = change(here, "DELETE FROM b");
         assert_eq!(limits.refusal(here, &other, &none(), now), None);
     }
 
@@ -106,9 +112,9 @@ mod tests {
     fn three_rejections_in_a_row_are_a_pause() {
         let (mut limits, now) = (ProposalLimits::default(), Instant::now());
         let (here, there) = (Uuid::new_v4(), Uuid::new_v4());
-        let new = fingerprint("DELETE FROM nueva");
+        let new = change(here, "DELETE FROM nueva");
         let reject = |limits: &mut ProposalLimits, n: u32| {
-            limits.reject(here, fingerprint(&format!("DELETE FROM t{n}")), now);
+            limits.reject(here, change(here, &format!("DELETE FROM t{n}")), now);
         };
         reject(&mut limits, 1);
         reject(&mut limits, 2);
@@ -127,7 +133,7 @@ mod tests {
     #[test]
     fn only_some_can_wait() {
         let limits = ProposalLimits::default();
-        let new = fingerprint("DELETE FROM a");
+        let new = change(Uuid::nil(), "DELETE FROM a");
         for (all, same_server, is_refused) in
             [(4, 2, false), (5, 0, true), (3, 3, true), (0, 0, false)]
         {

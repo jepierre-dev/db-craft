@@ -42,6 +42,7 @@ crates/
 ├── dbcraft-ssh/        # ADAPTER: túneles SSH (TunnelProvider), sin abrir puertos locales
 ├── dbcraft-storage/    # ADAPTER: Persistencia local SQLite + SecretStore (keyring)
 ├── dbcraft-update/     # ADAPTER: buscar versiones nuevas en GitHub, comprobarlas e instalarlas
+├── dbcraft-notices/    # Herramienta para empaquetar: escribe las licencias de lo que llevan dentro los programas
 ├── dbcraft-mcp/        # Servidor MCP local (otro proceso) y su registro en otras aplicaciones
 └── dbcraft-ui/         # PRESENTATION + COMPOSITION ROOT (eframe/egui)
 ```
@@ -56,6 +57,7 @@ crates/
 - Los adaptadores (`dbcraft-sqlite`, `dbcraft-postgres`, `dbcraft-ssh`, `dbcraft-storage`) solo dependen de `dbcraft-core`.
 - `dbcraft-ui` solo registra drivers concretos y el proveedor de túneles en el *composition root* (`src/main.rs`). El resto de `dbcraft-ui` (`app.rs`, `state/`, `runtime/`, `views/`) **solo importa `dbcraft-core`, `dbcraft-complete`, `dbcraft-schema`, `dbcraft-design`, `dbcraft-diagram`, `dbcraft-schema-diagram`, `dbcraft-storage`, `dbcraft-update` y el módulo `dbcraft_mcp::clients`**, jamás lógica específica de Postgres o SQLite.
 - `dbcraft-update` no depende de ningún otro crate del workspace. Solo `main.rs` le da el GitHub real: en los tests, un servidor local y programas de mentira.
+- `dbcraft-notices` no depende de ningún otro crate del workspace, y ninguno depende de él: no va dentro de los programas.
 - `dbcraft-mcp` es otro proceso y registra sus propios drivers. Nunca escribe en las bases del usuario ni aplica migraciones: `tests/no_way_to_write.rs` lo comprueba. Solo entrega propuestas selladas. Las ejecuta la aplicación, y **una aprobación solo existe en su memoria**: nunca se lee del disco ni de un mensaje, y ninguna herramienta aprueba. Ver [docs/design/MCP_WRITE.md](docs/design/MCP_WRITE.md). Abre los datos locales con `AppStore::open_default_as_guest`: protegerlos y compactarlos es cosa de la aplicación. Por SSH solo llega a servidores en los que el usuario ya confía: nunca acepta una huella ni pide una frase.
 
 ## 3. Convención de Organización de Archivos por Crate

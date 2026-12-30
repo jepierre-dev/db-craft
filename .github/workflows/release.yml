@@ -139,6 +139,7 @@ jobs:
           cp README.md LICENSE-MIT LICENSE-APACHE CHANGELOG.md "$STAGE/"
           mkdir "$STAGE/licenses"
           cp crates/dbcraft-ui/assets/fonts/*-OFL.txt "$STAGE/licenses/"
+          cargo run --locked -p dbcraft-notices -- "${{ matrix.target_name }}" "$STAGE/licenses/THIRD-PARTY.txt"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
       - name: Package artifact (Windows)
         if: runner.os == 'Windows'
@@ -151,6 +152,8 @@ jobs:
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE, CHANGELOG.md "$stage\"
           New-Item -ItemType Directory -Path "$stage\licenses" | Out-Null
           Copy-Item crates\dbcraft-ui\assets\fonts\*-OFL.txt "$stage\licenses\"
+          cargo run --locked -p dbcraft-notices -- "${{ matrix.target_name }}" "$stage\licenses\THIRD-PARTY.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "$stage\*" -DestinationPath "$stage.zip" -Force
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -210,6 +213,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # Only for cargo, which says again which crates there should be in the list of licences. The
+      # programs use nothing of it.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: "{package-${{ matrix.target_name }},checksums}"

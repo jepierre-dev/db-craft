@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - "Agentes de IA" shows the connections in the same groups as the explorer. Each group says how many of them agents can use and up to which level, also when it is folded. Each connection shows its environment, whether it is read-only and its server. The filter also looks for the group, the server and the environment, without needing accents.
 - The group of a connection is also shown in the activity of the agents, in the questions that give a permission and when a change is approved, to tell apart two connections with the same name. Agents receive it too, in `list_connections`.
 - The questions that give agents a permission say the server, the database, the user and the environment of the connection, with any invisible or misleading character marked, as when a change is approved.
+- Each package has `licenses/THIRD-PARTY.txt`, with the licenses and notices of what others made and is inside the programs: libraries, fonts, SQLite, the standard library of Rust and, on Windows, the C runtime of Microsoft. An update from the app does not replace that file yet: the one of each version is in its package.
 
 ### Changed
 - The explorer folds a group with a click anywhere on its title, not only on the arrow.
@@ -29,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On a Mac, quitting with `Cmd+Q`, from the menu, from the Dock or by logging out now asks the same as closing the window when something would be lost, such as an open transaction or a diagram with changes. All earlier versions ended without asking.
 - On a Mac, `Cmd+N` adds in the diagram, because its keyboards have no Insert key, and `Ctrl+Tab` changes console, because macOS keeps `Cmd+Tab` for itself. Menus, help and tooltips name the keys of a Mac.
 - On Linux and macOS, if the window cannot be opened, for example because of the graphics driver, a dialog now says why. Until now the app closed without a word if you had not opened it from a terminal. On Windows it already did. On Linux it needs `zenity`.
+- Rejecting a change of an agent no longer refuses, without asking, the same change after you make that connection lead to another database, server or user: the "no" is only for the place that the dialog showed. If you go back to it, or only rename the connection, the "no" is still remembered. The note "Ya aprobaste este mismo cambio" and the copies that are rejected together follow the same rule. Version 0.4.0 is affected.
 
 ## [0.4.0] - 2026-12-28
 

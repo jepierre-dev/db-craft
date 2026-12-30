@@ -23,4 +23,4 @@ pub use rows::{PendingRows, RowAccess, RowPool, RowSpace, RowStore, RowStoreBuil
 pub use ssh::{HostFingerprint, SshAuthMethod, SshConfig, SshError, DEFAULT_SSH_PORT};
 pub use transport::TlsMode;
 pub use value::DbValue;
-pub use write_target::{WriteRefusal, WriteTarget};
+pub use write_target::{Destination, WriteRefusal, WriteTarget};

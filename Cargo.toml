@@ -12,6 +12,7 @@ members = [
     "crates/dbcraft-postgres",
     "crates/dbcraft-ssh",
     "crates/dbcraft-mcp",
+    "crates/dbcraft-notices",
     "crates/dbcraft-update",
     "crates/dbcraft-ui",
 ]

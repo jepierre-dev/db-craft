@@ -4,11 +4,11 @@ pub mod services;
 
 pub use domain::{
     AgentAccess, AgentGrant, ArrayRef, CellRef, ColumnMeta, ConnectionConfig, ConnectionMode,
-    DbError, DbValue, EngineCapabilities, EngineKind, ExecutionOutcome, ForeignKeyMeta,
-    HostFingerprint, IndexMeta, MetadataNode, ObjectKind, ObjectPath, OpenRead, PendingRows,
-    QueryOptions, ResultSet, RowAccess, RowPage, RowPool, RowSpace, RowStore, RowStoreBuilder,
-    RowView, ServerInfo, SshAuthMethod, SshConfig, SshError, TableDetails, TlsMode, TxState,
-    WriteRefusal, WriteTarget, DEFAULT_SSH_PORT,
+    DbError, DbValue, Destination, EngineCapabilities, EngineKind, ExecutionOutcome,
+    ForeignKeyMeta, HostFingerprint, IndexMeta, MetadataNode, ObjectKind, ObjectPath, OpenRead,
+    PendingRows, QueryOptions, ResultSet, RowAccess, RowPage, RowPool, RowSpace, RowStore,
+    RowStoreBuilder, RowView, ServerInfo, SshAuthMethod, SshConfig, SshError, TableDetails,
+    TlsMode, TxState, WriteRefusal, WriteTarget, DEFAULT_SSH_PORT,
 };
 pub use ports::{
     ApprovedWrite, ByteStream, CancelHandle, CommitPermit, DatabaseDriver, DatabaseSession,

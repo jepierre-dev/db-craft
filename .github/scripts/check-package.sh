@@ -55,7 +55,7 @@ case "$name" in
   *) fail "unknown package format" ;;
 esac
 for file in "$binary" "$server" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE \
-  licenses/Inter-OFL.txt licenses/JetBrainsMono-OFL.txt; do
+  licenses/Inter-OFL.txt licenses/JetBrainsMono-OFL.txt licenses/THIRD-PARTY.txt; do
   [[ -s "$app/$file" ]] || fail "$file is missing or empty"
 done
 for file in "$binary" "$server"; do
@@ -73,6 +73,12 @@ for file in "$binary" "$server"; do
 done
 report "is not a build of the update trial"
 
+# --- Licences ---------------------------------------------------------------------------------
+system=${name%.zip} system=${system%.tar.gz}
+system=${system#"${system%-*-*}"-}
+crates=$("$(dirname "$0")/check-notices.sh" "$app/licenses/THIRD-PARTY.txt" "$system") || fail "$crates"
+report "has the licenses of the $crates crates that cargo gives for $system"
+
 # --- Version ----------------------------------------------------------------------------------
 # An installed app asks this before replacing itself, and refuses the package without an answer.
 version=${name#dbcraft-v}
@@ -88,6 +94,9 @@ if [[ $os == windows ]]; then
     dlls=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-dlls.ps1")" \
       -Exe "$(cygpath -w "$app/$file")" 2>&1) || fail "$file: $dlls"
     report "$file needs $dlls"
+    metadata=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/check-metadata.ps1")" \
+      -Exe "$(cygpath -w "$app/$file")" -Version "$version" 2>&1) || fail "$file: $metadata"
+    report "$file says it is $metadata"
   done
 fi
 

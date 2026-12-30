@@ -4,3 +4,4 @@ LICENSE-APACHE  text eol=lf
 *.sh            text eol=lf
 # Signed: a changed line ending would break its signature.
 crates/dbcraft-update/tests/fixtures/SHA256SUMS.txt* text eol=lf
+crates/dbcraft-notices/texts/*.txt text eol=lf

@@ -79,7 +79,7 @@ folder of its own, `new-N`, because the files of the one before may still be in 
 when it ends. Closing the app only
 waits, up to 10 seconds, during step 6, which only takes some renames. `dbcraft-mcp` is only replaced if
 it was there: whoever deleted it does not get it back. The licences and the readme of the folder
-are not touched.
+are not touched, so **they become old**: see «Known limits».
 
 ### Replacing a program in use
 
@@ -441,4 +441,7 @@ Of the maintainer, on 2026-12-29:
 
 - A version older than this feature cannot update itself.
 - There is no support for proxies. Behind one, the check fails and the link still works.
+- An update only replaces the two programs. `licenses/THIRD-PARTY.txt`, `README.md` and `CHANGELOG.md` stay
+  as they were in the package that was installed by hand, and the list of licences may no longer be the
+  one of the programs next to it. The right one is in the package of that version, on the download page.
 - Restarting does not restore the open connections, as when opening the app any other day.

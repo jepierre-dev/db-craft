@@ -176,9 +176,13 @@ propuesta sobre ellas puede fallar.
 
 ### El mismo cambio dos veces
 
-Dos propuestas son el mismo cambio si van a la misma conexión y su SQL solo se diferencia en espacios,
+Dos propuestas son el mismo cambio si van al mismo destino y su SQL solo se diferencia en espacios,
 comentarios, sentencias vacías o las mayúsculas de lo que no va entre comillas. El máximo de filas y el
 motivo no cuentan.
+
+El destino es la conexión con todo lo que decide a dónde lleva y cómo: servidor, puerto, base, usuario,
+cifrado, túnel, entorno y si es de solo lectura. Si cambias algo de eso, es otro destino y se vuelve a
+preguntar; si vuelves al de antes, DB Craft recuerda lo que respondiste. El nombre no cuenta.
 
 - Si hay otra igual esperando, o aprobaste una igual en la última hora, la pregunta lo dice, y también
   cómo acabó aquella. Aprobar una no responde a las demás.
@@ -188,7 +192,8 @@ motivo no cuentan.
 
 Un cambio que hace lo mismo escrito de otra forma, con `"pedido"` en vez de `pedido` o con un paréntesis
 de más, es otro cambio para DB Craft y se vuelve a preguntar. Lo que lo frena es la pausa: después de 3
-rechazos seguidos en una conexión, no se admiten más propuestas para ella en 10 minutos.
+rechazos seguidos en una conexión, no se admiten más propuestas para ella en 10 minutos, aunque cambies
+a dónde lleva.
 
 ### Qué caracteres se marcan
 
