@@ -161,7 +161,9 @@ pub fn filter_keys(
         ctx.data_mut(|d| d.insert_temp(id, watch));
         return;
     }
-    if is_held || events.iter().any(is_from_keyboard) {
+    // Escape says no: whoever presses it again and again must not wait forever to be heard.
+    let is_other_key = |event: &Event| is_from_keyboard(event) && !is_escape(event);
+    if is_held || events.iter().any(is_other_key) {
         watch.start_again(now);
     }
     ctx.data_mut(|d| d.insert_temp(id, watch));
@@ -191,6 +193,16 @@ fn writes(event: &Event) -> bool {
 
 fn is_space(event: &Event) -> bool {
     matches!(event, Event::Text(text) if text == " ")
+}
+
+fn is_escape(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Key {
+            key: Key::Escape,
+            ..
+        }
+    )
 }
 
 /// Escape always means "no", and the ones that scroll neither answer nor move the keyboard.

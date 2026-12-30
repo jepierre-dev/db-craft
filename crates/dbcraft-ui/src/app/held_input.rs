@@ -43,6 +43,8 @@ struct Held {
     last: f64,
     /// The window has gained or lost the keyboard since: it may have been let go of elsewhere.
     doubtful: bool,
+    /// It only says no.
+    is_escape: bool,
 }
 
 impl HeldInput {
@@ -99,16 +101,17 @@ impl HeldInput {
             first: now,
             last: now,
             doubtful: false,
+            is_escape: id == Key::Escape,
         };
         self.down.insert(id, held);
         true
     }
 
-    /// Whether a key that went down before that moment is still down. One that says nothing for
+    /// Whether a key that went down before that moment, and is not Escape, is still down. One that says nothing for
     /// longer than any repetition was let go of elsewhere.
     fn is_held_from_before(&self, moment: f64, now: f64) -> bool {
         let mut held = self.down.values();
-        held.any(|h| h.first < moment && now - h.last < LONGEST_REPEAT)
+        held.any(|h| !h.is_escape && h.first < moment && now - h.last < LONGEST_REPEAT)
     }
 
     /// Whether the last press is the second one of a double click. `None` if nothing changed.

@@ -335,3 +335,71 @@ fn what_is_pressed_during_a_stall_does_not_trust_the_server() {
         }
     }
 }
+
+#[test]
+fn escape_in_a_hurry_closes_it_but_not_before_it_can_be_seen() {
+    let changed = || -> DbError {
+        let key = |sha256: &str| HostFingerprint {
+            algorithm: "ssh-ed25519".into(),
+            sha256: sha256.into(),
+        };
+        let (host, port) = ("127.0.0.1".into(), 1);
+        let (received, known) = (key("SHA256:otra"), vec![key("SHA256:una")]);
+        SshError::HostKeyChanged {
+            host,
+            port,
+            received,
+            known,
+        }
+        .into()
+    };
+    let ask: [fn(&mut World, DbError); 3] = [
+        |w, _| unknown_server(w),
+        |w, error| w.h.app.finish_test(Uuid::nil(), Err(error)),
+        |w, _| {
+            let error = SshError::PassphraseRequired.into();
+            w.h.app.finish_test(Uuid::nil(), Err(error));
+        },
+    ];
+    for (index, ask) in ask.into_iter().enumerate() {
+        // Each press stays down for some frames, as those of a person.
+        for (down, up) in [(1, 1), (4, 2), (5, 7), (5, 25)] {
+            let mut w = testing();
+            ask(&mut w, changed());
+            let mut frames = 0;
+            while w.h.app.ssh_prompt.is_some() && frames < 120 {
+                w.h.press(NONE, Key::Escape);
+                idle(&mut w, down - 1);
+                w.h.release(Key::Escape);
+                idle(&mut w, up - 1);
+                frames += down + up;
+            }
+            let name = format!("question {index}, {down} down and {up} up");
+            assert!(
+                (36..=40 + 2 * (down + up)).contains(&frames),
+                "{name}: {frames} frames"
+            );
+        }
+        // One that was for something else, or held since before, does not hide it.
+        let mut w = testing();
+        w.h.press(NONE, Key::Escape);
+        // It has closed the form, which is what it was for.
+        let config = w.config();
+        w.h.app.conn_form.open_edit(&config);
+        w.h.app.conn_form.test_id = Some(Uuid::nil());
+        w.h.app.conn_form.tested = Some(config);
+        ask(&mut w, changed());
+        assert!(w.h.app.ssh_prompt.is_some());
+        for _ in 0..60 {
+            w.h.press(NONE, Key::Escape);
+            idle(&mut w, 1);
+        }
+        assert!(w.h.app.ssh_prompt.is_some(), "question {index}: held");
+        let mut w = testing();
+        ask(&mut w, changed());
+        idle(&mut w, 5);
+        w.h.key(NONE, Key::Escape);
+        idle(&mut w, 60);
+        assert!(w.h.app.ssh_prompt.is_some(), "question {index}: one");
+    }
+}
