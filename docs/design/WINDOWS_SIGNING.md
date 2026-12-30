@@ -67,6 +67,12 @@ work in a clean Windows. What its terms say, read on 2026-12-30:
   the program agrees to terms that protect that code. `THIRD-PARTY.txt` says that it is of Microsoft and that our
   licence does not cover it. **Whether that is enough is not settled**, nor whether SignPath takes it as a part of the system.
 
+**Open question, only in the Linux programs.** `wayland-protocols-plasma`, which comes with the window
+library, declares MIT, but the description of the KDE protocol that it is generated from (`blur.xml`) says
+LGPL-2.1-or-later. The text of that licence is in `licenses/THIRD-PARTY.txt`. We do not know whether that is
+enough, nor what that licence asks of a program with code generated from such a description. It does not go
+into the Windows programs, but the condition speaks of all the components.
+
 ### Privacy
 
 The condition: software that sends user data to systems that the user has not specified has to say so in a

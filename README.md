@@ -128,6 +128,7 @@ crates/
 ├── dbcraft-storage/    # Local SQLite persistence + OS keyring SecretStore
 ├── dbcraft-ssh/        # SSH tunnels
 ├── dbcraft-update/     # Finds, checks and installs new versions
+├── dbcraft-notices/    # Packaging tool: writes the licenses of the software of others inside the programs
 ├── dbcraft-mcp/        # Local MCP server for AI agents, and its registration in other apps
 └── dbcraft-ui/         # Native desktop presentation (eframe/egui)
 ```
@@ -142,6 +143,6 @@ DB Craft is free and open source. If it is useful to you and you want to help, y
 
 Contributions are welcome! Please read [CONTRIBUTING.md](./CONTRIBUTING.md) first.
 
-Dual-licensed under [MIT](./LICENSE-MIT) or [Apache-2.0](./LICENSE-APACHE) at your option. The embedded fonts, Inter and JetBrains Mono, keep their own license, the [SIL Open Font License](./crates/dbcraft-ui/assets/fonts/).
+Dual-licensed under [MIT](./LICENSE-MIT) or [Apache-2.0](./LICENSE-APACHE) at your option. The embedded fonts, Inter and JetBrains Mono, keep their own license, the [SIL Open Font License](./crates/dbcraft-ui/assets/fonts/). `licenses/THIRD-PARTY.txt`, in each package, has the licenses of the software of others inside it.
 
 Report vulnerabilities in private, as explained in [SECURITY.md](./SECURITY.md).
