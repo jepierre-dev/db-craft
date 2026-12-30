@@ -25,6 +25,13 @@ jobs:
           toolchain: stable
           components: rustfmt
       - run: cargo fmt --all -- --check
+      # Windows neither keeps this permission nor misses it, and without it the others cannot run them.
+      - name: Check that the scripts can be executed
+        run: |
+          if git ls-files -s '.github/scripts/*.sh' | grep -v '^100755 '; then
+            echo "::error::Missing: git update-index --chmod=+x <script>"
+            exit 1
+          fi
 
   clippy:
     name: Clippy

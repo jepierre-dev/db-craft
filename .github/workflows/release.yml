@@ -190,7 +190,8 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # On clean machines, without what the build installs, as a user would have.
+  # On other machines than the build, without the libraries that it installs. They do have Rust, only to
+  # check the list of licences.
   check:
     name: Check package (${{ matrix.target_name }})
     needs: [validate, checksums]
