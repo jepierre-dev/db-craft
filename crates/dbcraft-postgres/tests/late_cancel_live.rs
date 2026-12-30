@@ -2,7 +2,7 @@
 //! it was for has already ended. It must never stop what comes next. Ignored by default:
 //! `DBCRAFT_TEST_PG_URL=postgres://user:pass@host:5432/db cargo test -p dbcraft-postgres --test late_cancel_live -- --ignored`
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -11,7 +11,7 @@ use dbcraft_core::{
     ExecutionOutcome, QueryOptions, SshError, StreamConnector, TxState,
 };
 use dbcraft_postgres::PostgresDriver;
-use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use turn::Turn;
@@ -36,6 +36,10 @@ struct SlowRoad {
     config: ConnectionConfig,
     waiting: Arc<AtomicUsize>,
     allowed: Arc<Semaphore>,
+    /// For each `COMMIT`, whether there was a request on its way when it was sent.
+    commits: Arc<Mutex<Vec<bool>>>,
+    /// Makes the server refuse every `COMMIT`.
+    spoils_commits: Arc<AtomicBool>,
 }
 
 impl SlowRoad {
@@ -49,19 +53,28 @@ impl SlowRoad {
         let server = server.to_string();
         let waiting = Arc::new(AtomicUsize::new(0));
         let allowed = Arc::new(Semaphore::new(0));
-        let (seen, permits) = (Arc::clone(&waiting), Arc::clone(&allowed));
-        tokio::spawn(async move {
-            while let Ok((near, _)) = listener.accept().await {
-                let far = TcpStream::connect(&server).await.unwrap();
-                tokio::spawn(relay(near, far, Arc::clone(&seen), Arc::clone(&permits)));
-            }
-        });
-        Self {
+        let road = Self {
             address,
             config,
             waiting,
             allowed,
-        }
+            commits: Arc::default(),
+            spoils_commits: Arc::default(),
+        };
+        let watcher = Watcher {
+            seen: Arc::clone(&road.waiting),
+            permits: Arc::clone(&road.allowed),
+            arrived: Arc::default(),
+            commits: Arc::clone(&road.commits),
+            spoils_commits: Arc::clone(&road.spoils_commits),
+        };
+        tokio::spawn(async move {
+            while let Ok((near, _)) = listener.accept().await {
+                let far = TcpStream::connect(&server).await.unwrap();
+                tokio::spawn(watcher.clone().relay(near, far));
+            }
+        });
+        road
     }
 
     async fn session(&self, through_a_tunnel: bool) -> Session {
@@ -93,20 +106,60 @@ impl SlowRoad {
     }
 }
 
-async fn relay(
-    mut near: TcpStream,
-    mut far: TcpStream,
-    waiting: Arc<AtomicUsize>,
-    allowed: Arc<Semaphore>,
-) -> std::io::Result<()> {
-    let mut start = [0; 8];
-    near.read_exact(&mut start).await?;
-    if start[4..] == CANCEL_REQUEST {
-        waiting.fetch_add(1, Ordering::SeqCst);
-        allowed.acquire().await.unwrap().forget();
+#[derive(Clone)]
+struct Watcher {
+    seen: Arc<AtomicUsize>,
+    permits: Arc<Semaphore>,
+    arrived: Arc<AtomicUsize>,
+    commits: Arc<Mutex<Vec<bool>>>,
+    spoils_commits: Arc<AtomicBool>,
+}
+
+impl Watcher {
+    async fn relay(self, mut near: TcpStream, mut far: TcpStream) -> std::io::Result<()> {
+        let mut start = [0; 8];
+        near.read_exact(&mut start).await?;
+        if start[4..] == CANCEL_REQUEST {
+            self.seen.fetch_add(1, Ordering::SeqCst);
+            self.permits.acquire().await.unwrap().forget();
+            far.write_all(&start).await?;
+            let mut rest = [0; 8];
+            near.read_exact(&mut rest).await?;
+            far.write_all(&rest).await?;
+            // The server closes once it has dealt with it, and only then does the app know.
+            while far.read(&mut rest).await.is_ok_and(|n| n > 0) {}
+            self.arrived.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        far.write_all(&start).await?;
+        let (mut asked, mut to_app) = near.split();
+        let (mut answered, mut to_server) = far.split();
+        let answers = tokio::io::copy(&mut answered, &mut to_app);
+        let questions = async {
+            let mut buffer = vec![0; 65_536];
+            loop {
+                let n = asked.read(&mut buffer).await?;
+                if n == 0 {
+                    return to_server.shutdown().await;
+                }
+                self.look(&mut buffer[..n]);
+                to_server.write_all(&buffer[..n]).await?;
+            }
+        };
+        tokio::try_join!(answers, questions).map(|_| ())
     }
-    far.write_all(&start).await?;
-    copy_bidirectional(&mut near, &mut far).await.map(|_| ())
+
+    fn look(&self, asked: &mut [u8]) {
+        const COMMIT: &[u8] = b"COMMIT\0";
+        let Some(at) = asked.windows(COMMIT.len()).position(|w| w == COMMIT) else {
+            return;
+        };
+        let is_any = self.seen.load(Ordering::SeqCst) > self.arrived.load(Ordering::SeqCst);
+        self.commits.lock().unwrap().push(is_any);
+        if self.spoils_commits.load(Ordering::SeqCst) {
+            asked[at] = b'X';
+        }
+    }
 }
 
 struct Tunnel(String);
@@ -278,7 +331,9 @@ async fn asking_and_running_do_not_wait_for_each_other() {
     run(&mut session, "SELECT 1").await.unwrap();
 }
 
-/// A read-only connection ends by itself the transaction of each statement.
+/// A read-only connection ends by itself the transaction of each statement. What counts is that the
+/// requests reach the server around that end, not how many there are in a time: when they are sent
+/// depends on how long a statement takes now in this computer.
 #[tokio::test]
 #[ignore = "requires DBCRAFT_TEST_PG_URL"]
 async fn cancelling_what_ends_its_own_transaction_leaves_nothing_open() {
@@ -286,17 +341,20 @@ async fn cancelling_what_ends_its_own_transaction_leaves_nothing_open() {
     let mut config = config();
     config.read_only = true;
     let mut session = PostgresDriver::new().open_session(&config).await.unwrap();
-    let (begin, mut cancelled) = (Instant::now(), 0);
-    let mut seed = 12_345_u64;
-    for i in 0..3_000 {
-        if begin.elapsed() > Duration::from_secs(20) {
-            assert!(i >= 300, "{i}");
-            break;
+    // It has to last longer than a request takes to arrive.
+    let sql = "EXPLAIN ANALYZE SELECT count(*) FROM generate_series(1, 200000)";
+    let (mut cancelled, mut too_late) = (0, 0);
+    let mut whole = Duration::ZERO;
+    for i in 0..300u32 {
+        // The first of each round is let alone to measure it.
+        let step = i % 30;
+        if step == 0 {
+            let begin = Instant::now();
+            run(&mut session, sql).await.unwrap();
+            whole = begin.elapsed();
+            continue;
         }
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        let wait = Duration::from_micros(seed % 6_000);
+        let wait = whole * step / 25;
         let cancel = session.cancel_handle();
         // A timer would not be precise enough.
         let request = tokio::spawn(async move {
@@ -306,13 +364,62 @@ async fn cancelling_what_ends_its_own_transaction_leaves_nothing_open() {
             }
             cancel.cancel().await
         });
-        let sql = "EXPLAIN ANALYZE SELECT count(*) FROM generate_series(1, 5000)";
-        cancelled += usize::from(run(&mut session, sql).await.is_err());
+        match run(&mut session, sql).await {
+            Err(DbError::Cancelled) => cancelled += 1,
+            other => {
+                other.unwrap();
+                too_late += 1;
+            }
+        }
         request.await.unwrap().unwrap();
         let next = run(&mut session, "SELECT 1").await;
         assert!(next.is_ok(), "{i}: {next:?}");
     }
-    println!("{cancelled} were in time");
+    println!("{cancelled} were in time, {too_late} were not");
+    assert!(cancelled > 20 && too_late > 20, "{cancelled} {too_late}");
+}
+
+/// The same without luck: the statement has ended and the request is still on its way.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn its_own_transaction_is_not_ended_while_a_request_is_on_its_way() {
+    let _turn = Turn::take();
+    let mut road = SlowRoad::open().await;
+    road.config.read_only = true;
+    let mut session = road.session(false).await;
+    // Not a `SELECT`: that one is read by parts, and makes sure afterwards that nothing is open.
+    let sql = "EXPLAIN ANALYZE SELECT pg_sleep(0.1)";
+    for i in 1..=3 {
+        let cancel = session.cancel_handle();
+        let asking = async {
+            tokio::spawn(async move { cancel.cancel().await });
+            road.wait_for(i).await;
+            // The statement ends meanwhile, and there is time for a `COMMIT` that does not wait.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            road.let_through_after(Duration::ZERO);
+        };
+        let (result, ()) = tokio::join!(run(&mut session, sql), asking);
+        result.expect("it had already ended");
+        let commits = road.commits.lock().unwrap().clone();
+        assert_eq!(commits, vec![false; i], "with a request on its way");
+        assert_eq!(session.tx_state(), TxState::Idle);
+    }
+}
+
+/// Somebody else may stop the `COMMIT`, as an administrator can. Here the server refuses it.
+#[tokio::test]
+#[ignore = "requires DBCRAFT_TEST_PG_URL"]
+async fn if_it_cannot_be_ended_it_is_undone() {
+    let _turn = Turn::take();
+    let mut road = SlowRoad::open().await;
+    road.config.read_only = true;
+    let mut session = road.session(false).await;
+    road.spoils_commits.store(true, Ordering::SeqCst);
+    assert!(run(&mut session, "EXPLAIN SELECT 1").await.is_err());
+    road.spoils_commits.store(false, Ordering::SeqCst);
+    assert_eq!(road.commits.lock().unwrap().len(), 1);
+    let next = run(&mut session, "SELECT 1").await;
+    assert!(next.is_ok(), "{next:?}");
 }
 
 /// Giving up on a request does not bring it back.
