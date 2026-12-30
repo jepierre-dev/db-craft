@@ -78,7 +78,11 @@ pub(super) fn return_keyboard(ctx: &Context, is_another_form: bool) {
     if is_back {
         let text = had.as_ref().filter(|(_, state)| state.is_some());
         let lost = question::take_lost_writing(ctx) && !is_another_form;
-        lost_writing::note(ctx, text.filter(|_| lost).map(|(id, _)| *id));
+        if is_another_form {
+            lost_writing::forget_all(ctx);
+        } else if let Some((id, _)) = text.filter(|_| lost) {
+            lost_writing::note(ctx, *id);
+        }
     }
     let Some((id, state)) = had.filter(|_| left > 0) else {
         return;
@@ -93,5 +97,5 @@ pub(super) fn return_keyboard(ctx: &Context, is_another_form: bool) {
 pub(super) fn forget_keyboard(ctx: &Context) {
     ctx.data_mut(|d| d.insert_temp(keyboard_id(), Keyboard::None));
     question::take_lost_writing(ctx);
-    lost_writing::note(ctx, None);
+    lost_writing::forget_all(ctx);
 }

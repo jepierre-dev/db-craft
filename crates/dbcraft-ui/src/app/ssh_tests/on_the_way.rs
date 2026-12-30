@@ -11,6 +11,7 @@ use crate::app::tests::key_event;
 const NONE: Modifiers = Modifiers::NONE;
 const TRUST: &str = "Confiar y probar";
 const EMPTIED: &str = "Se ha vaciado";
+const ONLY_THE_END: &str = "Aquí solo está lo que escribiste después de la pregunta";
 const INCOMPLETE: &str = "no llegó aquí";
 
 /// Editing a connection, with a test in progress and the keyboard in its name.
@@ -24,6 +25,11 @@ fn testing() -> World {
     w.settle();
     w.click("remota");
     w
+}
+
+fn test_again(w: &mut World) {
+    w.h.app.conn_form.test_id = Some(Uuid::nil());
+    w.h.app.conn_form.tested = Some(w.config());
 }
 
 fn unknown_server(w: &mut World) {
@@ -245,6 +251,7 @@ fn a_password_that_lost_letters_is_emptied_and_the_form_says_so() {
         "the keyboard is there"
     );
     assert!(!w.shows(EMPTIED));
+    assert!(w.shows(ONLY_THE_END), "it cannot know whether it is whole");
 
     // Nothing was lost.
     let mut w = testing();
@@ -454,4 +461,51 @@ fn a_passphrase_written_too_soon_is_told() {
     idle(&mut w, 60);
     assert!(w.h.app.ssh_prompt.is_some());
     assert!(!w.shows("al aparecer esta pregunta"));
+}
+
+#[test]
+fn the_end_of_a_password_does_not_pass_for_the_whole() {
+    // The space closes the question, and whoever is not looking goes on writing.
+    let cut = || {
+        let mut w = testing();
+        write_password(&mut w, "abc");
+        unknown_server(&mut w);
+        w.h.type_text("def");
+        w.settle();
+        space(&mut w);
+        idle(&mut w, 8);
+        w.h.type_text("ghi");
+        w.settle();
+        assert_eq!(w.h.app.conn_form.password, "ghi");
+        assert!(w.shows(ONLY_THE_END));
+        w
+    };
+    // Neither leaving the field nor another question that takes nothing away hide it.
+    let mut w = cut();
+    w.h.key(NONE, Key::Tab);
+    assert!(w.shows(ONLY_THE_END));
+    test_again(&mut w);
+    unknown_server(&mut w);
+    cancel(&mut w);
+    assert!(w.shows(ONLY_THE_END));
+    // Nor one that takes something away from another field.
+    w.click("remota");
+    test_again(&mut w);
+    unknown_server(&mut w);
+    w.h.type_text("xyz");
+    cancel(&mut w);
+    assert!(w.shows(ONLY_THE_END) && w.shows("Parte de lo que escribías"));
+
+    // Emptying it by hand, one letter at a time or all together.
+    let mut w = cut();
+    for _ in 0..3 {
+        assert!(w.shows(ONLY_THE_END));
+        w.h.key(NONE, Key::Backspace);
+    }
+    assert!(!w.shows(ONLY_THE_END) && !w.shows(EMPTIED));
+    let mut w = cut();
+    w.h.key(Modifiers::COMMAND, Key::A);
+    w.h.type_text("abcdefghi");
+    assert_eq!(w.h.app.conn_form.password, "abcdefghi");
+    assert!(!w.shows(ONLY_THE_END) && !w.shows(EMPTIED));
 }
