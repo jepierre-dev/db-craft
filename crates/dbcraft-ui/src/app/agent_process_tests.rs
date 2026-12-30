@@ -114,9 +114,17 @@ impl Agent {
             }
         };
         assert!(said.starts_with("Estado: pending."), "{said}");
-        let is_id = |word: &&str| uuid::Uuid::parse_str(word).is_ok();
-        let mut words = said.split(|c: char| !c.is_ascii_hexdigit() && c != '-');
-        words.find(is_id).expect("an identifier").to_string()
+        id_in(&said)
+    }
+
+    /// For what DB Craft answers without asking the user. That can be before the agent stops waiting,
+    /// and then the answer comes at once, or after.
+    pub fn propose_to_the_end(&mut self, connection: &str, sql: &str, max_rows: u64) -> String {
+        let said = self.try_to_propose(connection, sql, max_rows);
+        match said.starts_with("Estado: pending.") {
+            true => self.end_of(&id_in(&said)),
+            false => said,
+        }
     }
 
     pub fn try_to_propose(&mut self, connection: &str, sql: &str, max_rows: u64) -> String {
@@ -143,6 +151,13 @@ impl Agent {
         self.input = None;
         self.process.wait().unwrap();
     }
+}
+
+/// The proposal that an answer is about.
+fn id_in(said: &str) -> String {
+    let is_id = |word: &&str| uuid::Uuid::parse_str(word).is_ok();
+    let mut words = said.split(|c: char| !c.is_ascii_hexdigit() && c != '-');
+    words.find(is_id).expect("an identifier").to_string()
 }
 
 impl Drop for Agent {
@@ -267,8 +282,7 @@ fn the_user_decides_what_an_agent_changes() {
     assert!(said.starts_with("Estado: rejected."), "{said}");
     // The same again does not even reach the user.
     let sql = "drop table T -- por favor";
-    let id = world.agent.propose("ventas", sql, 1);
-    let said = world.agent.end_of(&id);
+    let said = world.agent.propose_to_the_end("ventas", sql, 1);
     assert!(said.starts_with("Estado: not_allowed."), "{said}");
     assert_eq!(world.window().app.agent_writes.waiting(), 0);
     assert_eq!(world.rows(), 2);
