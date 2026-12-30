@@ -34,7 +34,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - When an approved change was stopped, or its connection was lost, before it was saved, a PostgreSQL server could keep its rows locked until the statement ended, up to 30 seconds. Now it lets them go in about a second, if it is version 14 or later and its system allows it. A server on Windows does not.
 - The app only says "Se deshizo todo" when the database has confirmed it. If not, it says that nothing was saved and that the data may take a few seconds to be free, and the agent is told not to propose the change again until you ask for it.
 - On Linux and macOS, saving, deleting or changing the group of a connection could be refused for an instant because another window was supposed to be saving it, although none was. It could only happen if the app was starting another program, such as the browser, at that very moment. Nothing was lost, and trying again worked. Versions 0.3.0 to 0.4.0 are affected.
-- For the same reason, an update from the app, which is new in this version, could answer that another window was updating, for example if you cancelled it and tried again at once. It no longer does.
 
 ## [0.4.0] - 2026-12-28
 
