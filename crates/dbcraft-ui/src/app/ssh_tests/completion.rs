@@ -3,7 +3,6 @@
 use dbcraft_core::SshAuthMethod;
 use egui::{Key, Modifiers};
 
-use super::support::{keys, TempDir};
 use super::{Setup, World};
 use crate::app::diagram_flow_tests::run;
 use crate::app::DbCraftApp;
@@ -23,8 +22,12 @@ fn tables(app: &DbCraftApp) -> Vec<String> {
 
 /// Connected through the tunnel to a database with one table, already known.
 fn with_table() -> World {
-    let mut w = World::new(Setup::default());
+    let w = World::new(Setup::default());
     w.trust();
+    create_table(w)
+}
+
+fn create_table(mut w: World) -> World {
     w.keep_data_in("datos.db");
     let config = w.config();
     w.connect(config);
@@ -148,9 +151,9 @@ fn interrupted_by_a_question(w: &mut World, config: dbcraft_core::ConnectionConf
 
 #[test]
 fn the_list_neither_shows_nor_takes_keys_under_a_question_about_the_tunnel() {
-    let (key, dir) = (keys::ed25519(), TempDir::new());
-    let path = dir.write("id_test", &keys::encrypted(&key, "abre"));
-    let mut w = with_table();
+    // That a real server asks both is proven in `flow`.
+    let mut w = create_table(World::without_ssh());
+    let path = "id_test".into();
     let mut locked = w.config();
     locked.ssh.as_mut().unwrap().auth = SshAuthMethod::PrivateKey { path };
     locked.ssh_secret = None;
@@ -164,7 +167,7 @@ fn the_list_neither_shows_nor_takes_keys_under_a_question_about_the_tunnel() {
     };
     assert_eq!(text, "m", "what is typed is for the question");
 
-    let mut w = with_table();
+    let mut w = create_table(World::without_ssh());
     let mut unknown = w.config();
     unknown.ssh.as_mut().unwrap().host = "localhost".to_string();
     interrupted_by_a_question(&mut w, unknown);
