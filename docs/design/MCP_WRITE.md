@@ -327,8 +327,9 @@ Un agente quiere cambiar datos
   closing a result wait for those 0.6 s too, so that a press meant for something else does not answer.
 - The 0.6 s start again when the window gets the focus back, and a press that began before they passed
   never approves, however long it is held: the click that brings the window to the front is no answer.
-- Space only counts while the window has the keyboard of the system. The «press» that assistive programs
-  can order on a button does not approve: with a screen reader, the way is Tab and Space.
+  Each frame adds 0.1 s at most, so what is pressed while the app is stalled is no answer either.
+- Space only counts while the window has the keyboard of the system. The «press» that a screen
+  reader orders on the button approves under the same conditions: 0.6 s, and every line seen.
 - Page Up, Page Down, Home and End move the text: the mouse is not needed to get to the end.
 - The connection and the time left are always in sight. If the window is so small, or the zoom so big,
   that the dialog does not fit, it says so at the top and cannot be approved. All of it can be scrolled.

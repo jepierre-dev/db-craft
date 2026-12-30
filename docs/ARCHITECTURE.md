@@ -61,12 +61,12 @@ Cmd+Q, el menú, el Dock y el cierre de sesión no pasan por el cierre de la ven
 
 ## Preguntas
 
-Todo lo que se acepta o se rechaza pasa por `views/question.rs`: servidores SSH, cambios y permisos de agentes, producción, borrar, salir, descartar y aplicar filas editadas.
+Todo lo que se acepta o se rechaza pasa por `views/question.rs`: servidores SSH, cambios y permisos de agentes, producción, borrar, salir, descartar, aplicar filas editadas, instalar una versión y reiniciar.
 
-- Una pregunta se asienta tras 0,6 s sin teclas. Cualquier tecla, también una mantenida desde antes, reinicia la espera. Hasta entonces el teclado sigue en la respuesta que no hace nada.
+- Una pregunta se asienta tras 0,6 s sin teclas. Cualquier tecla salvo Escape, también una mantenida desde antes, reinicia la espera. Cada fotograma suma como mucho 0,1 s: lo pulsado durante un parón no cuenta como visto. Hasta entonces el teclado sigue en la respuesta que no hace nada.
 - Esas teclas se quitan en `raw_input_hook`, antes de que egui mueva el foco con ellas. Quitarlas al dibujar el diálogo llega tarde.
 - `Moment::accepts` solo admite un clic que empezó con la pregunta asentada, un espacio nuevo sobre el botón o un lector de pantalla. `accepts_with_enter` admite también Enter; no se usa para confiar en un servidor ni para aprobar un cambio.
-- Si se perdió algo que se escribía en el formulario de conexión, `connection_modal/lost_writing.rs` lo dice junto al campo y vacía las contraseñas.
+- Si se perdió algo que se escribía en el formulario de conexión, `connection_modal/lost_writing.rs` lo dice junto al campo y vacía las contraseñas. En una contraseña lo dice hasta que se borre a mano, porque nadie ve que le falta el principio.
 
 ## Sugerencias de SQL
 
