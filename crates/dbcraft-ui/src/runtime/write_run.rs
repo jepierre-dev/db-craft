@@ -85,7 +85,11 @@ impl From<NotRun> for RunEnd {
     fn from(why: NotRun) -> Self {
         Self {
             end: WriteEnd::NotRun(why.for_user),
-            answer: failed(None, why.for_agent),
+            answer: ProposalAnswer::Failed {
+                statement: None,
+                message: why.for_agent,
+                unconfirmed: false,
+            },
         }
     }
 }
@@ -291,20 +295,13 @@ pub async fn run(
         () = stopping => unreachable!("it never ends"),
         () = sleep(LAST_RESORT) => Err(match guard.is_authorized.load(Ordering::SeqCst) {
             true => WriteError::Unknown("la base de datos no respondió".to_string()),
-            // Dropping it before the `COMMIT` undoes everything.
-            false => WriteError::Withdrawn("la base de datos no respondió".to_string()),
+            // Dropping it before the `COMMIT` undoes everything, but nobody is there to see it.
+            false => WriteError::Withdrawn("la base de datos no respondió".to_string()).unconfirmed(),
         }),
     };
-    let result = match (result, guard.reason()) {
-        // The engine only knows that it was cancelled.
-        (
-            Err(WriteError::Undone {
-                error: DbError::Cancelled,
-                ..
-            }),
-            Some(why),
-        ) => Err(WriteError::Withdrawn(why)),
-        (result, _) => result,
+    let result = match guard.reason() {
+        Some(why) => result.map_err(|error| because(error, why)),
+        None => result,
     };
     let answer = match &result {
         Ok(report) => {
@@ -366,14 +363,35 @@ pub async fn unlock(
     }
 }
 
-fn answer(error: &WriteError, config: &ConnectionConfig) -> ProposalAnswer {
+/// The engine only knows that it was cancelled.
+fn because(error: WriteError, why: String) -> WriteError {
     match error {
-        WriteError::Unknown(_) => ProposalAnswer::Unknown,
-        WriteError::Undone { statement, error } => failed(*statement, for_agent(error, config)),
-        // Only numbers, and the reasons of this file.
-        WriteError::TooManyRows { .. } | WriteError::Withdrawn(_) => {
-            failed(None, error.to_string())
-        }
+        WriteError::Undone {
+            error: DbError::Cancelled,
+            ..
+        } => WriteError::Withdrawn(why),
+        WriteError::Unconfirmed(error) => because(*error, why).unconfirmed(),
+        error => error,
+    }
+}
+
+fn answer(error: &WriteError, config: &ConnectionConfig) -> ProposalAnswer {
+    let (error, unconfirmed) = match error {
+        WriteError::Unconfirmed(inside) => (&**inside, true),
+        error => (error, false),
+    };
+    let (statement, message) = match error {
+        WriteError::Unknown(_) => return ProposalAnswer::Unknown,
+        WriteError::Undone { statement, error } => (*statement, for_agent(error, config)),
+        // Only numbers, and the reasons of this file. What became of the change, and what to do
+        // now, is said by the server.
+        _ if unconfirmed => (None, error.reason()),
+        _ => (None, error.to_string()),
+    };
+    ProposalAnswer::Failed {
+        statement,
+        message,
+        unconfirmed,
     }
 }
 
@@ -400,10 +418,6 @@ fn for_agent(error: &DbError, config: &ConnectionConfig) -> String {
     }
 }
 
-fn failed(statement: Option<usize>, message: String) -> ProposalAnswer {
-    ProposalAnswer::Failed { statement, message }
-}
-
 /// The reasons start in lowercase because they go inside other texts.
 pub(crate) fn sentence(reason: &str) -> String {
     let mut letters = reason.chars();
@@ -425,7 +439,9 @@ mod tests {
                 error,
             };
             match answer(&error, &config) {
-                ProposalAnswer::Failed { statement, message } => {
+                ProposalAnswer::Failed {
+                    statement, message, ..
+                } => {
                     assert_eq!(statement, Some(1));
                     message
                 }
@@ -447,6 +463,47 @@ mod tests {
             assert!(!undone(error).contains("interna"));
         }
         let unknown = WriteError::Unknown("db.interna".to_string());
+        assert_eq!(answer(&unknown, &config), ProposalAnswer::Unknown);
+    }
+
+    #[test]
+    fn whether_it_was_confirmed_reaches_the_agent() {
+        let config = ConnectionConfig::postgres("a", "db", 1, "app", "ana", None);
+        let cancelled = || WriteError::Undone {
+            statement: Some(0),
+            error: DbError::Cancelled,
+        };
+        let too_many = || WriteError::TooManyRows {
+            affected: 34,
+            max: 20,
+        };
+        let stopped = || because(cancelled(), "lo detuviste".to_string());
+        let late = || because(cancelled().unconfirmed(), "lo detuviste".to_string());
+        assert!(matches!(late(), WriteError::Unconfirmed(_)));
+        for (error, expected, text) in [
+            (cancelled(), false, "No se pudo completar"),
+            (cancelled().unconfirmed(), true, "No se pudo completar"),
+            (too_many(), false, "34 filas"),
+            (too_many().unconfirmed(), true, "34 filas"),
+            (stopped(), false, "lo detuviste"),
+            (late(), true, "lo detuviste"),
+        ] {
+            let ProposalAnswer::Failed {
+                message,
+                unconfirmed,
+                ..
+            } = answer(&error, &config)
+            else {
+                panic!("it failed");
+            };
+            assert_eq!(unconfirmed, expected, "{message}");
+            assert!(message.contains(text), "{message}");
+            assert!(!unconfirmed || !message.contains("deshizo"), "{message}");
+        }
+        // Only what was cancelled has another reason.
+        let other = because(too_many().unconfirmed(), "lo detuviste".to_string());
+        assert_eq!(other.reason(), too_many().reason());
+        let unknown = WriteError::Unknown("se cortó".to_string()).unconfirmed();
         assert_eq!(answer(&unknown, &config), ProposalAnswer::Unknown);
     }
 }

@@ -15,7 +15,7 @@ pub use ports::{
     Foresight, GuardedAction, GuardedDriver, GuardedRequest, GuardedRows, GuardedSession,
     HostKeyStore, ReadLimits, SideEffect, SpillFile, SpillStorage, StreamConnector, Truncation,
     TunnelProvider, WriteError, WriteLimits, WriteReport, WriteSession, ELSEWHERE_ROWS,
-    NEVER_UNDONE,
+    NEVER_UNDONE, UNDOING,
 };
 pub use services::{
     apply_row_edits, assess_risk, assess_risks, build_diff_sql, build_explain_sql,

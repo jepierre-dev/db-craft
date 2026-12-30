@@ -170,9 +170,13 @@ del mismo cambio crea una vista o una tabla temporal, cambia un nombre o toca un
 lleva «No se pudo comprobar qué otras tablas cambian.», y el agente lo lee en el resultado. El máximo sigue
 valiendo.
 
-**Si se corta un túnel SSH** a mitad de un cambio, PostgreSQL lo deshace, pero puede tardar en
-enterarse: hasta que termina la sentencia, como mucho 30 segundos, las filas siguen bloqueadas y otra
-propuesta sobre ellas puede fallar.
+**Si se corta la conexión o el túnel SSH** a mitad de un cambio, antes de guardarlo, no se guarda nada, pero
+PostgreSQL puede tardar en enterarse. Hasta entonces las filas siguen bloqueadas y otra propuesta sobre
+ellas puede fallar. Desde la versión 14 suele tardar alrededor de un segundo; con una versión anterior, con
+el servidor en Windows o si la red se queda muda, hasta que termina la sentencia, normalmente 30 segundos
+como mucho. Cuando la base de datos no confirma que lo deshizo, DB Craft no dice «Se deshizo todo», sino que
+no se guardó nada y que puede tardar en soltar los datos, y al agente le pide que no vuelva a proponer el
+cambio hasta que tú se lo digas.
 
 ### El mismo cambio dos veces
 

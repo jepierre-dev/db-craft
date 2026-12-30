@@ -147,6 +147,7 @@ fn neither_the_sql_nor_the_answer_can_be_read_on_disk() {
     let failed = ProposalAnswer::Failed {
         statement: Some(0),
         message: "hunter2 ya existe".to_string(),
+        unconfirmed: true,
     };
     approver.settle(sent.id(), &failed).unwrap();
     let mut seen = 0;
@@ -327,6 +328,7 @@ fn a_row_restored_while_it_runs_is_noticed_before_the_commit() {
     let undone = ProposalAnswer::Failed {
         statement: None,
         message: "alguien tocó la propuesta".to_string(),
+        unconfirmed: false,
     };
     assert!(!approver.settle(sent.id(), &undone).unwrap());
     approver.poll().unwrap();
@@ -452,6 +454,7 @@ fn every_end_has_an_outcome_of_its_own() {
         answered(ProposalAnswer::Failed {
             statement: None,
             message: "x".to_string(),
+            unconfirmed: false,
         }),
         answered(ProposalAnswer::Unknown),
     ];

@@ -554,6 +554,7 @@ impl<E: Fn(DeskEvent)> Desk<E> {
                 let answer = ProposalAnswer::Failed {
                     statement: None,
                     message: propose_again(&err),
+                    unconfirmed: false,
                 };
                 return Err(Refused {
                     for_user: not_started(&err),

@@ -33,7 +33,7 @@ pub fn approve(sql: &str, limits: WriteLimits) -> ApprovedWrite {
     ApprovedWrite::new(sql.into(), EngineKind::Postgres, ranges, limits).unwrap()
 }
 
-/// The statement that failed and why.
+/// The statement that failed and why, if the server confirmed that it was undone.
 pub fn undone(outcome: Outcome) -> (Option<usize>, DbError) {
     match outcome {
         Err(WriteError::Undone { statement, error }) => (statement, error),
