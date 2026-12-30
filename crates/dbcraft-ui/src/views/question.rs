@@ -179,7 +179,8 @@ fn is_in_a_text(ctx: &Context) -> bool {
     focused.is_some_and(|id| TextEditState::load(ctx, id).is_some())
 }
 
-fn note_lost(ctx: &Context) {
+/// Something that was being written stays in the question, or is dropped by it.
+pub fn note_lost(ctx: &Context) {
     ctx.data_mut(|d| d.insert_temp(lost_id(), true));
 }
 

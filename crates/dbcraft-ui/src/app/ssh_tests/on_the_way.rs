@@ -269,6 +269,19 @@ fn a_space_that_closes_the_question_may_have_been_of_the_password() {
 }
 
 #[test]
+fn the_end_of_a_password_that_went_to_the_passphrase_is_missing_too() {
+    let mut w = testing();
+    write_password(&mut w, "abc");
+    let error = SshError::PassphraseRequired.into();
+    w.h.app.finish_test(Uuid::nil(), Err(error));
+    w.settle();
+    w.h.type_text("def");
+    cancel(&mut w);
+    assert_eq!(w.h.app.conn_form.password, "");
+    assert!(w.shows(EMPTIED));
+}
+
+#[test]
 fn a_text_that_lost_letters_stays_and_the_form_says_so() {
     let mut w = testing();
     let before = w.h.app.conn_form.name.clone();

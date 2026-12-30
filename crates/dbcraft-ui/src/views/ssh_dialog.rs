@@ -38,12 +38,21 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
         choice = Some(Choice::Close);
     }
 
-    match choice.filter(|_| moment.settled) {
+    let choice = choice.filter(|_| moment.settled);
+    if matches!(choice, Some(Choice::Close)) && has_text(&prompt.question) {
+        // It may have been the end of what was being written behind.
+        question::note_lost(ctx);
+    }
+    match choice {
         Some(Choice::Trust) => app.trust_ssh_host(),
         Some(Choice::UsePassphrase) => app.accept_passphrase(),
         Some(Choice::Close) => app.close_ssh_prompt(),
         None => {}
     }
+}
+
+fn has_text(question: &SshQuestion) -> bool {
+    matches!(question, SshQuestion::Passphrase { text, .. } if !text.is_empty())
 }
 
 fn unknown_host(
