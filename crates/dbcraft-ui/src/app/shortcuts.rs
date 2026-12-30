@@ -137,7 +137,9 @@ impl DbCraftApp {
             } => {
                 self.ask_agents(AgentRequest::AllowProductionRead { shown, level_shown });
             }
-            ConfirmedAction::AllowAgentWrite { shown, level_shown } => {
+            ConfirmedAction::AllowAgentWrite {
+                shown, level_shown, ..
+            } => {
                 self.ask_agents(AgentRequest::AllowWrites { shown, level_shown });
             }
             ConfirmedAction::ClearAgentActivity => {

@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use egui::{
-    vec2, Align, CornerRadius, Key, Layout, Margin, PointerButton, RichText, ScrollArea, Sense, Ui,
+    vec2, Align, CornerRadius, Key, Layout, Margin, PointerButton, RichText, ScrollArea, Ui,
 };
 
 use super::code::{self, Memory};
+use super::place::{fact, target};
 use super::text::{can_draw, countdown, font, wrapped};
 use super::{paragraph, pressed, safe_button, title, Choice, Moment};
 use crate::state::write_reading::Reading;
@@ -14,7 +15,6 @@ use crate::theme::{self, Palette};
 use crate::views::count;
 use crate::views::question::{deliberate, show_focus};
 
-const LABEL_WIDTH: f32 = 78.0;
 /// Around the dialog, its frame included.
 const MARGIN: f32 = 70.0;
 /// With less than this for the SQL, the dialog does not fit and its edges are out of the window.
@@ -70,7 +70,7 @@ fn question(dialog: &mut WriteDialog, ui: &mut Ui, p: &Palette, moment: Moment) 
     });
     title(ui, p.text_primary, "Un agente quiere cambiar datos");
     // What the user wrote stays in sight. What the agent did, which can be long, goes with the SQL.
-    target(ui, p, proposal, shown);
+    target(ui, p, proposal.target().engine, &shown.connection);
     if stale.is_none() {
         fact(ui, p, "Caduca en", |ui| {
             ui.label(RichText::new(countdown(proposal.time_left())).color(p.text_primary));
@@ -144,31 +144,6 @@ fn question(dialog: &mut WriteDialog, ui: &mut Ui, p: &Palette, moment: Moment) 
     });
     ui.data_mut(|d| d.insert_temp(footer, below.response.rect.height() + 5.0));
     below.inner
-}
-
-fn target(ui: &mut Ui, p: &Palette, proposal: &WriteProposal, shown: &ShownProposal) {
-    let target = proposal.target();
-    fact(ui, p, "Conexión", |ui| {
-        wrapped(ui, p, &shown.connection);
-        if let Some(group) = &shown.group {
-            ui.label(RichText::new("· grupo").color(p.text_secondary));
-            wrapped(ui, p, group);
-        }
-        let engine = format!("· {}", target.engine);
-        ui.label(RichText::new(engine).color(p.text_secondary));
-    });
-    for (name, value) in &shown.place {
-        fact(ui, p, name, |ui| wrapped(ui, p, value));
-    }
-    fact(ui, p, "Entorno", |ui| {
-        if let Some(color) = Palette::env_tag_color(target.environment.as_deref()) {
-            // As tall as the name, or it would be above its middle.
-            let size = vec2(8.0, ui.fonts_mut(|f| f.row_height(&font())));
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            ui.painter().circle_filled(rect.center(), 3.4, color);
-        }
-        wrapped(ui, p, &shown.environment);
-    });
 }
 
 fn written_by_agent(
@@ -260,18 +235,6 @@ fn what_is_left(ui: &mut Ui, p: &Palette, reading: &Reading, is_broken: bool) ->
         button.clicked()
     })
     .inner
-}
-
-fn fact(ui: &mut Ui, p: &Palette, name: &str, value: impl FnOnce(&mut Ui)) {
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().interact_size.y = 0.0;
-        let size = vec2(LABEL_WIDTH, 0.0);
-        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Min), |ui| {
-            ui.set_min_width(LABEL_WIDTH);
-            ui.label(RichText::new(name).color(p.text_secondary));
-        });
-        ui.vertical(|ui| ui.horizontal_wrapped(value));
-    });
 }
 
 /// The mouse is not needed to get to the end either.

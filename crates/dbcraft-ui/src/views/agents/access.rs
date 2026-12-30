@@ -11,6 +11,8 @@ use crate::views::connection_group;
 
 /// With fewer connections, looking at them is faster than searching.
 const FILTER_FROM: usize = 8;
+/// The header of a group and its first connection, with all that can be said about it.
+const ROOM_FOR_ONE: f32 = 230.0;
 
 enum Action {
     SetEnabled(bool),
@@ -36,8 +38,13 @@ pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(6.0);
             // One left behind by a connection that is gone must not hide the others.
             if access.connections.len() > FILTER_FROM || app.agents.filter.is_active() {
-                filter_bar(&mut app.agents.filter, ui, p);
-                hidden_by(&app.agents.filter, access, ui, p);
+                let top = ui.cursor().left_top();
+                let filter = &mut app.agents.filter;
+                filter_bar(filter, ui, p);
+                hidden_by(filter, access, ui, p);
+                if filter.has_changed() && filter.is_active() {
+                    leave_room(top, ui);
+                }
             }
             let (filter, explained) = (&app.agents.filter, app.agents.explained);
             let chosen = connections::list(access, filter, explained, ui, p);
@@ -83,6 +90,16 @@ fn levels(access: &AccessView, ui: &mut egui::Ui, p: &Palette) {
             wrapped(ui, &text, p.text_secondary);
         }
     });
+}
+
+/// In a small window, what goes before the filter gives its place to what the filter finds.
+fn leave_room(top: egui::Pos2, ui: &egui::Ui) {
+    let below = ui.cursor().top();
+    if ui.clip_rect().bottom() - below < ROOM_FOR_ONE {
+        let bar = egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), below));
+        let at_once = egui::style::ScrollAnimation::none();
+        ui.scroll_to_rect_animation(bar, Some(egui::Align::TOP), at_once);
+    }
 }
 
 /// A permission out of sight is said.

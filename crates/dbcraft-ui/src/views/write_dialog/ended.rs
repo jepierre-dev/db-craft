@@ -1,10 +1,11 @@
 use dbcraft_core::{EngineKind, WriteError, WriteReport, ELSEWHERE_ROWS, NEVER_UNDONE};
 use egui::{RichText, ScrollArea, Ui};
 
+use super::place::in_group;
 use super::text::{can_draw, wrapped};
 use super::{paragraph, safe_button, title, Choice, Moment};
 use crate::state::write_review::{ChangeSummary, WriteEnd};
-use crate::state::write_shown::{shown_line, shown_message, UNCHECKED};
+use crate::state::write_shown::{shown_group, shown_line, shown_message, UNCHECKED};
 use crate::theme::{self, Palette};
 use crate::views::count;
 
@@ -83,10 +84,17 @@ pub fn ended(
 }
 
 fn connection(ui: &mut Ui, p: &Palette, change: &ChangeSummary) {
-    let name = ui.fonts_mut(|f| shown_line(&change.connection, |c| can_draw(f, c)));
+    let (name, group) = ui.fonts_mut(|f| {
+        let name = shown_line(&change.connection, |c| can_draw(f, c));
+        let group = change.group.as_deref();
+        (name, group.map(|g| shown_group(g, |c| can_draw(f, c))))
+    });
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Conexión").color(p.text_secondary));
         wrapped(ui, p, &name);
+        if let Some(group) = &group {
+            in_group(ui, p, group);
+        }
     });
     ui.add_space(6.0);
 }

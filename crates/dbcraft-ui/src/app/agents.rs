@@ -165,10 +165,7 @@ impl DbCraftApp {
             return;
         }
         self.confirmation = Some(Confirmation {
-            title: format!(
-                "¿Permitir que los agentes lean filas de {}?",
-                connection.quoted()
-            ),
+            title: "¿Permitir que los agentes lean filas de esta conexión?".to_string(),
             reasons: vec![
                 "Es una conexión de producción. Los agentes de IA podrán consultar sus datos, y \
                  lo que lean se enviará al proveedor de su modelo. No podrán escribir."
@@ -178,6 +175,7 @@ impl DbCraftApp {
             accept_label: "Permitir la lectura",
             action: ConfirmedAction::AllowAgentRead {
                 shown,
+                group: connection.group.clone(),
                 level_shown,
                 current,
             },
@@ -261,15 +259,13 @@ fn ask_about_writes(connection: &AgentConnection) -> Confirmation {
         reasons.insert(1, text.to_string());
     }
     Confirmation {
-        title: format!(
-            "¿Permitir que los agentes propongan cambios en {}?",
-            connection.quoted()
-        ),
+        title: "¿Permitir que los agentes propongan cambios en esta conexión?".to_string(),
         reasons,
         sql: None,
         accept_label: "Permitir proponer cambios",
         action: ConfirmedAction::AllowAgentWrite {
             shown: Box::new(connection.target.clone()),
+            group: connection.group.clone(),
             level_shown: connection.grant.level,
         },
     }

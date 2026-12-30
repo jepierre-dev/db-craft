@@ -110,7 +110,7 @@ fn a_change_goes_from_the_agent_to_the_database_through_the_button() {
     let sent = RefCell::new(world.propose("DELETE FROM t WHERE a = 1"));
     assert_eq!(world.rows(), 2);
     let waiting = world.window.as_ref().unwrap().app.agent_writes.next();
-    assert_eq!(waiting.unwrap().connection(), "ventas · Clientes");
+    assert_eq!(waiting.unwrap().group(), Some("Clientes"));
     world.approve();
     let window = world.window.as_mut().unwrap();
     window.wait_for("el final", |app| {
@@ -183,7 +183,7 @@ fn closing_while_it_runs_asks_and_undoes_it() {
     world.approve();
     let window = world.window.as_mut().unwrap();
     let text = window.app.write_lost_on_exit().unwrap();
-    assert!(text.contains("«ventas · Clientes»") && text.contains("se deshará"));
+    assert!(text.contains("«ventas», del grupo «Clientes»") && text.contains("se deshará"));
     window.app.write_desk.take().unwrap().finish();
     let status = sent.check(&world.store).unwrap();
     assert!(matches!(

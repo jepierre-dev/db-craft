@@ -15,7 +15,6 @@ use dbcraft_core::{
 use dbcraft_storage::{ProposalContent, PROPOSAL_LIFETIME};
 use uuid::Uuid;
 
-use crate::state::connection_groups::with_group;
 use crate::state::write_reading::{CodeRows, Page, Reading};
 use crate::state::write_repeats::{is_same_change, Approvals, Repeats};
 use crate::state::write_shown::ShownProposal;
@@ -87,11 +86,6 @@ impl WriteProposal {
 
     pub fn set_group(&mut self, group: Option<&str>) {
         self.group = group.map(str::to_string);
-    }
-
-    /// The connection as the user tells it from the others.
-    pub fn connection(&self) -> String {
-        with_group(&self.target.name, self.group())
     }
 
     pub fn statements(&self) -> &[ReviewedStatement] {
@@ -186,6 +180,7 @@ pub enum Stage {
 /// What is left to show of a proposal that has been handed over.
 pub struct ChangeSummary {
     pub connection: String,
+    pub group: Option<String>,
     /// First word of each statement.
     pub statements: Vec<String>,
     pub engine: EngineKind,
@@ -201,7 +196,8 @@ impl ChangeSummary {
             words.into_iter().next().unwrap_or_default()
         };
         Self {
-            connection: proposal.connection(),
+            connection: proposal.target.name.clone(),
+            group: proposal.group.clone(),
             statements: proposal.statements().iter().map(verb).collect(),
             engine: proposal.target.engine,
             unchecked: proposal.foresight.incomplete,
@@ -238,6 +234,7 @@ impl WriteDialog {
         let gone = Stage::Ended(
             ChangeSummary {
                 connection: String::new(),
+                group: None,
                 statements: Vec::new(),
                 engine: EngineKind::Sqlite,
                 unchecked: false,
@@ -450,6 +447,7 @@ pub mod samples {
         pub lifetime: Duration,
         /// Another one each time if it is not said.
         pub connection: Option<Uuid>,
+        pub name: &'static str,
         pub engine: EngineKind,
         pub foresight: Foresight,
     }
@@ -463,6 +461,7 @@ pub mod samples {
                 reason: Some("Corregir los pedidos duplicados"),
                 lifetime: PROPOSAL_LIFETIME,
                 connection: None,
+                name: "ventas",
                 engine: EngineKind::Postgres,
                 foresight: Foresight::default(),
             }
@@ -487,6 +486,7 @@ pub mod samples {
         if let Some(id) = sample.connection {
             target.connection_id = id;
         }
+        target.name = sample.name.to_string();
         target.engine = sample.engine;
         let content = ProposalContent {
             connection_id: target.connection_id,

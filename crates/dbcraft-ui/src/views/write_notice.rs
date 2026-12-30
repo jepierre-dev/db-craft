@@ -3,7 +3,7 @@ use std::time::Duration;
 use egui::{Align2, Area, CornerRadius, Id, Margin, Order, RichText, Stroke};
 
 use crate::app::DbCraftApp;
-use crate::state::write_shown::shown_line;
+use crate::state::write_shown::shown_connection;
 use crate::theme;
 use crate::views::write_dialog::{countdown, single_line};
 
@@ -38,8 +38,10 @@ pub fn render_write_notice(app: &mut DbCraftApp, ctx: &egui::Context) -> f32 {
                     ui.set_width(WIDTH);
                     let title = "Un agente quiere cambiar datos";
                     ui.label(RichText::new(title).color(p.text_primary).strong());
-                    let name = proposal.connection();
-                    single_line(ui, &p, WIDTH, |can_draw| shown_line(&name, can_draw));
+                    let (name, group) = (&proposal.target().name, proposal.group());
+                    single_line(ui, &p, WIDTH, |can_draw| {
+                        shown_connection(name, group, can_draw)
+                    });
                     ui.horizontal(|ui| {
                         let mut text = format!("Caduca en {}", countdown(proposal.time_left()));
                         match others {

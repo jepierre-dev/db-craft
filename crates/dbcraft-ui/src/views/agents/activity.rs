@@ -1,15 +1,19 @@
 use chrono::Local;
 use dbcraft_storage::{AgentActivityEntry, AgentOutcome};
-use egui::{Color32, CornerRadius, FontId, Pos2, RichText, ScrollArea, Sense, Vec2};
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{Color32, CornerRadius, FontId, Pos2, RichText, ScrollArea, Sense, TextFormat, Vec2};
 
 use super::wrapped;
 use crate::app::DbCraftApp;
 use crate::state::agents::{call_label, client_label, AgentsState};
+use crate::state::write_shown::{shown_line, Style};
 use crate::theme::{self, Palette};
 use crate::views::history::local_time;
 
 const ROW_HEIGHT: f32 = 60.0;
 const FOOTER_HEIGHT: f32 = 58.0;
+/// The group is not kept with the call.
+pub(super) const GROUP_NOW: &str = "El grupo es el que la conexión tiene ahora.";
 
 pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
     let (mut clear, mut opened) = (false, None);
@@ -85,27 +89,30 @@ fn list<'e>(
                 ui.painter().circle_filled(dot, 3.4, color);
 
                 let time = local_time(entry.started_at, now);
-                let detail = detail(agents, entry);
+                let mut detail = detail(agents, entry, Some(&time), 11.5, p);
                 let sql = entry.sql.as_deref().unwrap_or_default();
                 let sql = sql.split_whitespace().collect::<Vec<_>>().join(" ");
                 let title = title(entry);
-                theme::as_button(ui, p, &response, true, &format!("{title}, {detail}"));
+                theme::as_button(ui, p, &response, true, &format!("{title}, {}", detail.text));
+                let width = rect.width() - 28.0;
+                detail.wrap = TextWrapping::truncate_at_width(width);
+                let detail = ui.fonts_mut(|f| f.layout_job(detail));
+                let at = Pos2::new(rect.left() + 18.0, rect.top() + 22.0);
+                ui.painter().galley(at, detail, p.text_secondary);
                 let lines = [
                     (title, FontId::proportional(12.5), p.text_primary, 4.0),
-                    (
-                        format!("{time} · {detail}"),
-                        FontId::proportional(11.5),
-                        p.text_secondary,
-                        22.0,
-                    ),
                     (sql, FontId::monospace(11.5), p.text_secondary, 39.0),
                 ];
                 for (text, font, color, top) in lines {
-                    let galley = theme::elided(ui, &text, font, color, rect.width() - 28.0);
+                    let galley = theme::elided(ui, &text, font, color, width);
                     let at = Pos2::new(rect.left() + 18.0, rect.top() + top);
                     ui.painter().galley(at, galley, color);
                 }
-                if response.on_hover_text("Ver la llamada completa").clicked() {
+                let mut tip = "Ver la llamada completa".to_string();
+                if has_group(agents, entry) {
+                    tip = format!("{tip}. {GROUP_NOW}");
+                }
+                if response.on_hover_text(tip).clicked() {
                     opened = Some(entry);
                 }
             }
@@ -117,11 +124,46 @@ pub(super) fn title(entry: &AgentActivityEntry) -> String {
     format!("{} · {}", call_label(entry), entry.outcome.label())
 }
 
-pub(super) fn detail(agents: &AgentsState, entry: &AgentActivityEntry) -> String {
+/// Where and who. The names of the connection and its group have another color than the words around
+/// them, which no name can imitate, and what is invisible in them is marked.
+pub(super) fn detail(
+    agents: &AgentsState,
+    entry: &AgentActivityEntry,
+    time: Option<&str>,
+    size: f32,
+    p: &Palette,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let mut add = |text: &str, color| {
+        for (piece, style) in shown_line(text, |_| true).pieces() {
+            let is_mark = style == Style::Mark;
+            let color = if is_mark { p.danger } else { color };
+            job.append(
+                piece,
+                0.0,
+                TextFormat::simple(FontId::proportional(size), color),
+            );
+        }
+    };
+    if let Some(time) = time {
+        add(&format!("{time} · "), p.text_secondary);
+    }
     // First, what must not be cut: which one of two connections with the same name it was.
-    let mut parts: Vec<String> = agents.connection_of(entry).into_iter().collect();
-    parts.push(client_label(entry.client.as_deref()));
-    parts.join(" · ")
+    if let Some((name, group)) = agents.connection_of(entry) {
+        add(name, p.text_primary);
+        if let Some(group) = group {
+            add(" · grupo ", p.text_secondary);
+            add(&format!("«{group}»"), p.text_primary);
+        }
+        add(" · ", p.text_secondary);
+    }
+    add(&client_label(entry.client.as_deref()), p.text_secondary);
+    job
+}
+
+pub(super) fn has_group(agents: &AgentsState, entry: &AgentActivityEntry) -> bool {
+    let connection = agents.connection_of(entry);
+    connection.is_some_and(|(_, group)| group.is_some())
 }
 
 pub(super) fn outcome_color(outcome: AgentOutcome, p: &Palette) -> Color32 {

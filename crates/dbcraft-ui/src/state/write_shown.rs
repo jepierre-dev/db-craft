@@ -6,7 +6,7 @@ use std::ops::Range;
 use dbcraft_core::services::sql_lexer::Token;
 use dbcraft_core::{
     redact_sql_secrets, tokenize_for, visible_line, visible_sql, EngineKind, MarkCounts,
-    StatementRisk, TokenKind, VisibleText, WriteKind,
+    StatementRisk, TokenKind, VisibleText, WriteKind, WriteTarget,
 };
 
 use crate::state::write_place::place;
@@ -62,6 +62,10 @@ impl ShownText {
         }
         out.push("»", Style::Plain);
         out
+    }
+
+    pub fn pieces(&self) -> impl Iterator<Item = (&str, Style)> {
+        self.part(0..self.text.len())
     }
 
     /// The pieces of a part of it, without looking at the rest.
@@ -172,7 +176,7 @@ pub fn shown_message(text: &str, mut can_draw: impl FnMut(char) -> bool) -> Show
             })
             .unwrap_or(left.len());
         let line = shown_whole_line(&left[..end], &mut can_draw);
-        for (piece, style) in line.part(0..line.text.len()) {
+        for (piece, style) in line.pieces() {
             out.push(piece, style);
         }
         left = &left[end..];
@@ -184,13 +188,77 @@ pub fn shown_message(text: &str, mut can_draw: impl FnMut(char) -> bool) -> Show
     out
 }
 
-/// Everything in the dialog that somebody else wrote.
-pub struct ShownProposal {
-    pub connection: ShownText,
+/// Which connection it is, in one line. The words that the application adds have their own style,
+/// so that no name can imitate them.
+pub fn shown_connection(
+    name: &str,
+    group: Option<&str>,
+    mut can_draw: impl FnMut(char) -> bool,
+) -> ShownText {
+    let mut out = shown_line(name, &mut can_draw);
+    if let Some(group) = group {
+        out.push(" · grupo ", Style::Comment);
+        let group = shown_line(group, can_draw).quoted();
+        for (piece, style) in group.pieces() {
+            out.push(piece, style);
+        }
+    }
+    out
+}
+
+/// The same inside a sentence, where there are no styles.
+pub fn connection_in_words(name: &str, group: Option<&str>) -> String {
+    let quoted = |text: &str| shown_line(text, |_| true).quoted().text;
+    match group {
+        Some(group) => format!("{}, del grupo {}", quoted(name), quoted(group)),
+        None => quoted(name),
+    }
+}
+
+/// Never shortened: whoever paints it cuts it, and has it whole.
+pub fn shown_group(group: &str, can_draw: impl FnMut(char) -> bool) -> ShownText {
+    shown_whole_line(group, can_draw).quoted()
+}
+
+/// The facts of a connection, for a question about it.
+pub struct ShownConnection {
+    pub name: ShownText,
     pub group: Option<ShownText>,
-    /// Where the change would be made, each fact with its name.
+    /// Where it goes, each fact with its name.
     pub place: Vec<(&'static str, ShownText)>,
     pub environment: ShownText,
+}
+
+impl ShownConnection {
+    /// `can_draw` has to ask about the font that all of this is painted with.
+    pub fn new(
+        target: &WriteTarget,
+        group: Option<&str>,
+        mut can_draw: impl FnMut(char) -> bool,
+    ) -> Self {
+        let group = group.map(|group| shown_group(group, &mut can_draw));
+        let mut line = |text: &str| shown_line(text, &mut can_draw);
+        let place = place(target).into_iter();
+        Self {
+            name: line(&target.name),
+            group,
+            place: place.map(|(name, text)| (name, line(&text))).collect(),
+            environment: line(target.environment.as_deref().unwrap_or("sin marcar")),
+        }
+    }
+
+    fn texts(&self) -> impl Iterator<Item = &ShownText> {
+        let place = self.place.iter().map(|(_, text)| text);
+        [&self.name, &self.environment]
+            .into_iter()
+            .chain(&self.group)
+            .chain(place)
+    }
+}
+
+/// Everything in the dialog that somebody else wrote.
+pub struct ShownProposal {
+    pub connection: ShownConnection,
     /// `None` if the agent did not say.
     pub client: Option<ShownText>,
     pub reason: Option<ShownText>,
@@ -204,30 +272,19 @@ impl ShownProposal {
     /// `can_draw` has to ask about the font that all of this is painted with.
     pub fn new(proposal: &WriteProposal, mut can_draw: impl FnMut(char) -> bool) -> Self {
         let target = proposal.target();
+        let connection = ShownConnection::new(target, proposal.group(), &mut can_draw);
         let mut line = |text: &str| shown_line(text, &mut can_draw);
-        let connection = line(&target.name);
-        let group = proposal.group().map(&mut line).map(ShownText::quoted);
-        let place = place(target).into_iter();
-        let place: Vec<_> = place.map(|(name, text)| (name, line(&text))).collect();
-        let environment = line(target.environment.as_deref().unwrap_or("sin marcar"));
         let client = proposal.client().map(&mut line).map(ShownText::quoted);
         let reason = proposal.reason().map(line).map(ShownText::quoted);
         let sql = shown_sql(proposal.sql(), target.engine, &mut can_draw);
 
         let mut counts = MarkCounts::default();
-        let others = [&group, &client, &reason].into_iter().flatten();
-        for shown in [&connection, &environment, &sql]
-            .into_iter()
-            .chain(others)
-            .chain(place.iter().map(|(_, text)| text))
-        {
+        let said = [&client, &reason].into_iter().flatten();
+        for shown in connection.texts().chain(said).chain([&sql]) {
             add(&mut counts, shown.counts);
         }
         Self {
             connection,
-            group,
-            place,
-            environment,
             client,
             reason,
             sql_lines: sql.text.matches('\n').count() + 1,

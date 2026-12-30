@@ -46,15 +46,19 @@ impl AgentsState {
         matches!(&self.access, Some(Ok(access)) if access.enabled)
     }
 
-    /// The connection of a call, with the group it has now. A deleted one only has its name.
-    pub fn connection_of(&self, entry: &AgentActivityEntry) -> Option<String> {
+    /// The name of the connection of a call, and the group it has now, which is not kept with the
+    /// call. A deleted one only has its name.
+    pub fn connection_of<'a>(
+        &'a self,
+        entry: &'a AgentActivityEntry,
+    ) -> Option<(&'a str, Option<&'a str>)> {
         let name = entry.connection_name.as_deref()?;
         let known = match &self.access {
             Some(Ok(access)) => access.connections.as_slice(),
             _ => &[],
         };
         let found = known.iter().find(|c| Some(c.id) == entry.connection_id);
-        Some(with_group(name, found.and_then(|c| c.group.as_deref())))
+        Some((name, found.and_then(|c| c.group.as_deref())))
     }
 }
 
@@ -101,9 +105,27 @@ pub fn group_access(connections: &[&AgentConnection]) -> (String, AgentAccess) {
 pub struct AccessFilter {
     pub text: String,
     pub only_allowed: bool,
+    /// What it was the last time that somebody looked, and how many times it has changed.
+    seen: (String, bool),
+    round: u64,
 }
 
 impl AccessFilter {
+    /// Whether it is another one since the last call.
+    pub fn has_changed(&mut self) -> bool {
+        if self.seen.0 == self.text && self.seen.1 == self.only_allowed {
+            return false;
+        }
+        self.seen = (self.text.clone(), self.only_allowed);
+        self.round += 1;
+        true
+    }
+
+    /// Tells one search from the next, if there is one: what is folded in it is forgotten.
+    pub fn search(&self) -> Option<u64> {
+        self.is_active().then_some(self.round)
+    }
+
     /// Every word has to be in its name, group, server or environment.
     pub fn shows(&self, connection: &AgentConnection) -> bool {
         (!self.only_allowed || connection.is_allowed())
@@ -188,14 +210,6 @@ impl AgentConnection {
     /// Its name and its group, which tell it from another one with the same name.
     pub fn full_name(&self) -> String {
         with_group(&self.name, self.group.as_deref())
-    }
-
-    /// The same inside a sentence.
-    pub fn quoted(&self) -> String {
-        match &self.group {
-            Some(group) => format!("«{}», del grupo «{group}»", self.name),
-            None => format!("«{}»", self.name),
-        }
     }
 
     pub fn environment(&self) -> &str {
@@ -495,7 +509,7 @@ mod tests {
         let shows = |text: &str| {
             let filter = AccessFilter {
                 text: text.to_string(),
-                only_allowed: false,
+                ..AccessFilter::default()
             };
             filter.shows(&ventas)
         };

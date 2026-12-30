@@ -44,6 +44,7 @@ pub mod write_notice;
 use dbcraft_core::{ConnectionConfig, EngineKind, TlsMode};
 
 use crate::app::ActiveConnection;
+use crate::state::file_name;
 use crate::theme::Palette;
 
 /// How to recover a connection that was found cut.
@@ -55,13 +56,6 @@ pub fn engine_tag(engine: EngineKind, p: &Palette) -> (&'static str, egui::Color
         EngineKind::Postgres => ("PG", p.pg_fg, p.pg_bg),
         EngineKind::Sqlite => ("SQLite", p.sqlite_fg, p.sqlite_bg),
     }
-}
-
-/// File name of a path, which is what identifies a SQLite database at a glance.
-pub fn file_name(path: &str) -> &str {
-    path.rsplit(['/', '\\'])
-        .find(|part| !part.is_empty())
-        .unwrap_or(path)
 }
 
 /// Name of the open database, short enough for a toolbar. The full path goes in a tooltip.
@@ -114,14 +108,6 @@ pub fn transport_warning(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn file_name_works_with_either_separator() {
-        assert_eq!(file_name(r"C:\datos\tienda.sqlite"), "tienda.sqlite");
-        assert_eq!(file_name("/srv/db/tienda.sqlite"), "tienda.sqlite");
-        assert_eq!(file_name(":memory:"), ":memory:");
-        assert_eq!(file_name(""), "");
-    }
 
     #[test]
     fn counts_agree_with_their_noun() {

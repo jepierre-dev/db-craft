@@ -163,7 +163,7 @@ fn reading_production_needs_its_own_yes() {
     let prod = connection("ventas", "prod");
     let mut panel = Panel::open(&[&prod]);
     panel.click("Lectura");
-    let question = "¿Permitir que los agentes lean filas de «ventas», del grupo «Local»?";
+    let question = "¿Permitir que los agentes lean filas de esta conexión?";
     assert!(panel.sees(question));
     assert_eq!(panel.grant(prod.id).level, AgentAccess::None, "not yet");
     panel.h.key(Modifiers::NONE, Key::Escape);
@@ -205,7 +205,7 @@ fn reading_production_needs_its_own_yes() {
 fn proposing_changes_needs_its_own_yes() {
     let dev = connection("taller", "dev");
     let mut panel = Panel::open(&[&dev]);
-    let question = "¿Permitir que los agentes propongan cambios en «taller», del grupo «Local»?";
+    let question = "¿Permitir que los agentes propongan cambios en esta conexión?";
     for answer in [Key::Enter, Key::Escape] {
         panel.click("Escritura");
         assert!(panel.sees(question));

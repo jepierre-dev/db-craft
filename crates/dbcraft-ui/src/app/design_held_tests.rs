@@ -233,6 +233,7 @@ fn a_saved_script_only_answers_questions_about_the_diagram() {
     // Letting agents read has nothing to do with it, however the script ended.
     h.app.confirmation = Some(question(ConfirmedAction::AllowAgentRead {
         shown: Box::new(crate::state::write_review::samples::target()),
+        group: None,
         level_shown: AgentAccess::None,
         current: AgentAccess::None,
     }));

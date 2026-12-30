@@ -38,8 +38,8 @@ pub fn list(
             _ => p.text_primary,
         };
         let header = connection_group::Header {
-            // What is found is in sight, and the user finds the rest as it was.
-            id: ui.make_persistent_id(("agents_group", name, filter.is_active())),
+            // What each search finds is in sight, and then the user finds all as it was.
+            id: ui.make_persistent_id(("agents_group", name, filter.search())),
             title: name,
             detail: Some((&detail, color)),
             starts_open: true,
