@@ -19,7 +19,7 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
     let Some(prompt) = &mut app.ssh_prompt else {
         return;
     };
-    let modal = egui::Id::unique("ssh_dialog");
+    let modal = dialog_id();
     let moment = question::watch(ctx, modal, modal.with(prompt.id));
     let mut choice = None;
 
@@ -49,6 +49,10 @@ pub fn render_ssh_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
         Some(Choice::Close) => app.close_ssh_prompt(),
         None => {}
     }
+}
+
+fn dialog_id() -> egui::Id {
+    egui::Id::unique("ssh_dialog")
 }
 
 fn has_text(question: &SshQuestion) -> bool {
@@ -178,10 +182,18 @@ fn passphrase(
             .margin(theme::FIELD_MARGIN)
             .desired_width(f32::INFINITY),
     );
+    if field.changed() && text.is_empty() {
+        question::forget_missed_writing(ui.ctx(), dialog_id());
+    }
     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     moment.start_at(&field);
     if entered && text.is_empty() {
         field.request_focus();
+    }
+    if moment.missed_writing {
+        let missed = "Lo que escribiste al aparecer esta pregunta no llegó aquí. Si a la frase le \
+                      falta algo, bórrala y escríbela entera.";
+        ui.label(RichText::new(missed).color(p.warning));
     }
     if *wrong && text.is_empty() {
         let error = "Esa frase no es correcta. Prueba otra vez.";

@@ -32,6 +32,8 @@ struct Watch {
     /// The last press of the mouse began after that.
     pressed_in_time: bool,
     had_focus: bool,
+    /// Something that was being written has been dropped, no matter how many times it starts again.
+    missed_writing: bool,
 }
 
 impl Watch {
@@ -44,11 +46,15 @@ impl Watch {
             settled_at: None,
             pressed_in_time: false,
             had_focus,
+            missed_writing: false,
         }
     }
 
     fn start_again(&mut self, now: f64) {
-        *self = Self::new(self.question, self.pass, now, self.had_focus);
+        *self = Self {
+            missed_writing: self.missed_writing,
+            ..Self::new(self.question, self.pass, now, self.had_focus)
+        };
     }
 
     /// Adds the time since the last frame. Twice in the same one adds nothing.
@@ -69,6 +75,8 @@ pub struct Moment {
     pub restarted: bool,
     /// Enough time has passed for the person to have seen what is asked.
     pub settled: bool,
+    /// Something was written before that, and it is nowhere. For a question with a field.
+    pub missed_writing: bool,
     /// The last press of the mouse began when that was already so.
     pressed_in_time: bool,
 }
@@ -121,9 +129,9 @@ pub fn watch(ctx: &Context, modal: Id, question: Id) -> Moment {
         ctx.request_repaint_after(Duration::from_secs_f64(LONGEST_FRAME / 2.0));
     }
     let settled = is_focused && watch.settled_at.is_some();
-    if !settled && !is_covered {
-        ctx.input_mut(|i| drop_keys(&mut i.events))
-            .then(|| note_lost(ctx));
+    if !settled && !is_covered && ctx.input_mut(|i| drop_keys(&mut i.events)) {
+        watch.missed_writing = true;
+        note_lost(ctx);
     }
     ctx.data_mut(|d| {
         d.insert_temp(watch_id(modal), watch);
@@ -134,6 +142,7 @@ pub fn watch(ctx: &Context, modal: Id, question: Id) -> Moment {
     Moment {
         restarted,
         settled,
+        missed_writing: watch.missed_writing,
         pressed_in_time: watch.pressed_in_time,
     }
 }
@@ -166,9 +175,19 @@ pub fn filter_keys(
     if is_held || events.iter().any(is_other_key) {
         watch.start_again(now);
     }
-    ctx.data_mut(|d| d.insert_temp(id, watch));
     if drop_keys(events) {
+        watch.missed_writing = true;
         note_lost(ctx);
+    }
+    ctx.data_mut(|d| d.insert_temp(id, watch));
+}
+
+/// The field has been emptied by hand: whatever was missing, now it starts from nothing.
+pub fn forget_missed_writing(ctx: &Context, modal: Id) {
+    let id = watch_id(modal);
+    if let Some(mut watch) = ctx.data(|d| d.get_temp::<Watch>(id)) {
+        watch.missed_writing = false;
+        ctx.data_mut(|d| d.insert_temp(id, watch));
     }
 }
 

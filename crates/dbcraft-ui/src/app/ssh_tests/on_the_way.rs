@@ -403,3 +403,55 @@ fn escape_in_a_hurry_closes_it_but_not_before_it_can_be_seen() {
         assert!(w.h.app.ssh_prompt.is_some(), "question {index}: one");
     }
 }
+
+fn phrase(w: &World) -> &str {
+    match w.h.app.ssh_prompt.as_ref().map(|p| &p.question) {
+        Some(crate::state::SshQuestion::Passphrase { text, .. }) => text,
+        _ => panic!("the passphrase is not being asked for"),
+    }
+}
+
+#[test]
+fn a_passphrase_written_too_soon_is_told() {
+    const MISSED: &str = "no llegó aquí";
+    let ask = || {
+        let mut w = testing();
+        let error = SshError::PassphraseRequired.into();
+        w.h.app.finish_test(Uuid::nil(), Err(error));
+        idle(&mut w, 3);
+        w
+    };
+    let mut w = ask();
+    w.h.type_text("abc");
+    assert!(w.shows(MISSED) && phrase(&w).is_empty());
+    // It is still there when the rest gets to the field, which hides that the beginning is missing.
+    idle(&mut w, 60);
+    w.h.type_text("def");
+    assert_eq!(phrase(&w), "def");
+    assert!(w.shows(MISSED));
+    for _ in 0..3 {
+        w.h.key(NONE, Key::Backspace);
+    }
+    assert!(!w.shows(MISSED), "it starts from nothing");
+    w.h.type_text("abcdef");
+    assert_eq!(phrase(&w), "abcdef");
+    assert!(!w.shows(MISSED));
+
+    // Who waits is told nothing.
+    let mut w = ask();
+    idle(&mut w, 60);
+    w.h.type_text("abc");
+    assert!(!w.shows(MISSED));
+    assert_eq!(phrase(&w), "abc");
+    // And another question knows nothing about this one.
+    let mut w = ask();
+    w.h.type_text("abc");
+    w.h.app.close_ssh_prompt();
+    w.h.app.conn_form.test_id = Some(Uuid::nil());
+    w.h.app.conn_form.tested = Some(w.config());
+    w.h.app
+        .finish_test(Uuid::nil(), Err(SshError::PassphraseRequired.into()));
+    idle(&mut w, 60);
+    assert!(w.h.app.ssh_prompt.is_some());
+    assert!(!w.shows("al aparecer esta pregunta"));
+}
