@@ -35,7 +35,7 @@ pub(super) struct Harness {
 
 impl Harness {
     pub fn new(store: AppStore) -> Self {
-        Self::with_context(egui::Context::default(), store)
+        Self::with_context(crate::test_frames::context(), store)
     }
 
     pub fn with_context(ctx: egui::Context, store: AppStore) -> Self {
@@ -46,7 +46,7 @@ impl Harness {
     }
 
     pub fn with_drivers(store: AppStore, registry: DriverRegistry) -> Self {
-        Self::build(egui::Context::default(), store, registry)
+        Self::build(crate::test_frames::context(), store, registry)
     }
 
     fn build(ctx: egui::Context, store: AppStore, registry: DriverRegistry) -> Self {

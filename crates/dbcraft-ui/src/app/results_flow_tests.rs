@@ -26,7 +26,7 @@ impl Program {
     }
 
     pub fn with_storage(memory: usize, storage: Box<dyn SpillStorage>) -> Self {
-        let ctx = egui::Context::default();
+        let ctx = crate::test_frames::context();
         let mut registry = DriverRegistry::new();
         registry.register(SqliteDriver::new());
         registry.register(PostgresDriver::new());

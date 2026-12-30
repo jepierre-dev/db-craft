@@ -36,7 +36,7 @@ struct Fonts(Context);
 
 impl Fonts {
     fn new() -> Self {
-        let ctx = Context::default();
+        let ctx = crate::test_frames::context();
         crate::theme::fonts::install_fonts(&ctx);
         let _ = crate::test_frames::draw(&ctx, egui::RawInput::default(), |_| {});
         Self(ctx)

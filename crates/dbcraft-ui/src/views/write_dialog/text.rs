@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn the_font_draws_the_marks_and_the_ordinary_signs() {
-        let ctx = egui::Context::default();
+        let ctx = crate::test_frames::context();
         crate::theme::fonts::install_fonts(&ctx);
         crate::test_frames::draw(&ctx, egui::RawInput::default(), |_| {
             ctx.fonts_mut(|f| {

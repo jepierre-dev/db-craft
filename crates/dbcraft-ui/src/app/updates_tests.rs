@@ -513,7 +513,8 @@ fn it_is_in_the_palette_and_in_the_side_bar() {
     assert!(!desk.h.app.updates.open);
     // The last button of the left bar but one.
     let height = desk.h.screen.y;
-    let mut place = desk.h.place("Ctrl+K para buscar");
+    let search = crate::theme::keys(&desk.h.ctx, "Ctrl+K para buscar");
+    let mut place = desk.h.place(&search);
     place.x = 19.0;
     for y in (0..height as i32).rev().step_by(4) {
         place.y = y as f32;

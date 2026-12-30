@@ -8,7 +8,7 @@ use crate::theme::sql_highlight::highlight_sql;
 use crate::theme::Palette;
 
 fn in_a_frame(mut test: impl FnMut(&Ui)) {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_frames::context();
     crate::theme::fonts::install_fonts(&ctx);
     // The fonts are there from the second frame on.
     for ready in [false, true] {
@@ -182,7 +182,7 @@ fn only_the_count_changes() {
 
 #[test]
 fn what_does_not_change_is_done_once() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_frames::context();
     let mut seen = Vec::new();
     for text in ["ḍ 1", "ḍ 1", "ḍ 2"] {
         let _ = draw(&ctx, RawInput::default(), |ui| {

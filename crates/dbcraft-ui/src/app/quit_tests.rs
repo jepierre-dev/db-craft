@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use dbcraft_core::TxState;
 use egui::os::OperatingSystem;
-use egui::{Context, Modifiers, RawInput, ViewportCommand, ViewportEvent, ViewportId};
+use egui::{Modifiers, RawInput, ViewportCommand, ViewportEvent, ViewportId};
 
 use super::held_input_tests::{click, place};
 use super::quit::QuitGate;
@@ -163,7 +163,7 @@ fn it_never_ends_in_the_middle_of_a_frame() {
 
 #[test]
 fn it_wakes_up_the_window() {
-    let ctx = Context::default();
+    let ctx = crate::test_frames::context();
     let mut h = Harness::with_context(ctx, dbcraft_storage::AppStore::open_in_memory().unwrap());
     let gate = h.app.quit_gate();
     h.app.tabs[0].tx_state = TxState::InTransaction;

@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn control_q_does_not_close() {
-        let ctx = egui::Context::default();
+        let ctx = crate::test_frames::context();
         apply_theme(&ctx, ThemeMode::Dark);
         let input = RawInput {
             events: vec![
