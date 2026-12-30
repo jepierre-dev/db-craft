@@ -1,6 +1,7 @@
 //! Says next to the field that a question kept some of what was being written in it. In a password
 //! nobody would see it.
 
+use egui::text_edit::TextEditState;
 use egui::{Context, Id, Response, RichText, Ui};
 
 use crate::theme::Palette;
@@ -69,6 +70,7 @@ pub(super) fn below_password(
     if is_first {
         // What arrives together with the form is already of the new one.
         *value = value.strip_prefix(before).unwrap_or_default().to_string();
+        forget_undo(ui.ctx(), field.id);
     } else if field.changed() && starts_from_nothing(before, value) {
         set(ui.ctx(), field.id, None);
         return;
@@ -81,6 +83,14 @@ pub(super) fn below_password(
          falta algo, bórralo y escríbelo entero, o sustituirá a lo que ya estaba guardado."
     };
     warn(ui, p, text);
+}
+
+/// Undoing would bring back what was emptied, and until then it would still be kept there.
+fn forget_undo(ctx: &Context, field: Id) {
+    if let Some(mut state) = TextEditState::load(ctx, field) {
+        state.clear_undoer();
+        state.store(ctx, field);
+    }
 }
 
 /// It has been erased, or all of it selected and written over.

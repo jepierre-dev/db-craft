@@ -509,3 +509,30 @@ fn the_end_of_a_password_does_not_pass_for_the_whole() {
     assert_eq!(w.h.app.conn_form.password, "abcdefghi");
     assert!(!w.shows(ONLY_THE_END) && !w.shows(EMPTIED));
 }
+
+#[test]
+fn undoing_does_not_bring_back_a_password_that_was_emptied() {
+    // Once emptied, and again after writing something else.
+    for after in ["", "ghi"] {
+        let mut w = testing();
+        write_password(&mut w, "abc");
+        // Long enough for egui to keep it to undo.
+        w.settle();
+        w.settle();
+        unknown_server(&mut w);
+        w.h.type_text("def");
+        cancel(&mut w);
+        assert_eq!(w.h.app.conn_form.password, "");
+        w.h.type_text(after);
+        w.settle();
+        w.settle();
+        for _ in 0..5 {
+            w.h.key(Modifiers::COMMAND, Key::Z);
+            let password = w.h.app.conn_form.password.clone();
+            assert!(!password.contains('a'), "after «{after}»: {password}");
+        }
+        let id = w.h.ctx.memory(|m| m.focused()).unwrap();
+        let state = egui::text_edit::TextEditState::load(&w.h.ctx, id).unwrap();
+        assert!(!format!("{:?}", state.undoer()).contains("abc"));
+    }
+}
