@@ -253,9 +253,10 @@ Measured on Windows (GNU, release profile): `dbcraft.exe` goes from 21,098,496 t
 
 Without a key in `RELEASE_KEYS`, a tag publishes as always. With one, `release.yml` finds it and
 leaves the release as a **draft**, which neither people nor the app can see. A rehearsal says in its
-first job which of the two it would do. Then, on the computer that has the key. These steps are for Windows with the key in Ubuntu (WSL), in
-`~/dbcraft-claves/principal.pem`. The key never leaves that folder: only the checksums and their
-signature, which are public, go from one side to the other.
+first job which of the two it would do. The rest is done on the computer that has the key. These steps
+are for Windows with the key in Ubuntu (WSL), in `~/dbcraft-claves/principal.pem`. The key
+never leaves that folder: only the checksums and their signature, which are public, go from one side to
+the other.
 
 1. Wait for the workflow of the tag to end. In PowerShell, in the folder of the repository, download the
    checksums of the draft to a new folder:
@@ -282,15 +283,22 @@ signature, which are public, go from one side to the other.
    ```
 
    It has to say `DB Craft 0.5.0: accepted, signed with key 1` and `1 passed`. If not, do not publish.
-4. Add the signature and publish:
+4. Add the signature, and see which versions are already published:
 
    ```powershell
    gh release upload v0.5.0 "$HOME\dbcraft-firma\0.5.0\SHA256SUMS.txt.sig"
+   gh release list --exclude-drafts --limit 100
+   ```
+
+5. Publish. If that list has a version **higher** than this one, write `--latest=false`: it would take
+   the mark from it.
+
+   ```powershell
    gh release edit v0.5.0 --draft=false --latest=true
    ```
 
-   The summary of the workflow gives this last line ready to copy. For a fix of an older branch it says
-   `--latest=false`: without it, GitHub would take the mark from the highest version.
+   The summary of the workflow has this line too, but it was worked out when the draft was made. Another
+   draft may have been published since, and nothing of ours runs at this moment to look again.
 
 Signing says that these sums are the good ones. The builds are not reproducible yet, so today that
 means trusting the workflow that made them.

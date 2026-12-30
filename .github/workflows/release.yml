@@ -271,5 +271,6 @@ jobs:
             echo "### DB Craft $VERSION is a draft: it has to be signed"
             echo "Sign its \`SHA256SUMS.txt\` on your computer, add \`SHA256SUMS.txt.sig\` to the draft and publish it:"
             echo "\`gh release edit v$VERSION --draft=false --latest=$LATEST\`"
+            echo "If a version higher than $VERSION has been published since this draft was made, write \`--latest=false\`."
             echo "The steps are in \`docs/design/SELF_UPDATE.md\`, «Publishing a release»."
           } >> "$GITHUB_STEP_SUMMARY"
