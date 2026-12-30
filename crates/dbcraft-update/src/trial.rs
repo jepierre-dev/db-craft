@@ -13,6 +13,13 @@ use rustls::RootCertStore;
 use crate::signature::hex;
 use crate::updater::Source;
 
+/// A build with every option (`--all-features`) must not get this one by accident.
+const _: () = assert!(
+    option_env!("DBCRAFT_BUILD_UPDATE_TRIAL").is_some(),
+    "the option `update-trial` is only for .github/scripts/update-trial.sh, which sets \
+     DBCRAFT_BUILD_UPDATE_TRIAL: a program built with it can be told whom to trust"
+);
+
 /// `check-package.sh` looks for this name inside the programs.
 const FOLDER: &str = "DBCRAFT_TRIAL_FOLDER";
 
@@ -22,6 +29,11 @@ fn file(name: &str) -> Option<PathBuf> {
 
 fn read(name: &str) -> Option<String> {
     fs::read_to_string(file(name)?).ok()
+}
+
+/// Whether somebody directs this program. Without it, it behaves like any other.
+pub fn is_on() -> bool {
+    std::env::var_os(FOLDER).is_some()
 }
 
 /// The server and the key of the trial, instead of the usual ones.

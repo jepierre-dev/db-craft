@@ -11,6 +11,10 @@ use crate::state::updates::UpdateStep;
 
 impl DbCraftApp {
     pub(super) fn attend_trial(&mut self, ctx: &egui::Context) {
+        // Nobody else presses buttons for the user.
+        if !trial::is_on() {
+            return;
+        }
         ctx.request_repaint_after(Duration::from_millis(50));
         if trial::must_close() {
             self.close_confirmed = true;

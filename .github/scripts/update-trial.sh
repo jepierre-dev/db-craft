@@ -25,6 +25,8 @@ native() { if [[ -n $exe ]]; then cygpath -m "$1"; else echo "$1"; fi; }
 older=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
 [[ $older =~ ^([0-9]+\.[0-9]+)\.([0-9]+)$ ]] || { echo "version '$older' is not X.Y.Z"; exit 1; }
 newer=${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1))
+# Without this, the build option of the trial does not compile.
+export DBCRAFT_BUILD_UPDATE_TRIAL=1
 export CARGO_TARGET_DIR
 CARGO_TARGET_DIR=$(native "$work/build")
 

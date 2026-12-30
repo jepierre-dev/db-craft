@@ -387,7 +387,9 @@ trial does it with the real programs: **Actions → Update trial → Run workflo
 
 **No published program can do this.** The address and the key come from a folder that is given to the
 program, so whoever could choose it would choose whom to trust. That code only exists with the build
-option `update-trial`, which is off. A test checks that `release.yml` builds without options, and
+option `update-trial`, which is off. It does not compile either, not even with `--all-features`, unless
+`DBCRAFT_BUILD_UPDATE_TRIAL` is set, as only `update-trial.sh` does; and a program that has it but is
+not given a folder behaves like any other. A test checks that `release.yml` builds without options, and
 `check-package.sh`, which every package goes through before being published, looks for the name of that
 folder inside both programs and rejects them. The trial starts by checking that it does reject its own.
 

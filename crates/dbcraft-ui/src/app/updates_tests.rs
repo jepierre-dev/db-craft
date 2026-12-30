@@ -620,6 +620,19 @@ fn the_notice_can_be_accepted_or_refused() {
     assert_eq!(desk.checks(), 0);
 }
 
+/// A build with the option of the trial (see `trial` in dbcraft-update), when nobody directs it.
+#[cfg(feature = "update-trial")]
+#[test]
+fn the_option_of_the_trial_does_nothing_by_itself() {
+    let mut desk = Desk::first_time();
+    for _ in 0..3 {
+        desk.h.pause(0.2);
+        assert_eq!(desk.h.app.updates.step, UpdateStep::Idle);
+        assert!(!desk.h.app.updates.open && desk.h.app.trial.is_none());
+    }
+    assert_eq!(desk.checks(), 0);
+}
+
 #[test]
 fn opening_the_dialog_asks_nothing_and_turning_it_off_counts_in_every_window() {
     let mut desk = Desk::new();

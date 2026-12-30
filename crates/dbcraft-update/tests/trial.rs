@@ -378,6 +378,15 @@ impl Drop for Agent {
     }
 }
 
+/// Neither by accident: `--all-features` does not compile unless this is asked for too.
+#[test]
+fn the_option_has_to_be_asked_for_twice() {
+    let source = include_str!("../src/trial.rs");
+    assert!(source.contains(r#"option_env!("DBCRAFT_BUILD_UPDATE_TRIAL").is_some()"#));
+    let release = include_str!("../../../.github/workflows/release.yml");
+    assert!(!release.contains("DBCRAFT_BUILD_UPDATE_TRIAL"));
+}
+
 /// Whoever has these programs has to trust the server that somebody else chooses.
 #[test]
 fn what_is_published_never_has_this_option() {
