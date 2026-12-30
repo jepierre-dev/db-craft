@@ -2,6 +2,7 @@
 mod access;
 mod activity;
 mod apps;
+mod connections;
 mod detail;
 
 pub use detail::render_call_dialog;

@@ -56,10 +56,12 @@ Para quitarla, elige otro nivel o apaga el interruptor general.
 
 Reúne los permisos, las aplicaciones y la actividad. Nunca activa nada por su cuenta.
 
-- **Acceso.** Sale marcado el nivel que se aplica, no el elegido. En producción, una lectura sin
-  confirmar es una petición pendiente: se aplica «Solo esquema» hasta que la confirmes. Responder que
-  no, pulsar Escape o cerrar la pregunta nunca da más permiso del que había. Apagar el interruptor
-  general conserva los permisos de cada conexión.
+- **Acceso.** Las conexiones salen en los mismos grupos que en el explorador. Cada grupo dice
+  cuántas de las suyas pueden usar los agentes y hasta qué nivel, también plegado y con un filtro
+  puesto. No hay forma de dar un permiso a un grupo entero. Sale marcado el nivel que se aplica, no
+  el elegido. En producción, una lectura sin confirmar es una petición pendiente: se aplica «Solo
+  esquema» hasta que la confirmes. Responder que no, pulsar Escape o cerrar la pregunta nunca da más
+  permiso del que había. Apagar el interruptor general conserva los permisos de cada conexión.
 - **Aplicaciones.** Antes de conectar, actualizar o desconectar una, enseña qué archivo cambia y lo
   que escribe DB Craft. Guarda una copia al lado y se puede deshacer mientras el panel lo recuerde. Si
   el archivo no se entiende, o si otro programa lo cambia mientras tanto, no lo toca. Conectar una
@@ -70,7 +72,7 @@ Reúne los permisos, las aplicaciones y la actividad. Nunca activa nada por su c
 
 | Nombre | Permiso | Qué hace |
 |---|---|---|
-| `list_connections` | — | Nombre, motor, entorno y permiso. Nunca la dirección ni la ruta. |
+| `list_connections` | — | Nombre, grupo si tiene, motor, entorno y permiso. Nunca la dirección ni la ruta. |
 | `describe_schema` | Solo esquema | Estructura, con filtro y por páginas. |
 | `draw_diagram` | Solo esquema | Diagrama en Mermaid: toda la base, un esquema, o una tabla y sus vecinas. |
 | `draft_migration` | Solo esquema | Redacta una migración, con el riesgo de cada paso, lo que se pierde y lo no soportado. No la ejecuta. |

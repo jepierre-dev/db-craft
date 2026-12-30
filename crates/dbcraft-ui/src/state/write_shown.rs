@@ -187,6 +187,7 @@ pub fn shown_message(text: &str, mut can_draw: impl FnMut(char) -> bool) -> Show
 /// Everything in the dialog that somebody else wrote.
 pub struct ShownProposal {
     pub connection: ShownText,
+    pub group: Option<ShownText>,
     /// Where the change would be made, each fact with its name.
     pub place: Vec<(&'static str, ShownText)>,
     pub environment: ShownText,
@@ -205,6 +206,7 @@ impl ShownProposal {
         let target = proposal.target();
         let mut line = |text: &str| shown_line(text, &mut can_draw);
         let connection = line(&target.name);
+        let group = proposal.group().map(&mut line).map(ShownText::quoted);
         let place = place(target).into_iter();
         let place: Vec<_> = place.map(|(name, text)| (name, line(&text))).collect();
         let environment = line(target.environment.as_deref().unwrap_or("sin marcar"));
@@ -213,7 +215,7 @@ impl ShownProposal {
         let sql = shown_sql(proposal.sql(), target.engine, &mut can_draw);
 
         let mut counts = MarkCounts::default();
-        let others = [&client, &reason].into_iter().flatten();
+        let others = [&group, &client, &reason].into_iter().flatten();
         for shown in [&connection, &environment, &sql]
             .into_iter()
             .chain(others)
@@ -223,6 +225,7 @@ impl ShownProposal {
         }
         Self {
             connection,
+            group,
             place,
             environment,
             client,

@@ -2,6 +2,8 @@
 
 use dbcraft_core::{EngineKind, ServerAddress, ServerName, TlsMode, WriteTarget};
 
+use crate::views::file_name;
+
 /// Name and value of each fact. What the driver would do, and not only what is written: a URL can
 /// begin with one server and end with another.
 pub fn place(target: &WriteTarget) -> Vec<(&'static str, String)> {
@@ -35,6 +37,25 @@ pub fn place(target: &WriteTarget) -> Vec<(&'static str, String)> {
         out.push(("URL", url.to_string()));
     }
     out
+}
+
+/// The same in a few words, to tell connections apart in a list.
+pub fn short_place(target: &WriteTarget) -> String {
+    if target.engine == EngineKind::Sqlite {
+        return file_name(&target.database).to_string();
+    }
+    let Some(address) = ServerAddress::of(target) else {
+        return "dirección sin entender".to_string();
+    };
+    let servers: Vec<_> = address.servers.iter().map(server).collect();
+    let mut text = servers.join(" o ");
+    if let Some(database) = address.database {
+        text.push_str(&format!(" · {database}"));
+    }
+    if let Some(ssh) = &target.ssh {
+        text.push_str(&format!(" · por {}", ssh.host));
+    }
+    text
 }
 
 fn server(server: &ServerName) -> String {
@@ -93,6 +114,20 @@ mod tests {
         let file = ConnectionConfig::sqlite_file("x", "C:/datos/ventas.db");
         let expected = [("Archivo", "C:/datos/ventas.db")];
         assert_eq!(place(&WriteTarget::of(&file)), owned(&expected));
+    }
+
+    #[test]
+    fn a_few_words_say_where_it_goes_and_never_a_secret() {
+        let short = "db.interna:5432 · app · por bastion";
+        assert_eq!(short_place(&samples::target()), short);
+        let file = ConnectionConfig::sqlite_file("x", "C:/datos/ventas.db");
+        assert_eq!(short_place(&WriteTarget::of(&file)), "ventas.db");
+        let mut config = ConnectionConfig::postgres("x", "h", 1, "otra", "u", None);
+        config.url = Some("postgres://ana:secreta@dev.interna/app".to_string());
+        assert_eq!(
+            short_place(&WriteTarget::of(&config)),
+            "dev.interna:5432 · app"
+        );
     }
 
     #[test]

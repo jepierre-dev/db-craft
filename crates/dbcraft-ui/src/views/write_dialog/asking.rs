@@ -150,6 +150,10 @@ fn target(ui: &mut Ui, p: &Palette, proposal: &WriteProposal, shown: &ShownPropo
     let target = proposal.target();
     fact(ui, p, "Conexión", |ui| {
         wrapped(ui, p, &shown.connection);
+        if let Some(group) = &shown.group {
+            ui.label(RichText::new("· grupo").color(p.text_secondary));
+            wrapped(ui, p, group);
+        }
         let engine = format!("· {}", target.engine);
         ui.label(RichText::new(engine).color(p.text_secondary));
     });

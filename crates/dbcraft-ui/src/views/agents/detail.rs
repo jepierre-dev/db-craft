@@ -27,7 +27,7 @@ pub fn render_call_dialog(app: &mut DbCraftApp, ctx: &egui::Context) {
                 theme::status_dot(ui, outcome_color(entry.outcome, &p), true);
                 ui.label(RichText::new(facts.join(" · ")).color(p.text_secondary));
             });
-            wrapped(ui, &detail(entry), p.text_secondary);
+            wrapped(ui, &detail(&app.agents, entry), p.text_secondary);
 
             if let Some(sql) = &entry.sql {
                 ui.add_space(8.0);

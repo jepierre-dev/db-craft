@@ -11,6 +11,9 @@ use dbcraft_mcp::clients::{ClientKind, ClientStatus};
 use dbcraft_storage::{AgentActivityEntry, AgentOutcome};
 use uuid::Uuid;
 
+use crate::state::connection_groups::{group_of, with_group};
+use crate::state::write_place::short_place;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentsTab {
     #[default]
@@ -42,6 +45,17 @@ impl AgentsState {
     pub fn is_enabled(&self) -> bool {
         matches!(&self.access, Some(Ok(access)) if access.enabled)
     }
+
+    /// The connection of a call, with the group it has now. A deleted one only has its name.
+    pub fn connection_of(&self, entry: &AgentActivityEntry) -> Option<String> {
+        let name = entry.connection_name.as_deref()?;
+        let known = match &self.access {
+            Some(Ok(access)) => access.connections.as_slice(),
+            _ => &[],
+        };
+        let found = known.iter().find(|c| Some(c.id) == entry.connection_id);
+        Some(with_group(name, found.and_then(|c| c.group.as_deref())))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,10 +79,21 @@ impl AccessView {
     /// Connections with some permission, whatever the general switch says.
     pub fn allowed(&self) -> usize {
         let allowed = self.connections.iter();
-        allowed
-            .filter(|c| c.effective() != AgentAccess::None)
-            .count()
+        allowed.filter(|c| c.is_allowed()).count()
     }
+}
+
+/// How many of a group agents can use and the highest level among them, for a header that is seen
+/// also when the group is folded.
+pub fn group_access(connections: &[&AgentConnection]) -> (String, AgentAccess) {
+    let allowed = connections.iter().filter(|c| c.is_allowed()).count();
+    let mut text = format!("{allowed} de {}", connections.len());
+    let levels = connections.iter().map(|c| c.effective());
+    let highest = levels.max().unwrap_or_default();
+    if highest != AgentAccess::None {
+        text.push_str(&format!(" · hasta {}", highest.label()));
+    }
+    (text, highest)
 }
 
 /// Which connections are listed. It changes nothing of what agents can do.
@@ -79,17 +104,42 @@ pub struct AccessFilter {
 }
 
 impl AccessFilter {
+    /// Every word has to be in its name, group, server or environment.
     pub fn shows(&self, connection: &AgentConnection) -> bool {
-        let text = self.text.trim().to_lowercase();
-        (!self.only_allowed || connection.effective() != AgentAccess::None)
-            && connection.name.to_lowercase().contains(&text)
+        (!self.only_allowed || connection.is_allowed())
+            && plain(&self.text)
+                .split_whitespace()
+                .all(|word| connection.search.contains(word))
     }
+
+    pub fn is_active(&self) -> bool {
+        self.only_allowed || !self.text.trim().is_empty()
+    }
+}
+
+/// Without capital letters or accents, which many people leave out when searching.
+fn plain(text: &str) -> String {
+    let letters = text.chars().flat_map(char::to_lowercase);
+    letters
+        .map(|c| match c {
+            'á' | 'à' => 'a',
+            'é' | 'è' => 'e',
+            'í' | 'ì' => 'i',
+            'ó' | 'ò' => 'o',
+            'ú' | 'ù' | 'ü' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentConnection {
     pub id: Uuid,
     pub name: String,
+    pub group: Option<String>,
+    /// Server and database, or the file.
+    pub place: String,
     pub engine: EngineKind,
     pub color_tag: Option<String>,
     pub is_production: bool,
@@ -100,21 +150,61 @@ pub struct AgentConnection {
     /// What the user has in front when giving permission to write.
     pub target: WriteTarget,
     pub grant: AgentGrant,
+    /// Where the filter looks: prepared once, because it is read in every frame.
+    search: String,
 }
 
 impl AgentConnection {
     pub fn new(config: ConnectionConfig, grant: AgentGrant) -> Self {
+        let target = WriteTarget::of(&config);
+        let place = short_place(&target);
+        let group = group_of(&config).map(str::to_string);
+        let is_production = config.is_production();
+        let environment = environment_name(config.color_tag.as_deref(), is_production);
+        let search = [
+            config.name.as_str(),
+            group.as_deref().unwrap_or_default(),
+            &place,
+            &config.database,
+            environment,
+            config.color_tag.as_deref().unwrap_or_default(),
+        ];
         Self {
-            is_production: config.is_production(),
+            search: plain(&search.join("\n")),
+            group,
+            place,
+            is_production,
             is_in_memory: config.is_in_memory(),
             refuses_writes: config.refuses_agent_writes(),
-            target: WriteTarget::of(&config),
+            target,
             id: config.id,
             name: config.name,
             engine: config.engine,
             color_tag: config.color_tag,
             grant,
         }
+    }
+
+    /// Its name and its group, which tell it from another one with the same name.
+    pub fn full_name(&self) -> String {
+        with_group(&self.name, self.group.as_deref())
+    }
+
+    /// The same inside a sentence.
+    pub fn quoted(&self) -> String {
+        match &self.group {
+            Some(group) => format!("«{}», del grupo «{group}»", self.name),
+            None => format!("«{}»", self.name),
+        }
+    }
+
+    pub fn environment(&self) -> &str {
+        environment_name(self.color_tag.as_deref(), self.is_production)
+    }
+
+    /// Whether agents have some permission here.
+    pub fn is_allowed(&self) -> bool {
+        self.effective() != AgentAccess::None
     }
 
     pub fn effective(&self) -> AgentAccess {
@@ -136,20 +226,22 @@ impl AgentConnection {
     pub fn reads_production(&self) -> bool {
         self.is_production && self.effective() == AgentAccess::Read
     }
+}
 
-    /// What DB Craft cannot see, for whoever chooses the user of the database.
-    pub fn advice(&self) -> Option<&'static str> {
-        match (self.engine, self.effective()) {
-            (EngineKind::Postgres, AgentAccess::Read) => Some(
-                "Usa un usuario de base de datos con los permisos justos. DB Craft impide \
-                 escribir en esta base, pero no lo que hagan por dentro sus funciones.",
-            ),
-            (EngineKind::Postgres, AgentAccess::Write) => Some(
-                "Usa un usuario de base de datos con los permisos justos. Apruebas el SQL que ves, \
-                 pero no se ve lo que hacen por dentro las funciones y los triggers.",
-            ),
-            _ => None,
-        }
+/// What DB Craft cannot see, for whoever chooses the user of a PostgreSQL database.
+pub const POSTGRES_ADVICE: &str =
+    "En PostgreSQL, usa un usuario de base de datos con los permisos justos: DB Craft no ve lo que \
+     hacen por dentro las funciones y los triggers.";
+
+/// The environment in words: the color alone is not enough.
+fn environment_name(tag: Option<&str>, is_production: bool) -> &str {
+    match tag.map(str::trim) {
+        _ if is_production => "Producción",
+        None | Some("") => "Sin entorno",
+        Some("staging") => "Staging",
+        Some("dev") => "Desarrollo",
+        Some("local") => "Local",
+        Some(other) => other,
     }
 }
 
@@ -380,6 +472,39 @@ mod tests {
         }
         let production = shown(|c| c.color_tag = Some("prod".to_string()));
         assert_eq!(production.effective(), AgentAccess::Schema);
+    }
+
+    #[test]
+    fn a_group_says_the_most_that_agents_can_do_in_it() {
+        let none = connection("dev", AgentAccess::None, false);
+        let write = connection("dev", AgentAccess::Write, false);
+        let waiting = connection("prod", AgentAccess::Read, false);
+        let text = |all: &[&AgentConnection]| group_access(all).0;
+        assert_eq!(text(&[&none]), "0 de 1");
+        assert_eq!(text(&[&none, &waiting]), "1 de 2 · hasta Solo esquema");
+        let all = [&none, &waiting, &write];
+        assert_eq!(text(&all), "2 de 3 · hasta Escritura");
+    }
+
+    #[test]
+    fn the_filter_looks_in_every_fact() {
+        let mut config = ConnectionConfig::postgres("Ventas", "db1.acme", 5432, "app", "u", None);
+        config.group = Some("Producción".to_string());
+        config.color_tag = Some("prod".to_string());
+        let ventas = AgentConnection::new(config, AgentGrant::default());
+        let shows = |text: &str| {
+            let filter = AccessFilter {
+                text: text.to_string(),
+                only_allowed: false,
+            };
+            filter.shows(&ventas)
+        };
+        for text in ["", " ventas ", "PRODUCCION", "db1.acme", "acme vent", "app"] {
+            assert!(shows(text), "{text}");
+        }
+        for text in ["staging", "ventas dev", "postgres://"] {
+            assert!(!shows(text), "{text}");
+        }
     }
 
     #[test]

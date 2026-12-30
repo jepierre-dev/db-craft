@@ -15,6 +15,7 @@ use dbcraft_core::{
 use dbcraft_storage::{ProposalContent, PROPOSAL_LIFETIME};
 use uuid::Uuid;
 
+use crate::state::connection_groups::with_group;
 use crate::state::write_reading::{CodeRows, Page, Reading};
 use crate::state::write_repeats::{is_same_change, Approvals, Repeats};
 use crate::state::write_shown::ShownProposal;
@@ -28,6 +29,8 @@ pub struct WriteProposal {
     id: Uuid,
     sql: Arc<str>,
     target: WriteTarget,
+    /// Of the connection, so that the user knows which one it is. It decides nothing.
+    group: Option<String>,
     review: WriteReview,
     /// What its statements would change in tables they do not name. Empty until it is looked at.
     foresight: Foresight,
@@ -55,6 +58,7 @@ impl WriteProposal {
             id,
             sql: content.sql.into(),
             target,
+            group: None,
             review,
             foresight: Foresight::default(),
             max_rows: content.max_rows,
@@ -75,6 +79,19 @@ impl WriteProposal {
 
     pub fn target(&self) -> &WriteTarget {
         &self.target
+    }
+
+    pub fn group(&self) -> Option<&str> {
+        self.group.as_deref()
+    }
+
+    pub fn set_group(&mut self, group: Option<&str>) {
+        self.group = group.map(str::to_string);
+    }
+
+    /// The connection as the user tells it from the others.
+    pub fn connection(&self) -> String {
+        with_group(&self.target.name, self.group())
     }
 
     pub fn statements(&self) -> &[ReviewedStatement] {
@@ -184,7 +201,7 @@ impl ChangeSummary {
             words.into_iter().next().unwrap_or_default()
         };
         Self {
-            connection: proposal.target.name.clone(),
+            connection: proposal.connection(),
             statements: proposal.statements().iter().map(verb).collect(),
             engine: proposal.target.engine,
             unchecked: proposal.foresight.incomplete,

@@ -8,6 +8,8 @@ mod agent_writes;
 mod agent_writes_tests;
 mod agents;
 #[cfg(test)]
+mod agents_groups_tests;
+#[cfg(test)]
 mod agents_tests;
 pub(crate) mod completion;
 #[cfg(test)]

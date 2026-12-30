@@ -35,6 +35,7 @@ use crate::runtime::write_run::{
     APP_IS_CLOSING, STOPPED_BY_USER,
 };
 use crate::state::agents::ANSWERED_CHANGE;
+use crate::state::connection_groups::group_of;
 use crate::state::write_review::{WriteDecision, WriteEnd, WriteProposal, EXPIRED};
 
 const POLL: Duration = Duration::from_secs(1);
@@ -455,7 +456,8 @@ impl<E: Fn(DeskEvent)> Desk<E> {
         let (config, _) = allowed.ok_or(CHANGED)?;
         let target = WriteTarget::of(config);
         let expires_at = received.expires_at();
-        let proposal = WriteProposal::new(received.id, content.clone(), target, expires_at)?;
+        let mut proposal = WriteProposal::new(received.id, content.clone(), target, expires_at)?;
+        proposal.set_group(group_of(config));
         let servers = self.waiting.iter().map(|asked| asked.received.server);
         let servers = servers.chain(self.running.iter().map(|running| running.server));
         let waiting = Waiting {

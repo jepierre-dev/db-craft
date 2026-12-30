@@ -166,8 +166,8 @@ impl DbCraftApp {
         }
         self.confirmation = Some(Confirmation {
             title: format!(
-                "¿Permitir que los agentes lean filas de «{}»?",
-                connection.name
+                "¿Permitir que los agentes lean filas de {}?",
+                connection.quoted()
             ),
             reasons: vec![
                 "Es una conexión de producción. Los agentes de IA podrán consultar sus datos, y \
@@ -262,8 +262,8 @@ fn ask_about_writes(connection: &AgentConnection) -> Confirmation {
     }
     Confirmation {
         title: format!(
-            "¿Permitir que los agentes propongan cambios en «{}»?",
-            connection.name
+            "¿Permitir que los agentes propongan cambios en {}?",
+            connection.quoted()
         ),
         reasons,
         sql: None,

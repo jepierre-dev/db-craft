@@ -38,8 +38,8 @@ pub fn render_write_notice(app: &mut DbCraftApp, ctx: &egui::Context) -> f32 {
                     ui.set_width(WIDTH);
                     let title = "Un agente quiere cambiar datos";
                     ui.label(RichText::new(title).color(p.text_primary).strong());
-                    let name = &proposal.target().name;
-                    single_line(ui, &p, WIDTH, |can_draw| shown_line(name, can_draw));
+                    let name = proposal.connection();
+                    single_line(ui, &p, WIDTH, |can_draw| shown_line(&name, can_draw));
                     ui.horizontal(|ui| {
                         let mut text = format!("Caduca en {}", countdown(proposal.time_left()));
                         match others {

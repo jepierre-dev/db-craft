@@ -4,7 +4,7 @@ use egui::{Color32, CornerRadius, FontId, Pos2, RichText, ScrollArea, Sense, Vec
 
 use super::wrapped;
 use crate::app::DbCraftApp;
-use crate::state::agents::{call_label, client_label};
+use crate::state::agents::{call_label, client_label, AgentsState};
 use crate::theme::{self, Palette};
 use crate::views::history::local_time;
 
@@ -32,7 +32,7 @@ pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
         }
         Some(Ok(entries)) => {
             let height = (ui.available_height() - FOOTER_HEIGHT).max(ROW_HEIGHT);
-            opened = list(entries, height, ui, p).cloned();
+            opened = list(&app.agents, entries, height, ui, p).cloned();
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -60,6 +60,7 @@ pub fn render(app: &mut DbCraftApp, ui: &mut egui::Ui, p: &Palette) {
 /// Names and SQL come from outside: always plain text, in one line and cut to fit.
 /// Returns the call the user wants to see whole.
 fn list<'e>(
+    agents: &AgentsState,
     entries: &'e [AgentActivityEntry],
     height: f32,
     ui: &mut egui::Ui,
@@ -84,11 +85,11 @@ fn list<'e>(
                 ui.painter().circle_filled(dot, 3.4, color);
 
                 let time = local_time(entry.started_at, now);
-                let detail = detail(entry);
+                let detail = detail(agents, entry);
                 let sql = entry.sql.as_deref().unwrap_or_default();
                 let sql = sql.split_whitespace().collect::<Vec<_>>().join(" ");
                 let title = title(entry);
-                theme::as_button(ui, p, &response, true, &title);
+                theme::as_button(ui, p, &response, true, &format!("{title}, {detail}"));
                 let lines = [
                     (title, FontId::proportional(12.5), p.text_primary, 4.0),
                     (
@@ -116,9 +117,10 @@ pub(super) fn title(entry: &AgentActivityEntry) -> String {
     format!("{} · {}", call_label(entry), entry.outcome.label())
 }
 
-pub(super) fn detail(entry: &AgentActivityEntry) -> String {
-    let mut parts = vec![client_label(entry.client.as_deref())];
-    parts.extend(entry.connection_name.clone());
+pub(super) fn detail(agents: &AgentsState, entry: &AgentActivityEntry) -> String {
+    // First, what must not be cut: which one of two connections with the same name it was.
+    let mut parts: Vec<String> = agents.connection_of(entry).into_iter().collect();
+    parts.push(client_label(entry.client.as_deref()));
     parts.join(" · ")
 }
 

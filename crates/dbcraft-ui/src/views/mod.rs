@@ -7,6 +7,7 @@ pub mod completion_field;
 mod completion_icons;
 pub mod completion_popup;
 pub mod confirm_dialog;
+mod connection_group;
 pub mod connection_modal;
 pub mod console_toolbar;
 pub mod diagram;

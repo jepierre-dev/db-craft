@@ -1,17 +1,12 @@
-use std::collections::BTreeMap;
-
 use dbcraft_core::ConnectionConfig;
-use egui::collapsing_header::CollapsingState;
 use egui::{Align, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
 
 use super::ExplorerAction;
 use crate::app::DbCraftApp;
+use crate::state::connection_groups::{group_of, in_groups, GROUPS, NO_GROUP};
 use crate::state::DiagramView;
 use crate::theme::{self, Palette};
-use crate::views::{engine_tag, LOST_HINT};
-
-const NO_GROUP: &str = "Sin grupo";
-const GROUPS: [&str; 4] = ["Producción", "Staging", "Desarrollo", "Local"];
+use crate::views::{connection_group, engine_tag, LOST_HINT};
 
 /// Saved connections arranged in folders, known environments first.
 pub fn render_connections(
@@ -20,21 +15,7 @@ pub fn render_connections(
     p: &Palette,
     actions: &mut Vec<ExplorerAction>,
 ) {
-    let mut groups: BTreeMap<(usize, &str), Vec<&ConnectionConfig>> = BTreeMap::new();
-    for cfg in &app.saved_connections {
-        let name = cfg
-            .group
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(NO_GROUP);
-        let order = match GROUPS.iter().position(|g| *g == name) {
-            Some(idx) => idx,
-            None if name == NO_GROUP => GROUPS.len() + 1,
-            None => GROUPS.len(),
-        };
-        groups.entry((order, name)).or_default().push(cfg);
-    }
+    let groups = in_groups(&app.saved_connections, group_of);
 
     // Many saved connections must not push the schema tree off the screen.
     egui::ScrollArea::vertical()
@@ -43,18 +24,19 @@ pub fn render_connections(
         .max_height(ui.available_height() * 0.45)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            for ((_, name), connections) in groups {
-                let id = ui.make_persistent_id(format!("conn_group_{name}"));
-                CollapsingState::load_with_default_open(ui.ctx(), id, true)
-                    .show_header(ui, |ui| {
-                        let title = format!("{name} ({})", connections.len());
-                        ui.label(RichText::new(title).color(p.text_secondary).size(12.0));
-                    })
-                    .body_unindented(|ui| {
-                        for cfg in connections {
-                            connection_row(app, ui, p, cfg, actions);
-                        }
-                    });
+            for (name, connections) in groups {
+                let title = format!("{name} ({})", connections.len());
+                let header = connection_group::Header {
+                    id: ui.make_persistent_id(format!("conn_group_{name}")),
+                    title: &title,
+                    detail: None,
+                    starts_open: true,
+                };
+                connection_group::show(ui, p, header, |ui| {
+                    for cfg in connections {
+                        connection_row(app, ui, p, cfg, actions);
+                    }
+                });
             }
         });
 }

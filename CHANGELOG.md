@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The app also looks for a new version once a day. It says so before the first time, and it can be turned off. It only asks GitHub for the list of releases, so GitHub sees your IP address.
 - `dbcraft --version`.
 - "Acerca de DB Craft", in `Ctrl+K` and by clicking the name of the app in the title bar: version, licenses, and links to the repository and to report a problem. It also has an optional link to support the project. It unlocks nothing, the app never reminds you of it, and it only opens your browser when you press it.
+- "Agentes de IA" shows the connections in the same groups as the explorer. Each group says how many of them agents can use and up to which level, also when it is folded. Each connection shows its environment, whether it is read-only and its server. The filter also looks for the group, the server and the environment, without needing accents.
+- The group of a connection is also shown in the activity of the agents, in the questions that give a permission and when a change is approved, to tell apart two connections with the same name. Agents receive it too, in `list_connections`.
+
+### Changed
+- The explorer folds a group with a click anywhere on its title, not only on the arrow.
 
 ## [0.4.0] - 2026-12-28
 

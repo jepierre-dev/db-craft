@@ -5,6 +5,7 @@ pub mod completion;
 pub mod confirm;
 pub mod connecting;
 pub mod connection_form;
+pub mod connection_groups;
 pub mod diagram;
 pub mod discard_prompt;
 pub mod find;
